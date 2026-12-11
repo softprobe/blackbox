@@ -12,7 +12,7 @@ The **Trajectory** shows what happened in order. The **Session Graph** connects 
 
 [Watch a flight search in Explorer](https://docs.softprobe.ai/en/blackbox/#watch-a-session-in-explorer) to see the browser replay, model and tool activity, and the airline's HTTP response in one session.
 
-See the [Blackbox documentation](https://docs.softprobe.ai/en/blackbox/) for setup and investigation workflows.
+See the [Blackbox documentation](https://docs.softprobe.ai/en/blackbox/) for setup and investigation workflows. [Choose an instrumentation method](https://docs.softprobe.ai/en/blackbox/instrumentation/) for OpenTelemetry language SDKs, automatic instrumentation, OBI, browser capture, or AI frameworks.
 
 ## Use your existing tools
 
