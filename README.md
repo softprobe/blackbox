@@ -4,11 +4,13 @@
 
 When a user session goes wrong, start with what the user saw and follow it to the request that failed. In [Softprobe Explorer](https://explorer.softprobe.ai), replay the browser session, inspect model inputs and outputs, and follow tool calls into backend traces with full HTTP request and response bodies.
 
-The **Trajectory** shows what happened in order. The **Session Graph** shows how browser actions, agent steps, and backend calls connect, so you can open the exact response behind a failure. Blackbox stores captured payloads in compressed Parquet so complete sessions are practical to keep and investigate later.
+The clue you need is often in a request body or a model response. Keeping that level of detail at scale can be expensive, so many tracing tools sample traces or drop payloads. Blackbox builds on [thelake](https://github.com/softprobe/thelake), an open-source real-time data lake that makes full-fidelity session storage practical with compressed Parquet.
+
+The **Trajectory** shows what happened in order. The **Session Graph** connects browser actions, agent steps, and backend calls. Follow the evidence across every instrumented layer and open the exact response behind a failure, even when you revisit the session days later.
 
 [Watch a flight search in Explorer](https://docs.softprobe.ai/en/blackbox/#watch-a-session-in-explorer) to see the browser replay, model and tool activity, and the airline's HTTP response in one session.
 
-Blackbox embeds the Apache-2.0 [TheLake](https://github.com/softprobe/thelake) engine. See the [Blackbox documentation](https://docs.softprobe.ai/en/blackbox/) for setup and investigation workflows.
+See the [Blackbox documentation](https://docs.softprobe.ai/en/blackbox/) for setup and investigation workflows.
 
 ## Run locally
 
