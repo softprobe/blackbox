@@ -27,7 +27,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang mold cmake pkg-config protobuf-compiler libssl-dev
       - name: Build Blackbox image
-        run: make image
+        run: make image IMAGE="softprobe/blackbox:sha-${GITHUB_SHA}"
       - name: Smoke-test the native Blackbox archive
         run: python3 scripts/smoke-bundle.py dist/blackbox/blackbox-linux-amd64.tar.gz
       - name: Run Explorer unit tests
@@ -37,8 +37,37 @@ jobs:
         run: uv run --no-project --with-requirements e2e/requirements.txt playwright install --with-deps chromium
       - name: Run harness tests and the three storage modes
         env:
-          BLACKBOX_IMAGE: softprobe/blackbox:local
+          BLACKBOX_IMAGE: softprobe/blackbox:sha-${{ github.sha }}
         run: make e2e
+      - name: Export the tested Blackbox image
+        if: github.event_name != 'pull_request'
+        working-directory: dist/blackbox
+        shell: bash
+        run: |
+          docker save "softprobe/blackbox:sha-${GITHUB_SHA}" | gzip -1n > blackbox-image-linux-amd64.tar.gz
+          sha256sum blackbox-image-linux-amd64.tar.gz > blackbox-image-linux-amd64.tar.gz.sha256
+      - name: Upload the native CI bundle
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: blackbox-linux-amd64
+          path: |
+            dist/blackbox/blackbox-linux-amd64.tar.gz
+            dist/blackbox/blackbox-linux-amd64.tar.gz.sha256
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - name: Upload the CI image archive
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: blackbox-image-linux-amd64
+          path: |
+            dist/blackbox/blackbox-image-linux-amd64.tar.gz
+            dist/blackbox/blackbox-image-linux-amd64.tar.gz.sha256
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
       - name: Upload E2E diagnostics
         if: failure()
         uses: actions/upload-artifact@v4

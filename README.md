@@ -4,7 +4,7 @@ Blackbox captures full application and AI agent sessions, exposes them through E
 
 ## Run locally
 
-Build the native bundle with `make bundle`, unpack it, and run `bin/blackbox up`. The local server uses a SQLite catalog and local Parquet files. Send OpenTelemetry to `http://127.0.0.1:4318` and open Explorer at `http://127.0.0.1:8090`.
+Download the archive for your platform from [GitHub Releases](https://github.com/softprobe/blackbox/releases), or build it with `make bundle`. Unpack it and run `bin/blackbox up`. The local server uses a SQLite catalog and local Parquet files. Send OpenTelemetry to `http://127.0.0.1:4318` and open Explorer at `http://127.0.0.1:8090`.
 
 The first start downloads DuckDB's HTTPFS and SQLite extensions over HTTPS. It needs a system CA certificate bundle and access to `extensions.duckdb.org`.
 
@@ -17,3 +17,12 @@ The first start downloads DuckDB's HTTPFS and SQLite extensions over HTTPS. It n
 | SQLite | Isolated |
 | PostgreSQL | Isolated |
 | PostgreSQL | Shared |
+
+## Download CI builds
+
+Successful [Blackbox CI](https://github.com/softprobe/blackbox/actions/workflows/ci.yml) runs on `main` and manual runs publish two Linux amd64 artifacts with checksums. They expire after three days.
+
+- `blackbox-linux-amd64` contains the native archive.
+- `blackbox-image-linux-amd64` contains a Docker archive. `docker load -i blackbox-image-linux-amd64.tar.gz` loads `softprobe/blackbox:sha-<commit>`.
+
+Download either artifact from the workflow run, or use `gh run download <run-id> --repo softprobe/blackbox --name <artifact-name>`. Use a successful run for the exact commit. If it has expired, dispatch Blackbox CI on a branch or tag at that commit. Tagged releases keep versioned native archives and checksums on the release page.

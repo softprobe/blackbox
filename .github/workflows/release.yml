@@ -45,6 +45,8 @@ jobs:
         with:
           name: blackbox-${{ matrix.target }}
           path: dist/blackbox/blackbox-${{ github.ref_name }}-${{ matrix.target }}.tar.gz*
+          compression-level: 0
+          retention-days: 3
           if-no-files-found: error
 
   publish:
