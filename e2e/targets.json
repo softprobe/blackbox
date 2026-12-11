@@ -1,0 +1,42 @@
+{
+  "targets": [
+    {
+      "id": "demo-ota-local",
+      "env": "local",
+      "stack": "vercel-ai-java",
+      "status": "active",
+      "description": "Travel OTA, browser SDK, and OBI capture across the local storage matrix",
+      "runner": {
+        "command": "uv",
+        "script": "e2e/conftest.py",
+        "args": [
+          "run",
+          "--no-project",
+          "--with-requirements",
+          "e2e/requirements.txt",
+          "python",
+          "-m",
+          "pytest",
+          "-v",
+          "-m",
+          "e2e",
+          "e2e"
+        ]
+      },
+      "preflight": {
+        "commands": [
+          "uv",
+          "docker",
+          "node",
+          "npm",
+          "tar"
+        ]
+      },
+      "invariants": [
+        "telemetry-contract",
+        "graph-geometry",
+        "mcp-query"
+      ]
+    }
+  ]
+}

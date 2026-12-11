@@ -1,0 +1,126 @@
+.v62-webreplay {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  padding: 12px 16px 16px;
+  box-sizing: border-box;
+}
+
+.v62-webreplay__player {
+  display: none;
+  flex: 1 1 auto;
+  justify-content: center;
+  align-items: flex-start;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  background: #f3f4f6;
+  border-radius: 8px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.v62-webreplay__player[data-ready] {
+  display: flex;
+}
+
+.v62-webreplay__meta {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 12px;
+  color: var(--v62-dim, #6b7280);
+}
+
+.v62-webreplay__trunc {
+  color: var(--warning, #9a6700);
+}
+
+.v62-webreplay__status {
+  flex: 1 1 auto;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  min-height: 160px;
+  padding: 24px 16px;
+  text-align: center;
+  font-size: var(--fs-sm, 12px);
+  color: var(--ink-3, #6b7280);
+  background: var(--surface-2, #f5f6f8);
+  border-radius: 8px;
+}
+
+.v62-webreplay__status--error {
+  color: var(--danger, #a1302b);
+}
+
+.v62-webreplay .rr-player {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: stretch;
+  box-shadow: none;
+  border: none;
+  background-color: transparent;
+  margin: 0 auto;
+  border-radius: 8px;
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.v62-webreplay .rr-player__frame {
+  background: white;
+  max-width: 100%;
+}
+
+.v62-webreplay .rr-controller {
+  height: var(--rr-controller-height, 80px) !important;
+  padding: 0 20px;
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  max-width: none;
+  width: 100% !important;
+  box-sizing: border-box;
+  box-shadow: 0 24px 48px rgba(17, 16, 62, 0.12);
+}
+
+.v62-webreplay .rr-controller__btns {
+  margin-top: 10px !important;
+}
+
+.v62-replaytabs {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4, 8px);
+  padding: 10px 12px 8px;
+  flex-shrink: 0;
+  border-bottom: var(--bw, 1px) solid var(--border, #e5e7eb);
+  background: var(--surface, #fff);
+}
+
+.v62-replaytabs .seg {
+  /* Slightly taller hit target in the detail pane than filter-bar segs. */
+  padding: 3px;
+}
+
+.v62-replaytabs .seg__item {
+  height: 28px;
+  padding-inline: 12px;
+  font-size: var(--fs-sm, 12px);
+}
+
+.v62-replaycol {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}

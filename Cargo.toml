@@ -1,0 +1,78 @@
+[package]
+name = "softprobe-server"
+version = "0.1.0"
+edition = "2021"
+authors = ["SoftProbe Team"]
+description = "Full-payload session tracing and replay"
+license = "Apache-2.0"
+repository = "https://github.com/softprobe/blackbox"
+publish = false
+
+[dependencies]
+mimalloc = "0.1"
+softprobe_runtime = { package = "thelake", git = "https://github.com/softprobe/thelake.git", rev = "cd357d83408811cb167c3fbd275f086e77e5e95d" }
+# Caret range so resolution stays on the newest DuckDB crate compatible with
+# thelake (floor 1.20001.0, DuckDB 2.0.1). Do not pin an older exact version.
+duckdb = "1.20001.0"
+
+axum = { version = "0.8.6", features = ["json", "macros", "tokio", "ws", "multipart"] }
+tokio = { version = "1", features = ["full"] }
+futures-util = "0.3"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.5", features = ["cors", "trace", "limit", "decompression-gzip", "decompression-deflate", "decompression-br", "decompression-zstd"] }
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1.0", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio-tungstenite = "0.29"
+bytes = "1"
+opentelemetry-proto = { version = "0.7", features = ["gen-tonic", "trace", "metrics", "logs"] }
+prost = "0.13"
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+regex = "1"
+flate2 = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.0", features = ["v4", "serde"] }
+base64 = "0.22"
+rust-embed = "8"
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+ring = "0.17"
+rand = "0.8"
+url = "2.5"
+zstd = "0.14"
+dashmap = "5.5"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+quick-xml = "0.37"
+
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "macros", "migrate"] }
+
+anyhow = "1.0"
+clap = { version = "4", features = ["derive"] }
+thiserror = "1.0"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+[dev-dependencies]
+tempfile = "3.10"
+wiremock = "0.6"
+
+[lib]
+name = "softprobe_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "blackbox"
+path = "src/main.rs"
+
+[[bin]]
+name = "softprobe-server"
+path = "src/bin/softprobe_server.rs"
+
+[lints.rust]
+warnings = "deny"

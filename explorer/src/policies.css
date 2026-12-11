@@ -1,0 +1,46 @@
+.policies-page .policy-item { display: block; width: 100%; border: 0; border-bottom: 1px solid var(--border-soft); background: transparent; color: var(--ink); text-align: left; font: inherit; }
+.policies-page .policy-item.active, .policies-page .policy-item:hover { background: var(--surface-2); }
+.policies-page .policy-detail-head { height: auto; min-height: 48px; gap: 10px; flex-wrap: wrap; padding-block: 10px; }
+.policies-page .policy-rules { overflow: auto; }
+.policies-page .rule-row { cursor: pointer; align-items: start; }
+.rule-open { display: block; border: 0; padding: 0; background: transparent; color: var(--ink); font: inherit; font-size: 12px; line-height: 1.5; text-align: left; cursor: pointer; }
+.citation-link { display: block; border: 0; padding: 4px 0 0; background: transparent; color: var(--muted); font: 10px/1.5 var(--font-mono); text-align: left; cursor: pointer; }
+.citation-link:hover, .rule-open:hover { text-decoration: underline; }
+.policy-row-actions { display: flex; gap: 6px; }
+.product-shell .policy-dialog { width: min(700px, 94vw); max-height: calc(100dvh - 64px); }
+.product-shell .policy-dialog.open { display: flex; flex-direction: column; }
+.policy-dialog > .modal-body { overflow: auto; min-height: 0; }
+.policy-dialog > .modal-head, .policy-dialog > .modal-foot { flex: 0 0 auto; gap: 8px; }
+.policy-dialog > .modal-head .icon-btn { margin-left: auto; }
+.policy-dialog .field { margin: 14px 0; }
+.policy-dialog .field > label, .policy-form-label, .policy-agent-field > legend { display: block; margin-bottom: 7px; font: 10px var(--font-mono); color: var(--muted); }
+.policy-dialog .input { width: 100%; }
+.policy-dialog textarea { min-height: 100px; resize: vertical; }
+.policy-dialog .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); }
+.policy-agent-field { margin: 14px 0; padding: 0; border: 0; min-inline-size: 0; }
+.policy-dialog .agent-checklist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; border: 1px solid var(--border); background: var(--border-soft); }
+.policy-dialog .agent-checklist label { display: flex; align-items: center; gap: 8px; padding: 10px; min-width: 0; background: var(--surface); cursor: pointer; }
+.policy-dialog .agent-checklist input { flex: 0 0 auto; margin: 0; accent-color: var(--ink); }
+.policy-error { border: 1px solid var(--danger); padding: 10px; color: var(--danger); background: var(--danger-bg); overflow-wrap: anywhere; }
+.source-upload-item { display: flex; align-items: start; gap: 10px; padding: 10px; border: 1px solid var(--border); background: var(--surface); }
+.source-upload-item > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.source-upload-item strong { display: block; font-size: 12px; }
+.source-upload-item small { display: block; margin-top: 5px; font-size: 11px; color: var(--muted); }
+.source-upload-error { border-color: var(--danger); }
+.source-upload-error small { color: var(--danger); }
+.paste-source, .policy-advanced, .policy-excerpt { margin: 16px 0; border: 1px solid var(--border); padding: 12px; background: var(--surface); }
+.paste-source > summary, .policy-advanced > summary, .policy-excerpt > summary { font-weight: 600; cursor: pointer; }
+.policy-dialog blockquote { margin: 10px 0; padding: 10px; background: var(--canvas); white-space: pre-wrap; font-size: 12px; }
+.policy-dialog .draft-rule-card > details { margin-top: 10px; }
+.policy-dialog .policy-source-item > button { margin-top: 10px; }
+.policy-dialog .policy-source-item pre { max-height: 220px; overflow: auto; }
+.policy-dialog .cited-source { border-color: var(--accent); }
+.policy-manage-sources { display: flex; align-items: center; justify-content: space-between; margin-top: 20px; }
+@media (max-width: 820px) {
+  .policies-page .policy-layout { display: block; }
+  .policies-page .policy-list { border-right: 0; border-bottom: 1px solid var(--border); }
+  .policies-page .policy-source { grid-template-columns: 36px minmax(0, 1fr); }
+  .policies-page .policy-source > button { grid-column: 2; justify-self: start; }
+  .policy-dialog .creation-mode, .policy-dialog .agent-checklist { grid-template-columns: 1fr; }
+  .policy-dialog > .modal-foot { flex-wrap: wrap; }
+}

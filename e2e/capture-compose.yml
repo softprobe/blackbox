@@ -1,0 +1,31 @@
+services:
+  travel-ota:
+    image: docker.io/softprobe/demo-ota:v1.3.1
+    environment:
+      TRAVEL_AGENT_PORT: "${TRAVEL_OTA_HOST_PORT:?Travel OTA port is required}"
+      OTEL_SERVICE_NAME: travel-ota
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=local
+    ports:
+      - "127.0.0.1:${TRAVEL_OTA_HOST_PORT}:${TRAVEL_OTA_HOST_PORT}"
+
+  obi:
+    image: alpine:3.21
+    command: ["/usr/local/bin/obi", "--config", "/etc/obi.yaml"]
+    privileged: true
+    network_mode: "service:travel-ota"
+    pid: "service:travel-ota"
+    depends_on:
+      travel-ota:
+        condition: service_started
+    volumes:
+      - "${SP_OBI_BINARY:?OBI binary is required}:/usr/local/bin/obi:ro"
+      - "${SP_OBI_CONFIG:?OBI configuration is required}:/etc/obi.yaml:ro"
+      - /sys/fs/bpf:/sys/fs/bpf
+      - /sys/fs/cgroup:/sys/fs/cgroup:ro
+      - /sys/kernel/debug:/sys/kernel/debug
+      - /sys/kernel/tracing:/sys/kernel/tracing
+
+networks:
+  default:
+    external: true
+    name: ${BLACKBOX_E2E_NETWORK:?Blackbox network is required}

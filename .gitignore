@@ -1,0 +1,13 @@
+/target/
+/dist/
+/blackbox-ui-dist/
+**/node_modules/
+**/dist/
+**/.venv/
+**/__pycache__/
+**/.pytest_cache/
+**/test-results/
+**/*.tsbuildinfo
+**/.env
+**/.env.local
+**/.env.production

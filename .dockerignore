@@ -1,0 +1,10 @@
+*
+!Dockerfile
+!config/
+!config/blackbox.yaml
+!dist/
+!dist/image/
+!dist/image/bin/
+!dist/image/bin/blackbox
+!dist/image/lib/
+!dist/image/lib/*

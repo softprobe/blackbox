@@ -1,0 +1,1660 @@
+//! Arex mocker wire protocol (`SpMocker` + Zstd), deterministic mock lookup,
+//! workspace-isolated replay observation state, and Blackbox-trace promotion.
+
+use crate::domain::{
+    EntryCapture, MockStub, PolicyKind, ReplayPolicy, ServiceName, TargetPayload, TestCase,
+    TestCasePayload, TestCaseSource, UnrecordedDependencyDetail, WorkspaceId,
+};
+use anyhow::{anyhow, bail, Context, Result};
+use chrono::Utc;
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::io::{Cursor, Read};
+use std::sync::Arc;
+
+/// Exact Zstd frame for `{}` expected by `sp-obi` and `sp-agent-java` (`SerializationUtils.EMPTY_INSTANCE`).
+pub const EMPTY_INSTANCE_ZSTD_BYTES: &[u8] = &[
+    0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x50, 0x11, 0x00, 0x00, 0x7b, 0x7d,
+];
+
+/// Exact Zstd frame for `skipMock=true` expected by `sp-obi` (`backend_client.go:37`) and `sp-agent-java`.
+pub const REPLAY_SKIP_MOCK_ZSTD_BYTES: &[u8] = &[
+    0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x58, 0xdd, 0x02, 0x00, 0x02, 0x86, 0x13, 0x17, 0x90, 0xa9, 0x39,
+    0xf3, 0x80, 0x28, 0x09, 0xdc, 0x52, 0x6b, 0x02, 0x99, 0x2c, 0xe5, 0xfd, 0xb9, 0x35, 0x3d, 0xeb,
+    0xe2, 0xf5, 0x1f, 0x4b, 0x6b, 0x2d, 0xa7, 0x3c, 0xa9, 0x61, 0x70, 0x70, 0xcc, 0x40, 0x55, 0xa4,
+    0xc8, 0x4f, 0x06, 0xcb, 0xbf, 0x54, 0x91, 0x1a, 0x1d, 0x1e, 0x64, 0xc2, 0x7d, 0xc8, 0xf2, 0xb4,
+    0x93, 0xb0, 0x5f, 0x8a, 0x93, 0x7c, 0x58, 0xe1, 0xd0, 0x5e, 0x9c, 0xa6, 0x80, 0x00, 0xe9, 0xcf,
+    0xc7, 0x61, 0x1a, 0xe2, 0x04, 0x45, 0xa2, 0x71, 0x56, 0x05, 0x03, 0x00, 0x45, 0x49, 0x2d, 0x53,
+    0x0b, 0xa9, 0x9d, 0x4f,
+];
+
+pub const MAX_MOCKER_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
+pub const HEADER_MOCK_STRATEGY_CODE: &str = "x-sp-mock-strategy-code";
+pub const HEADER_MUST_MOCK: &str = "mustMock";
+pub const HEADER_REPLAY_ID: &str = "sp-replay-id";
+
+/// Canonical `MockCategoryType` registry matching `sp-storage` and `sp-agent-java`.
+pub const KNOWN_MOCK_CATEGORIES: &[(&str, bool, bool)] = &[
+    ("Servlet", true, false),
+    ("Gateway", true, false),
+    ("GatewayTransfer", true, false),
+    ("QMessageConsumer", true, true),
+    ("NettyProvider", true, false),
+    ("HsbProvider", true, false),
+    ("SofaProvider", true, false),
+    ("JobFakeConsumer", true, false),
+    ("SpringWebFlux", true, false),
+    ("Netty", true, false),
+    ("DubboProvider", true, false),
+    ("DubboStreamProvider", false, false),
+    ("GrpcServer", true, false),
+    ("KafkaMessageConsumer", true, false),
+    ("RabbitmqConsumer", true, false),
+    ("RocketmqConsumer", true, false),
+    ("JmsConsumer", true, false),
+    ("WebSocket", true, false),
+    ("QMessageProducer", false, false),
+    ("HttpClient", false, false),
+    ("OkHttp", false, false),
+    ("ApacheHttpClient", false, false),
+    ("JdkHttpClient", false, false),
+    ("WebClient", false, false),
+    ("Feign", false, false),
+    ("RestTemplate", false, false),
+    ("Database", false, false),
+    ("MyBatis", false, false),
+    ("Hibernate", false, false),
+    ("Jooq", false, false),
+    ("Redis", false, true),
+    ("Redisson", false, true),
+    ("MongoDb", false, false),
+    ("Elasticsearch", false, false),
+    ("Cassandra", false, false),
+    ("ClickHouse", false, false),
+    ("DubboConsumer", false, false),
+    ("SofaConsumer", false, false),
+    ("ThriftConsumer", false, false),
+    ("HsmClient", false, false),
+    ("HsbConsumer", false, false),
+    ("IbmMQ", false, false),
+    ("SoapClient", false, false),
+    ("DSR", false, false),
+    ("Seata", false, false),
+    ("GrpcClient", false, false),
+    ("KafkaMessageProducer", false, false),
+    ("RabbitmqProducer", false, false),
+    ("RocketmqProducer", false, false),
+    ("JmsProducer", false, false),
+    ("SessionData", false, true),
+    ("Shiro", false, true),
+    ("Caffeine", false, true),
+    ("UserDynamic", false, true),
+    ("Encryption", false, false),
+    ("DynamicClass", false, true),
+    ("ConfigFile", false, true),
+    ("Coverage", false, true),
+    ("ExecutionPath", false, true),
+    ("RecordingScene", false, true),
+    ("ReplayScene", false, true),
+];
+
+pub fn lookup_mock_category(name: &str) -> Option<CategoryType> {
+    let trimmed = name.trim();
+    KNOWN_MOCK_CATEGORIES
+        .iter()
+        .find(|(n, _, _)| n.eq_ignore_ascii_case(trimmed))
+        .map(|(n, entry_point, skip_comparison)| CategoryType {
+            name: (*n).to_string(),
+            entry_point: *entry_point,
+            skip_comparison: *skip_comparison,
+        })
+}
+
+pub fn is_known_mock_category(name: &str) -> bool {
+    lookup_mock_category(name).is_some()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MockMatchStrategy {
+    Sequence,
+    StrictSignature,
+    FuzzyOperation,
+}
+
+impl MockMatchStrategy {
+    pub fn from_code(code: i32) -> Self {
+        match code {
+            2 => Self::StrictSignature,
+            _ => Self::Sequence,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryType {
+    pub name: String,
+    #[serde(default)]
+    pub entry_point: bool,
+    #[serde(default)]
+    pub skip_comparison: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SpMocker {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub category_type: CategoryType,
+    #[serde(default)]
+    pub trace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_span_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation_time: Option<i64>,
+    #[serde(default)]
+    pub operation_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_environment: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_version: Option<String>,
+    #[serde(default)]
+    pub target_request: TargetPayload,
+    #[serde(default)]
+    pub target_response: TargetPayload,
+}
+
+pub fn encode_zstd_json<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    let raw = serde_json::to_vec(value).context("serialize mocker JSON")?;
+    zstd::encode_all(Cursor::new(raw), 3).context("zstd compress mocker JSON")
+}
+
+pub fn encode_zstd_bytes(raw: &[u8]) -> Result<Vec<u8>> {
+    zstd::encode_all(Cursor::new(raw), 3).context("zstd compress mocker bytes")
+}
+
+pub fn decode_zstd_or_plain_bounded(
+    bytes: &[u8],
+    max_decompressed_bytes: usize,
+) -> Result<Vec<u8>> {
+    if bytes.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
+        decompress_zstd_bounded(bytes, max_decompressed_bytes)
+    } else {
+        if bytes.len() > max_decompressed_bytes {
+            bail!(
+                "SpMocker payload exceeds maximum size of {} bytes",
+                max_decompressed_bytes
+            );
+        }
+        Ok(bytes.to_vec())
+    }
+}
+
+pub fn decode_mocker_request(bytes: &[u8], max_decompressed_bytes: usize) -> Result<SpMocker> {
+    let plain = decode_zstd_or_plain_bounded(bytes, max_decompressed_bytes)?;
+    serde_json::from_slice(&plain).context("deserialize SpMocker JSON")
+}
+
+pub fn decode_zstd_mocker_response(bytes: &[u8]) -> Result<SpMocker> {
+    let plain = decompress_zstd_bounded(bytes, MAX_MOCKER_DECOMPRESSED_BYTES)?;
+    serde_json::from_slice(&plain).context("deserialize SpMocker response JSON")
+}
+
+fn decompress_zstd_bounded(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
+    let decoder = zstd::Decoder::new(Cursor::new(bytes)).context("init zstd decoder")?;
+    let mut limited = decoder.take((max_bytes as u64).saturating_add(1));
+    let mut out = Vec::new();
+    limited
+        .read_to_end(&mut out)
+        .context("zstd decompress SpMocker payload")?;
+    if out.len() > max_bytes {
+        bail!(
+            "decompressed SpMocker payload exceeds maximum size of {} bytes",
+            max_bytes
+        );
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MockQueryDecision {
+    EntryRecorded(SpMocker),
+    Hit(SpMocker),
+    SkipMock,
+    Miss { must_mock: bool },
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveReplaySession {
+    pub workspace_id: WorkspaceId,
+    pub replay_id: String,
+    pub service_name: ServiceName,
+    pub case_id: String,
+    pub stubs: Vec<MockStub>,
+    pub must_mock: bool,
+    pub disable_preload: bool,
+    pub skip_operations: Vec<String>,
+    pub consumed_counts: HashMap<String, usize>,
+    pub observed_dependencies: Vec<SpMocker>,
+    pub unrecorded_dependencies: Vec<String>,
+    pub unrecorded_dependency_details: Vec<UnrecordedDependencyDetail>,
+    pub entry_observation: Option<SpMocker>,
+}
+
+#[derive(Default)]
+struct ReplaySessionStoreInner {
+    by_replay_id: DashMap<(WorkspaceId, String), ActiveReplaySession>,
+    trace_to_replay: DashMap<(WorkspaceId, String), String>,
+}
+
+/// Workspace-keyed active replay sessions shared across Axum route clones via `Arc`.
+#[derive(Clone, Default)]
+pub struct ReplaySessionStore {
+    inner: Arc<ReplaySessionStoreInner>,
+}
+
+pub struct RegisterReplaySessionInput<'a> {
+    pub workspace_id: WorkspaceId,
+    pub replay_id: String,
+    pub trace_id: Option<&'a str>,
+    pub service_name: ServiceName,
+    pub case_id: String,
+    pub stubs: Vec<MockStub>,
+    pub policies: &'a [ReplayPolicy],
+    pub ignore_dependencies: bool,
+}
+
+impl ReplaySessionStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_session(&self, input: RegisterReplaySessionInput<'_>) {
+        let mut must_mock = true;
+        let mut skip_operations = Vec::new();
+        if input.ignore_dependencies {
+            must_mock = false;
+        }
+        for policy in input.policies {
+            if policy.kind == PolicyKind::MockRule {
+                if let Some(flag) = policy.payload.get("mustMock").and_then(Value::as_bool) {
+                    must_mock = flag;
+                }
+                if let Some(ops) = policy
+                    .payload
+                    .get("skipOperations")
+                    .and_then(Value::as_array)
+                {
+                    for op in ops.iter().filter_map(Value::as_str) {
+                        skip_operations.push(op.to_string());
+                    }
+                }
+            }
+            if policy.kind == PolicyKind::RecordingFallback {
+                if let Some(op) = policy.operation_name.as_ref() {
+                    skip_operations.push(op.clone());
+                }
+            }
+        }
+
+        if let Some(tid) = input.trace_id.map(str::trim).filter(|s| !s.is_empty()) {
+            self.inner.trace_to_replay.insert(
+                (input.workspace_id, tid.to_string()),
+                input.replay_id.clone(),
+            );
+        }
+        self.inner.by_replay_id.insert(
+            (input.workspace_id, input.replay_id.clone()),
+            ActiveReplaySession {
+                workspace_id: input.workspace_id,
+                replay_id: input.replay_id,
+                service_name: input.service_name,
+                case_id: input.case_id,
+                stubs: input.stubs,
+                must_mock,
+                disable_preload: false,
+                skip_operations,
+                consumed_counts: HashMap::new(),
+                observed_dependencies: Vec::new(),
+                unrecorded_dependencies: Vec::new(),
+                unrecorded_dependency_details: Vec::new(),
+                entry_observation: None,
+            },
+        );
+    }
+
+    pub fn disable_preload_for_replay(&self, workspace_id: WorkspaceId, replay_id: &str) {
+        if let Some(mut entry) = self
+            .inner
+            .by_replay_id
+            .get_mut(&(workspace_id, replay_id.to_string()))
+        {
+            entry.disable_preload = true;
+        }
+    }
+
+    pub fn contains_replay_session(&self, workspace_id: WorkspaceId, replay_id: &str) -> bool {
+        self.inner
+            .by_replay_id
+            .contains_key(&(workspace_id, replay_id.to_string()))
+    }
+
+    pub fn should_disable_preload(&self, workspace_id: WorkspaceId, trace_id: &str) -> bool {
+        let Some(rid_ref) = self
+            .inner
+            .trace_to_replay
+            .get(&(workspace_id, trace_id.trim().to_string()))
+        else {
+            return false;
+        };
+        let rid = rid_ref.value().clone();
+        drop(rid_ref);
+        self.inner
+            .by_replay_id
+            .get(&(workspace_id, rid))
+            .map(|s| s.disable_preload)
+            .unwrap_or(false)
+    }
+
+    pub fn finish_session(
+        &self,
+        workspace_id: WorkspaceId,
+        replay_id: &str,
+        trace_id: Option<&str>,
+    ) -> Option<ActiveReplaySession> {
+        if let Some(tid) = trace_id.map(str::trim).filter(|s| !s.is_empty()) {
+            self.inner
+                .trace_to_replay
+                .remove(&(workspace_id, tid.to_string()));
+        }
+        self.inner
+            .by_replay_id
+            .remove(&(workspace_id, replay_id.to_string()))
+            .map(|(_, session)| session)
+    }
+
+    pub fn handle_query(
+        &self,
+        workspace_id: WorkspaceId,
+        request: SpMocker,
+        strategy: MockMatchStrategy,
+    ) -> Option<MockQueryDecision> {
+        self.handle_query_checked(workspace_id, request, strategy)
+            .ok()
+            .flatten()
+    }
+
+    pub fn handle_query_checked(
+        &self,
+        workspace_id: WorkspaceId,
+        request: SpMocker,
+        strategy: MockMatchStrategy,
+    ) -> std::result::Result<Option<MockQueryDecision>, axum::http::StatusCode> {
+        let req_service = request
+            .app_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let req_replay_id = request
+            .replay_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let lookup_replay_id = req_replay_id.map(str::to_string).or_else(|| {
+            let tid = request.trace_id.trim();
+            self.inner
+                .trace_to_replay
+                .get(&(workspace_id, tid.to_string()))
+                .map(|r| r.value().clone())
+        });
+        let Some(lookup_replay_id) = lookup_replay_id else {
+            return Ok(None);
+        };
+
+        let Some(mut entry) = self
+            .inner
+            .by_replay_id
+            .get_mut(&(workspace_id, lookup_replay_id.clone()))
+        else {
+            if self
+                .inner
+                .by_replay_id
+                .iter()
+                .any(|other| other.key().1 == lookup_replay_id && other.key().0 != workspace_id)
+            {
+                return Err(axum::http::StatusCode::FORBIDDEN);
+            }
+            return Ok(None);
+        };
+
+        if let Some(req_svc) = req_service {
+            if entry.service_name.as_str() != req_svc {
+                return Err(axum::http::StatusCode::FORBIDDEN);
+            }
+        }
+
+        Ok(Some(evaluate_mocker_against_session(
+            &mut entry, request, strategy,
+        )))
+    }
+
+    pub fn active_session_scope(&self, replay_id: &str) -> Option<(WorkspaceId, String)> {
+        let trimmed = replay_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        self.inner
+            .by_replay_id
+            .iter()
+            .find(|entry| entry.key().1 == trimmed)
+            .map(|entry| {
+                (
+                    entry.key().0,
+                    entry.value().service_name.as_str().to_string(),
+                )
+            })
+    }
+}
+
+pub fn evaluate_mocker_against_session(
+    session: &mut ActiveReplaySession,
+    request: SpMocker,
+    strategy: MockMatchStrategy,
+) -> MockQueryDecision {
+    if request.category_type.entry_point {
+        session.entry_observation = Some(request.clone());
+        return MockQueryDecision::EntryRecorded(request);
+    }
+
+    if session
+        .skip_operations
+        .iter()
+        .any(|op| op == "*" || op == &request.operation_name)
+    {
+        return MockQueryDecision::SkipMock;
+    }
+
+    let req_norm_op =
+        normalize_operation_for_category(&request.category_type.name, &request.operation_name);
+    let sig = request_signature(
+        &request.category_type.name,
+        &req_norm_op,
+        request.target_request.body.as_deref(),
+    );
+    let op_key = format!("{}::{}", request.category_type.name, req_norm_op);
+
+    let exact_candidates: Vec<&MockStub> = session
+        .stubs
+        .iter()
+        .filter(|stub| {
+            let stub_norm_op =
+                normalize_operation_for_category(&stub.category, &stub.operation_name);
+            stub.category
+                .eq_ignore_ascii_case(&request.category_type.name)
+                && stub_norm_op == req_norm_op
+                && request_signature(
+                    &stub.category,
+                    &stub_norm_op,
+                    stub.target_request.body.as_deref(),
+                ) == sig
+        })
+        .collect();
+
+    let op_candidates: Vec<&MockStub> = session
+        .stubs
+        .iter()
+        .filter(|stub| {
+            stub.category
+                .eq_ignore_ascii_case(&request.category_type.name)
+                && normalize_operation_for_category(&stub.category, &stub.operation_name)
+                    == req_norm_op
+        })
+        .collect();
+
+    let matched: Option<&MockStub> = match strategy {
+        MockMatchStrategy::StrictSignature => {
+            if !exact_candidates.is_empty() {
+                let idx = next_index(&mut session.consumed_counts, &sig, exact_candidates.len());
+                Some(exact_candidates[idx])
+            } else {
+                None
+            }
+        }
+        MockMatchStrategy::Sequence => {
+            if !exact_candidates.is_empty() {
+                let idx = next_index(&mut session.consumed_counts, &sig, exact_candidates.len());
+                Some(exact_candidates[idx])
+            } else if !op_candidates.is_empty() {
+                let idx = next_index(&mut session.consumed_counts, &op_key, op_candidates.len());
+                Some(op_candidates[idx])
+            } else {
+                None
+            }
+        }
+        MockMatchStrategy::FuzzyOperation => {
+            if !op_candidates.is_empty() {
+                let idx = next_index(&mut session.consumed_counts, &op_key, op_candidates.len());
+                Some(op_candidates[idx])
+            } else {
+                None
+            }
+        }
+    };
+
+    let mut observed = request.clone();
+    observed.target_response = TargetPayload::default();
+    session.observed_dependencies.push(observed);
+
+    match matched {
+        Some(stub) => {
+            let mut reply = request;
+            reply.id = Some(stub.id.clone());
+            reply.target_response = stub.target_response.clone();
+            MockQueryDecision::Hit(reply)
+        }
+        None => {
+            let skip_cmp = lookup_mock_category(&request.category_type.name)
+                .map(|c| c.skip_comparison)
+                .unwrap_or(request.category_type.skip_comparison);
+            let fail_on_miss = session.must_mock && !skip_cmp;
+            if fail_on_miss {
+                session.unrecorded_dependencies.push(format!(
+                    "{}:{}",
+                    request.category_type.name, request.operation_name
+                ));
+                session
+                    .unrecorded_dependency_details
+                    .push(UnrecordedDependencyDetail {
+                        category: request.category_type.name.clone(),
+                        operation_name: request.operation_name.clone(),
+                        sequence: session.observed_dependencies.len() as u32,
+                        target_request: request.target_request.clone(),
+                    });
+            }
+            MockQueryDecision::Miss {
+                must_mock: fail_on_miss,
+            }
+        }
+    }
+}
+
+fn next_index(counts: &mut HashMap<String, usize>, key: &str, len: usize) -> usize {
+    let slot = counts.entry(key.to_string()).or_insert(0);
+    let current = (*slot).min(len.saturating_sub(1));
+    *slot += 1;
+    current
+}
+
+fn normalize_operation_for_category(category: &str, operation_name: &str) -> String {
+    if category.eq_ignore_ascii_case("Database")
+        || category.eq_ignore_ascii_case("MyBatis")
+        || category.eq_ignore_ascii_case("Hibernate")
+        || category.eq_ignore_ascii_case("Jooq")
+    {
+        canonicalize_sql_operation_name(operation_name)
+    } else if category.eq_ignore_ascii_case("Redis") || category.eq_ignore_ascii_case("Redisson") {
+        operation_name.trim().to_ascii_uppercase()
+    } else if category.eq_ignore_ascii_case("HttpClient") {
+        normalize_http_client_operation(operation_name)
+    } else {
+        operation_name.trim().to_string()
+    }
+}
+
+fn normalize_http_client_operation(raw: &str) -> String {
+    let mut s = raw.trim();
+    if let Some((first, rest)) = s.split_once(char::is_whitespace) {
+        if matches!(
+            first.to_ascii_uppercase().as_str(),
+            "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS"
+        ) {
+            s = rest.trim();
+        }
+    }
+    if let Some(after_scheme) = s
+        .strip_prefix("http://")
+        .or_else(|| s.strip_prefix("https://"))
+    {
+        s = match after_scheme.find('/') {
+            Some(idx) => &after_scheme[idx..],
+            None => "/",
+        };
+    }
+    let without_query = s.split('?').next().unwrap_or(s).trim();
+    if without_query.is_empty() {
+        "/".to_string()
+    } else {
+        without_query.to_ascii_lowercase()
+    }
+}
+
+fn request_signature(category: &str, operation_name: &str, body: Option<&str>) -> String {
+    let normalized_body = body
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| canonicalize_payload_for_signature(category, operation_name, raw))
+        .unwrap_or_default();
+    let norm_op = normalize_operation_for_category(category, operation_name);
+    let mut hasher = Sha256::new();
+    hasher.update(category.to_ascii_lowercase().as_bytes());
+    hasher.update(b"|");
+    hasher.update(norm_op.as_bytes());
+    hasher.update(b"|");
+    hasher.update(normalized_body.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+pub fn canonicalize_payload_for_signature(
+    category: &str,
+    operation_name: &str,
+    raw: &str,
+) -> String {
+    if category.eq_ignore_ascii_case("Database")
+        || category.eq_ignore_ascii_case("MyBatis")
+        || category.eq_ignore_ascii_case("Hibernate")
+        || category.eq_ignore_ascii_case("Jooq")
+    {
+        return canonicalize_sql_text(raw);
+    }
+    if (category.eq_ignore_ascii_case("Redis") || category.eq_ignore_ascii_case("Redisson"))
+        && is_order_free_redis_command(operation_name)
+    {
+        if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw) {
+            let mut sorted: Vec<String> = items
+                .into_iter()
+                .map(|v| match v {
+                    Value::String(s) => s,
+                    other => other.to_string(),
+                })
+                .collect();
+            sorted.sort();
+            if let Ok(serialized) = serde_json::to_string(&sorted) {
+                return serialized;
+            }
+        }
+    }
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|v| serde_json::to_string(&v).ok())
+        .unwrap_or_else(|| raw.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+pub fn is_order_free_redis_command(op: &str) -> bool {
+    matches!(
+        op.trim().to_ascii_uppercase().as_str(),
+        "MGET" | "DEL" | "UNLINK" | "EXISTS" | "TOUCH" | "PFCOUNT" | "SUNION" | "SINTER" | "SDIFF"
+    )
+}
+
+/// Normalize SQL statement text by stripping SQL comments, collapsing whitespace, and lowercasing
+/// tokens outside single/double-quoted literals.
+pub fn canonicalize_sql_text(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let chars: Vec<char> = sql.chars().collect();
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut last_space = true;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if !in_single && !in_double {
+            if ch == '-' && i + 1 < chars.len() && chars[i + 1] == '-' {
+                i += 2;
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+                i += 2;
+                while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                    i += 1;
+                }
+                i = (i + 2).min(chars.len());
+                if !last_space {
+                    out.push(' ');
+                    last_space = true;
+                }
+                continue;
+            }
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            out.push(ch);
+            last_space = false;
+            i += 1;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            out.push(ch);
+            last_space = false;
+            i += 1;
+            continue;
+        }
+        if in_single || in_double {
+            out.push(ch);
+            last_space = false;
+        } else if ch.is_whitespace() {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+        } else if matches!(ch, ',' | '(' | ')' | '=') {
+            if out.ends_with(' ') {
+                out.pop();
+            }
+            out.push(ch);
+            last_space = true;
+        } else {
+            out.push(ch.to_ascii_lowercase());
+            last_space = false;
+        }
+        i += 1;
+    }
+    out.trim().trim_end_matches(';').trim().to_string()
+}
+
+pub fn canonicalize_sql_operation_name(op: &str) -> String {
+    let parts: Vec<&str> = op.trim().split('@').collect();
+    if parts.len() == 4 {
+        let mut tables: Vec<String> = parts[1]
+            .split(',')
+            .map(|t| t.trim().to_ascii_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+        tables.sort();
+        tables.dedup();
+        format!(
+            "{}@{}@{}@{}",
+            parts[0].trim().to_ascii_lowercase(),
+            tables.join(","),
+            parts[2].trim().to_ascii_lowercase(),
+            parts[3].trim().to_ascii_lowercase()
+        )
+    } else {
+        op.trim().to_ascii_lowercase()
+    }
+}
+
+/// Compute 32-bit wrapping FNV-1a JSON path multiset (`EigenMap` wire parity with Java `JsonEigenUtils`).
+pub fn compute_eigen_map(value: &Value) -> BTreeMap<i32, i64> {
+    let mut out = BTreeMap::new();
+    collect_eigen_paths(value, "", &mut out);
+    out
+}
+
+fn collect_eigen_paths(value: &Value, prefix: &str, out: &mut BTreeMap<i32, i64>) {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                let next = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                collect_eigen_paths(v, &next, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_eigen_paths(item, prefix, out);
+            }
+        }
+        _ => {
+            let leaf = format!("{prefix}={value}");
+            let h = fnv1a_i32(leaf.as_bytes());
+            *out.entry(h).or_insert(0) += 1;
+        }
+    }
+}
+
+pub fn fnv1a_i32(bytes: &[u8]) -> i32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for &b in bytes {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash as i32
+}
+
+pub struct PromoteTraceInput {
+    pub workspace_id: WorkspaceId,
+    pub case_id: String,
+    pub trace_id: String,
+    pub title: String,
+    pub description: String,
+    pub labels: Vec<String>,
+    pub suite_name: Option<String>,
+    pub service_override: Option<ServiceName>,
+}
+
+/// Coalesce OBI `http_body` child spans and surface `input`/`output` fields onto `http_request_body`
+/// / `http_response_body` before calling [`promote_trace_spans_to_test_case`].
+pub fn prepare_trace_spans_for_promotion(spans: Vec<Value>) -> Vec<Value> {
+    let mut coalesced = crate::blackbox_mcp::tools::coalesce_http_body_spans(spans);
+    for sp in &mut coalesced {
+        let Some(obj) = sp.as_object_mut() else {
+            continue;
+        };
+        let existing_req = obj
+            .get("http_request_body")
+            .and_then(Value::as_str)
+            .map(crate::blackbox_mcp::semantic_actions::strip_sp_json_prefix)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(cleaned) = existing_req {
+            obj.insert("http_request_body".to_string(), Value::String(cleaned));
+        } else if let Some(input_val) = obj.get("input").filter(|v| !v.is_null()).cloned() {
+            let s = match input_val {
+                Value::String(s) => {
+                    crate::blackbox_mcp::semantic_actions::strip_sp_json_prefix(&s).to_string()
+                }
+                other => other.to_string(),
+            };
+            if !s.is_empty() {
+                obj.insert("http_request_body".to_string(), Value::String(s));
+            }
+        }
+        let existing_resp = obj
+            .get("http_response_body")
+            .and_then(Value::as_str)
+            .map(crate::blackbox_mcp::semantic_actions::strip_sp_json_prefix)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(cleaned) = existing_resp {
+            obj.insert("http_response_body".to_string(), Value::String(cleaned));
+        } else if let Some(output_val) = obj.get("output").filter(|v| !v.is_null()).cloned() {
+            let s = match output_val {
+                Value::String(s) => {
+                    crate::blackbox_mcp::semantic_actions::strip_sp_json_prefix(&s).to_string()
+                }
+                other => other.to_string(),
+            };
+            if !s.is_empty() {
+                obj.insert("http_response_body".to_string(), Value::String(s));
+            }
+        }
+    }
+    coalesced
+}
+
+fn normalized_span_kind(
+    span: &Value,
+    attrs: Option<&serde_json::Map<String, Value>>,
+) -> &'static str {
+    let candidate = span
+        .get("span_kind")
+        .or_else(|| attrs.and_then(|m| m.get("sp_span_kind")));
+    match candidate {
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(2) => "SERVER",
+            Some(3) => "CLIENT",
+            Some(4) => "PRODUCER",
+            Some(5) => "CONSUMER",
+            Some(1) => "INTERNAL",
+            _ => "",
+        },
+        Some(Value::String(s)) => {
+            let upper = s.trim().to_ascii_uppercase();
+            match upper.strip_prefix("SPAN_KIND_").unwrap_or(&upper) {
+                "SERVER" | "2" => "SERVER",
+                "CLIENT" | "3" => "CLIENT",
+                "PRODUCER" | "4" => "PRODUCER",
+                "CONSUMER" | "5" => "CONSUMER",
+                "INTERNAL" | "1" => "INTERNAL",
+                _ => "",
+            }
+        }
+        _ => "",
+    }
+}
+
+fn path_from_url_or_attr(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(parsed) = reqwest::Url::parse(trimmed) {
+        let mut path = parsed.path().to_string();
+        if let Some(q) = parsed.query() {
+            path.push('?');
+            path.push_str(q);
+        }
+        return Some(path);
+    }
+    Some(trimmed.to_string())
+}
+
+/// Convert `thelake` trace span objects into a curated `TestCase` (`source = Pinned`).
+pub fn promote_trace_spans_to_test_case(
+    input: PromoteTraceInput,
+    spans: &[Value],
+) -> Result<TestCase> {
+    if spans.is_empty() {
+        bail!("trace {} contains no spans to promote", input.trace_id);
+    }
+
+    let mut ordered_spans: Vec<&Value> = spans.iter().collect();
+    ordered_spans.sort_by(|a, b| {
+        let ta = a.get("start_time").and_then(Value::as_str).unwrap_or("");
+        let tb = b.get("start_time").and_then(Value::as_str).unwrap_or("");
+        ta.cmp(tb)
+    });
+
+    let mut entry_capture: Option<EntryCapture> = None;
+    let mut detected_service: Option<String> = None;
+    let mut detected_session: Option<String> = None;
+    let mut mocks: Vec<MockStub> = Vec::new();
+
+    for (idx, span) in ordered_spans.iter().copied().enumerate() {
+        if detected_session.is_none() {
+            detected_session = span
+                .get("session_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+        }
+        let attrs = span.get("attributes").and_then(Value::as_object);
+        let res_attrs = span.get("resource_attributes").and_then(Value::as_object);
+
+        let span_service = span
+            .get("app_id")
+            .and_then(Value::as_str)
+            .or_else(|| span.get("service_name").and_then(Value::as_str))
+            .or_else(|| {
+                res_attrs
+                    .and_then(|m| m.get("service.name"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let sp_category = attrs
+            .and_then(|m| m.get("sp_category_type"))
+            .and_then(Value::as_str);
+        let span_kind = normalized_span_kind(span, attrs);
+
+        let is_entry =
+            sp_category == Some("Servlet") || (entry_capture.is_none() && span_kind == "SERVER");
+
+        if is_entry && entry_capture.is_none() {
+            if let Some(svc) = span_service {
+                detected_service = Some(svc.to_string());
+            }
+            entry_capture = Some(extract_entry_capture(span, attrs));
+            continue;
+        }
+
+        if let Some(stub) = extract_mock_stub(span, attrs, idx as u32 + 1) {
+            mocks.push(stub);
+        }
+    }
+
+    let first_span = ordered_spans[0];
+    let entry = entry_capture.unwrap_or_else(|| {
+        extract_entry_capture(
+            first_span,
+            first_span.get("attributes").and_then(Value::as_object),
+        )
+    });
+    let service_name = match input.service_override {
+        Some(svc) => svc,
+        None => {
+            let raw = detected_service
+                .or_else(|| {
+                    first_span
+                        .get("app_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .or_else(|| {
+                    first_span
+                        .get("service_name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .or_else(|| {
+                    first_span
+                        .get("resource_attributes")
+                        .and_then(Value::as_object)
+                        .and_then(|m| m.get("service.name"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "unknown-service".to_string());
+            ServiceName::parse(raw).map_err(|e| anyhow!(e))?
+        }
+    };
+
+    let operation_name = Some(format!("{} {}", entry.method, entry.path));
+    let now = Utc::now();
+    Ok(TestCase {
+        workspace_id: input.workspace_id,
+        id: input.case_id,
+        service_name,
+        operation_name,
+        title: input.title,
+        description: input.description,
+        labels: input.labels,
+        suite_name: input.suite_name,
+        source: TestCaseSource::Pinned,
+        source_trace_id: Some(input.trace_id),
+        source_session_id: detected_session,
+        environment: Some(0),
+        version: None,
+        payload: TestCasePayload { entry, mocks },
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+fn extract_entry_capture(
+    span: &Value,
+    attrs: Option<&serde_json::Map<String, Value>>,
+) -> EntryCapture {
+    let sp_req = attrs
+        .and_then(|m| m.get("sp_target_request_json"))
+        .and_then(Value::as_str)
+        .and_then(|s| serde_json::from_str::<TargetPayload>(s).ok());
+    let sp_resp = attrs
+        .and_then(|m| m.get("sp_target_response_json"))
+        .and_then(Value::as_str)
+        .and_then(|s| serde_json::from_str::<TargetPayload>(s).ok());
+
+    let method = span
+        .get("http_request_method")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            attrs
+                .and_then(|m| m.get("http.request.method"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            attrs
+                .and_then(|m| m.get("http.method"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            sp_req
+                .as_ref()
+                .and_then(|r| r.attributes.get("HttpMethod"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("GET")
+        .to_string();
+
+    let path = span
+        .get("http_request_path")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            attrs
+                .and_then(|m| m.get("url.path"))
+                .and_then(Value::as_str)
+                .map(|p| {
+                    match attrs
+                        .and_then(|m| m.get("url.query"))
+                        .and_then(Value::as_str)
+                    {
+                        Some(q) if !q.is_empty() && !p.contains('?') => format!("{p}?{q}"),
+                        _ => p.to_string(),
+                    }
+                })
+        })
+        .or_else(|| {
+            attrs
+                .and_then(|m| m.get("http.target"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            attrs
+                .and_then(|m| m.get("url.full").or_else(|| m.get("http.url")))
+                .and_then(Value::as_str)
+                .and_then(path_from_url_or_attr)
+        })
+        .or_else(|| {
+            attrs
+                .and_then(|m| m.get("http.route"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            sp_req
+                .as_ref()
+                .and_then(|r| r.attributes.get("RequestPath"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            attrs
+                .and_then(|m| m.get("sp_operation_name"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "/".to_string());
+
+    let request_body = span
+        .get("http_request_body")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            span.get("input")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            attrs
+                .and_then(|m| m.get("http.request.body"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_string)
+        .or_else(|| sp_req.as_ref().and_then(|r| r.body.clone()))
+        .map(|s| crate::otlp_bridge::decode_servlet_request_body_for_replay(&s));
+
+    let mut headers = BTreeMap::new();
+    if let Some(raw_headers) = sp_req
+        .as_ref()
+        .and_then(|r| r.attributes.get("Headers"))
+        .or_else(|| attrs.and_then(|m| m.get("http.request.headers")))
+    {
+        let parsed_map = match raw_headers {
+            Value::Object(obj) => Some(obj.clone()),
+            Value::String(s) => serde_json::from_str::<serde_json::Map<String, Value>>(s).ok(),
+            _ => None,
+        };
+        if let Some(map) = parsed_map {
+            for (k, v) in map {
+                let lower = k.trim().to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "host" | "content-length" | "traceparent" | "tracestate"
+                ) {
+                    continue;
+                }
+                if let Some(sv) = v.as_str().map(str::to_string).or_else(|| {
+                    v.as_array()
+                        .and_then(|a| a.first())
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                }) {
+                    headers.insert(lower, sv);
+                }
+            }
+        }
+    }
+    if let Some(ref b) = request_body {
+        let tb = b.trim();
+        if (tb.starts_with('{') || tb.starts_with('[')) && !headers.contains_key("content-type") {
+            headers.insert("content-type".to_string(), "application/json".to_string());
+        }
+    }
+
+    let recorded_status = span
+        .get("http_response_status_code")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            attrs
+                .and_then(|m| {
+                    m.get("http.response.status_code")
+                        .or_else(|| m.get("http.status_code"))
+                })
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                })
+        })
+        .or_else(|| {
+            sp_resp.as_ref().and_then(|r| {
+                r.attributes
+                    .get("httpStatus")
+                    .or_else(|| r.attributes.get("HttpStatus"))
+                    .or_else(|| r.attributes.get("statusCode"))
+                    .or_else(|| r.attributes.get("Status"))
+                    .and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                    })
+            })
+        })
+        .map(|code| code as u16)
+        .unwrap_or(200);
+
+    let recorded_body = span
+        .get("http_response_body")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            span.get("output")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            attrs
+                .and_then(|m| m.get("http.response.body"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_string)
+        .or_else(|| sp_resp.as_ref().and_then(|r| r.body.clone()));
+
+    let segment_id = attrs
+        .and_then(|m| m.get("sp_segment_id"))
+        .and_then(Value::as_str)
+        .or_else(|| span.get("span_id").and_then(Value::as_str))
+        .map(str::to_string);
+
+    EntryCapture {
+        method,
+        path,
+        headers,
+        request_body,
+        recorded_status,
+        recorded_headers: BTreeMap::new(),
+        recorded_body,
+        segment_id,
+    }
+}
+
+fn extract_mock_stub(
+    span: &Value,
+    attrs: Option<&serde_json::Map<String, Value>>,
+    sequence: u32,
+) -> Option<MockStub> {
+    let sp_category = attrs
+        .and_then(|m| m.get("sp_category_type"))
+        .and_then(Value::as_str);
+    let span_kind = normalized_span_kind(span, attrs);
+
+    if sp_category.is_none() && span_kind != "CLIENT" {
+        return None;
+    }
+
+    let category = sp_category.unwrap_or("HttpClient").to_string();
+    let operation_name = attrs
+        .and_then(|m| m.get("sp_operation_name"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            span.get("http_request_path")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            attrs
+                .and_then(|m| m.get("url.path").or_else(|| m.get("http.target")))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            attrs
+                .and_then(|m| m.get("url.full").or_else(|| m.get("http.url")))
+                .and_then(Value::as_str)
+                .and_then(path_from_url_or_attr)
+        })
+        .or_else(|| span.get("name").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| "unknown".to_string());
+
+    let target_request = attrs
+        .and_then(|m| m.get("sp_target_request_json"))
+        .and_then(Value::as_str)
+        .and_then(|s| serde_json::from_str::<TargetPayload>(s).ok())
+        .unwrap_or_else(|| {
+            let mut req_attrs = BTreeMap::new();
+            if let Some(method) = span
+                .get("http_request_method")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    attrs
+                        .and_then(|m| {
+                            m.get("http.request.method")
+                                .or_else(|| m.get("http.method"))
+                        })
+                        .and_then(Value::as_str)
+                })
+            {
+                req_attrs.insert("HttpMethod".to_string(), json!(method));
+            }
+            let body = span
+                .get("http_request_body")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    span.get("input")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| {
+                    attrs
+                        .and_then(|m| m.get("http.request.body"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                })
+                .map(str::to_string);
+            TargetPayload {
+                body,
+                attributes: req_attrs,
+                payload_type: Some("java.lang.String".to_string()),
+            }
+        });
+
+    let target_response = attrs
+        .and_then(|m| m.get("sp_target_response_json"))
+        .and_then(Value::as_str)
+        .and_then(|s| serde_json::from_str::<TargetPayload>(s).ok())
+        .unwrap_or_else(|| {
+            let mut resp_attrs = BTreeMap::new();
+            if let Some(status) = span
+                .get("http_response_status_code")
+                .and_then(Value::as_u64)
+                .or_else(|| {
+                    attrs
+                        .and_then(|m| {
+                            m.get("http.response.status_code")
+                                .or_else(|| m.get("http.status_code"))
+                        })
+                        .and_then(|v| {
+                            v.as_u64()
+                                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                        })
+                })
+            {
+                resp_attrs.insert("httpStatus".to_string(), json!(status));
+            }
+            let body = span
+                .get("http_response_body")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    span.get("output")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| {
+                    attrs
+                        .and_then(|m| m.get("http.response.body"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                })
+                .map(str::to_string);
+            TargetPayload {
+                body,
+                attributes: resp_attrs,
+                payload_type: Some("java.lang.String".to_string()),
+            }
+        });
+
+    let stub_id = span
+        .get("span_id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("stub-{sequence}"));
+
+    Some(MockStub {
+        id: stub_id,
+        category,
+        operation_name,
+        sequence,
+        target_request,
+        target_response,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn sequence_and_strict_matching_stay_workspace_isolated_with_zstd_roundtrip() {
+        let store = ReplaySessionStore::new();
+        let ws_a = WorkspaceId::from_str("11111111-1111-4111-8111-111111111111").unwrap();
+        let ws_b = WorkspaceId::from_str("22222222-2222-4222-8222-222222222222").unwrap();
+        let svc = ServiceName::parse("travel-ota").unwrap();
+
+        let stubs_a = vec![
+            MockStub {
+                id: "s1".to_string(),
+                category: "HttpClient".to_string(),
+                operation_name: "/ndc/airShopping".to_string(),
+                sequence: 1,
+                target_request: TargetPayload {
+                    body: Some(r#"{"leg":1}"#.to_string()),
+                    ..Default::default()
+                },
+                target_response: TargetPayload {
+                    body: Some(r#"{"offer":"WS-A-1"}"#.to_string()),
+                    ..Default::default()
+                },
+            },
+            MockStub {
+                id: "s2".to_string(),
+                category: "HttpClient".to_string(),
+                operation_name: "/ndc/airShopping".to_string(),
+                sequence: 2,
+                target_request: TargetPayload {
+                    body: Some(r#"{"leg":1}"#.to_string()),
+                    ..Default::default()
+                },
+                target_response: TargetPayload {
+                    body: Some(r#"{"offer":"WS-A-2"}"#.to_string()),
+                    ..Default::default()
+                },
+            },
+        ];
+        let stubs_b = vec![MockStub {
+            id: "b1".to_string(),
+            category: "HttpClient".to_string(),
+            operation_name: "/ndc/airShopping".to_string(),
+            sequence: 1,
+            target_request: TargetPayload {
+                body: Some(r#"{"leg":1}"#.to_string()),
+                ..Default::default()
+            },
+            target_response: TargetPayload {
+                body: Some(r#"{"offer":"WS-B-ONLY"}"#.to_string()),
+                ..Default::default()
+            },
+        }];
+
+        store.register_session(RegisterReplaySessionInput {
+            workspace_id: ws_a,
+            replay_id: "shared-replay-id".to_string(),
+            trace_id: Some("shared-trace-id"),
+            service_name: svc.clone(),
+            case_id: "case-1".to_string(),
+            stubs: stubs_a,
+            policies: &[],
+            ignore_dependencies: false,
+        });
+        store.register_session(RegisterReplaySessionInput {
+            workspace_id: ws_b,
+            replay_id: "shared-replay-id".to_string(),
+            trace_id: Some("shared-trace-id"),
+            service_name: svc,
+            case_id: "case-1".to_string(),
+            stubs: stubs_b,
+            policies: &[],
+            ignore_dependencies: false,
+        });
+
+        let query = SpMocker {
+            category_type: CategoryType {
+                name: "HttpClient".to_string(),
+                entry_point: false,
+                skip_comparison: false,
+            },
+            trace_id: "shared-trace-id".to_string(),
+            replay_id: Some("shared-replay-id".to_string()),
+            operation_name: "/ndc/airShopping".to_string(),
+            target_request: TargetPayload {
+                body: Some(r#"{"leg": 1}"#.to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let compressed = encode_zstd_json(&query).unwrap();
+        let decoded = decode_mocker_request(&compressed, MAX_MOCKER_DECOMPRESSED_BYTES).unwrap();
+
+        let hit_a1 = store
+            .handle_query(ws_a, decoded.clone(), MockMatchStrategy::Sequence)
+            .unwrap();
+        let hit_a2 = store
+            .handle_query(ws_a, decoded.clone(), MockMatchStrategy::Sequence)
+            .unwrap();
+        let hit_b1 = store
+            .handle_query(ws_b, decoded, MockMatchStrategy::Sequence)
+            .unwrap();
+
+        match hit_a1 {
+            MockQueryDecision::Hit(m) => {
+                assert_eq!(
+                    m.target_response.body.as_deref(),
+                    Some(r#"{"offer":"WS-A-1"}"#)
+                )
+            }
+            other => panic!("expected Hit, got {other:?}"),
+        }
+        match hit_a2 {
+            MockQueryDecision::Hit(m) => {
+                assert_eq!(
+                    m.target_response.body.as_deref(),
+                    Some(r#"{"offer":"WS-A-2"}"#)
+                )
+            }
+            other => panic!("expected Hit, got {other:?}"),
+        }
+        match hit_b1 {
+            MockQueryDecision::Hit(m) => {
+                assert_eq!(
+                    m.target_response.body.as_deref(),
+                    Some(r#"{"offer":"WS-B-ONLY"}"#)
+                )
+            }
+            other => panic!("expected Hit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sql_normalization_redis_order_free_and_eigen_map_match_strict_signatures() {
+        let store = ReplaySessionStore::new();
+        let ws = WorkspaceId::from_str("11111111-1111-4111-8111-111111111111").unwrap();
+        let svc = ServiceName::parse("travel-ota").unwrap();
+
+        store.register_session(RegisterReplaySessionInput {
+            workspace_id: ws,
+            replay_id: "rpl-norm".to_string(),
+            trace_id: Some("trace-norm"),
+            service_name: svc,
+            case_id: "case-norm".to_string(),
+            stubs: vec![
+                MockStub {
+                    id: "sql-1".to_string(),
+                    category: "Database".to_string(),
+                    operation_name: "ota_db@orders,flight_inventory@Select@query".to_string(),
+                    sequence: 1,
+                    target_request: TargetPayload {
+                        body: Some(
+                            "SELECT id, seats FROM orders WHERE id = 'ORD-1' -- trailing comment"
+                                .to_string(),
+                        ),
+                        ..Default::default()
+                    },
+                    target_response: TargetPayload {
+                        body: Some(r#"[{"id":"ORD-1","seats":2}]"#.to_string()),
+                        ..Default::default()
+                    },
+                },
+                MockStub {
+                    id: "redis-1".to_string(),
+                    category: "Redis".to_string(),
+                    operation_name: "MGET".to_string(),
+                    sequence: 2,
+                    target_request: TargetPayload {
+                        body: Some(r#"["fare:MU5101","fare:MU5102"]"#.to_string()),
+                        ..Default::default()
+                    },
+                    target_response: TargetPayload {
+                        body: Some(r#"["1200","950"]"#.to_string()),
+                        ..Default::default()
+                    },
+                },
+            ],
+            policies: &[],
+            ignore_dependencies: false,
+        });
+
+        let sql_hit = store
+            .handle_query(
+                ws,
+                SpMocker {
+                    category_type: CategoryType {
+                        name: "Database".to_string(),
+                        entry_point: false,
+                        skip_comparison: false,
+                    },
+                    trace_id: "trace-norm".to_string(),
+                    replay_id: Some("rpl-norm".to_string()),
+                    operation_name: "ota_db@flight_inventory,orders@SELECT@query".to_string(),
+                    target_request: TargetPayload {
+                        body: Some(
+                            "/* hint */ select  id , seats  from  orders where id='ORD-1';"
+                                .to_string(),
+                        ),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                MockMatchStrategy::StrictSignature,
+            )
+            .unwrap();
+        assert!(matches!(sql_hit, MockQueryDecision::Hit(_)));
+
+        let redis_hit = store
+            .handle_query(
+                ws,
+                SpMocker {
+                    category_type: CategoryType {
+                        name: "Redis".to_string(),
+                        entry_point: false,
+                        skip_comparison: true,
+                    },
+                    trace_id: "trace-norm".to_string(),
+                    replay_id: Some("rpl-norm".to_string()),
+                    operation_name: "MGET".to_string(),
+                    target_request: TargetPayload {
+                        body: Some(r#"["fare:MU5102", "fare:MU5101"]"#.to_string()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                MockMatchStrategy::StrictSignature,
+            )
+            .unwrap();
+        assert!(matches!(redis_hit, MockQueryDecision::Hit(_)));
+
+        let eigen = compute_eigen_map(&json!({"a": {"x": 1}, "b": [true, true]}));
+        assert_eq!(eigen.values().sum::<i64>(), 3);
+    }
+}

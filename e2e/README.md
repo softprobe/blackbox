@@ -1,0 +1,42 @@
+# Blackbox capture E2E
+
+This suite verifies browser SDK and OpenTelemetry eBPF Instrumentation (OBI) capture from the published Travel OTA demo. It checks correlated traces, HTTP payloads and browser recordings in TheLake, session queries through MCP, and the rendered Explorer graph. It also probes ingest-key boundaries and checks that synthetic traces and logs are queryable under the same session.
+
+| Mode | DuckLake catalog | Workspace storage |
+| --- | --- | --- |
+| `sqlite-isolated` | SQLite | Isolated |
+| `postgres-isolated` | Disposable PostgreSQL | Isolated |
+| `postgres-shared` | Disposable PostgreSQL | Shared |
+
+All three modes use `AUTH_MODE=local` and local Parquet storage. The harness starts Blackbox and, for Postgres modes, a fresh Postgres container on a per-mode Docker network. It starts the demo and OBI on that network when capture tests need them. Browser-facing listeners are published on ephemeral loopback ports. The suite reveals a fresh workspace ingestion key from the disposable Blackbox instance and removes the stack and run data on exit.
+
+## Build contract
+
+Run the commands below from the Blackbox repository root. With `BLACKBOX_IMAGE` unset, the harness runs `make image IMAGE=softprobe/blackbox:local` once per pytest run. The root `Cargo.toml` owns the Rust crate and pins TheLake as a Cargo Git dependency. The Explorer SPA lives at `./explorer` and must be built and embedded by the Blackbox build. The root `Dockerfile` must produce a runnable Linux Blackbox image. The current Dockerfile packages `dist/image/bin/` and `dist/image/lib/`. Run `make image` from the repository root to build the bundle and image.
+
+Set `BLACKBOX_IMAGE` to use an existing local image or pull a registry image. The image must start `blackbox serve`, honor `CONFIG_FILE`, and include the DuckDB library, DuckLake extension at `/app/dist/ducklake.duckdb_extension`, and embedded Explorer SPA. It must support separate UI and TheLake HTTP listeners and all three catalog modes.
+
+## Run the suite
+
+Install Python 3.10+, `uv`, Node.js 18+, npm, and Docker with Compose on a Linux Docker host with eBPF support. The Docker daemon needs to support privileged OBI with the demo's PID and network namespaces. Install Playwright Chromium and its system libraries before the live run.
+
+```sh
+PLAYWRIGHT_BROWSERS_PATH="$PWD/e2e/.cache/playwright" \
+  uv run --no-project --with-requirements e2e/requirements.txt playwright install chromium
+
+python3 e2e/verify_target.py --target demo-ota-local --dry-run --json
+
+PLAYWRIGHT_BROWSERS_PATH="$PWD/e2e/.cache/playwright" CI=true \
+  python3 e2e/verify_target.py --target demo-ota-local
+```
+
+The live command runs all three modes by default. Use `BLACKBOX_IMAGE=softprobe/blackbox:local` to reuse the image built by `make image`. Append `--storage-mode=postgres-shared` to select one mode. To run the harness unit tests:
+
+```sh
+uv run --no-project --with-requirements e2e/requirements.txt python -m pytest e2e -m unit
+node --test e2e/web-record-package.test.mjs
+```
+
+The live run pulls public Docker images when missing, downloads the official OBI v1.0.0 binary from GitHub, and installs `@softprobe/web-record` from npm. Set `WEB_RECORD_VERSION` to use a specific published version or `WEB_RECORD_TARBALL_DIR` to point to locally packed SDK release artifacts. Node dependencies and capture caches are local to `e2e/`. Startup failures leave redacted Docker diagnostics under `e2e/.cache/diagnostics/`.
+
+The fixture is `docker.io/softprobe/demo-ota:v1.3.1`. Playwright injects the SDK into its own browser context and drives a synthetic flight search through the app's default public NDC demo service. The app image, files, network destinations, and served responses are unchanged. The browser injection exercises SDK capture in the fixture session.

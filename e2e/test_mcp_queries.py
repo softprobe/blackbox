@@ -1,0 +1,176 @@
+"""E2E suite for Blackbox MCP session, trace, and span query parity."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from clients import McpClient, TheLakeClient
+from runtime import LiveCaptureHandle
+
+pytestmark = pytest.mark.e2e
+
+
+def test_mcp_queries_match_ingested_session(
+    live_capture_runtime: LiveCaptureHandle,
+    captured_session,
+    thelake_client: TheLakeClient,
+    mcp_client: McpClient,
+) -> None:
+    """Verify MCP tools list, session/trace/span lookup, agents, prompts, and TheLake parity."""
+    tools = mcp_client.list_tools()
+    tool_names = {tool.get("name") for tool in tools}
+    for required in (
+        "whoami",
+        "search_sessions",
+        "get_session",
+        "get_session_spans",
+        "search_spans",
+        "search_traces",
+        "get_trace",
+        "get_span",
+        "logs_by_session",
+        "logs_by_trace",
+        "list_services",
+        "list_agents",
+        "list_trace_tags",
+        "list_trace_tag_values",
+        "get_session_semantic_actions",
+    ):
+        assert required in tool_names, f"Missing required MCP tool {required!r}"
+    assert "create_agent" not in tool_names, "Removed create_agent tool must not be exposed"
+
+    cloud_only_tools = (
+        "list_workspaces",
+        "select_workspace",
+        "list_ingestion_keys",
+        "create_ingestion_key",
+        "get_ingestion_key",
+        "rotate_ingestion_key",
+        "bootstrap_project",
+    )
+    assert tool_names.isdisjoint(cloud_only_tools)
+
+    identity = mcp_client.whoami()
+    assert identity.get("ok") is True
+
+    services_payload = mcp_client.call_tool("list_services")
+    services = (services_payload or {}).get("services")
+    assert isinstance(services, list), f"Expected list from MCP list_services, got {services_payload}"
+
+    agents_payload = mcp_client.list_agents()
+    agents = (agents_payload or {}).get("agents")
+    assert isinstance(agents, list), f"Expected list from MCP list_agents, got {agents_payload}"
+    for agent_entry in agents:
+        assert isinstance(agent_entry.get("name"), str) and agent_entry.get("source") == "telemetry", (
+            f"Expected telemetry-derived {{name, source: 'telemetry'}} entry in list_agents, got {agent_entry}"
+        )
+
+    sid = captured_session.session_id
+    thelake_spans = thelake_client.poll_session_spans(sid)
+    assert thelake_spans
+
+    session_payload = mcp_client.get_session(sid)
+    assert session_payload.get("session_id") == sid
+    assert session_payload.get("spans"), f"MCP get_session returned no spans for {sid}"
+
+    mcp_spans = mcp_client.get_session_spans(sid)
+    assert mcp_spans, f"MCP get_session_spans returned empty for {sid}"
+    assert any(
+        (span.get("session_id") or (span.get("attributes") or {}).get("session.id")) == sid
+        for span in mcp_spans
+    )
+
+    thelake_span_ids = {s.get("span_id") for s in thelake_spans if s.get("span_id")}
+    mcp_span_ids = {s.get("span_id") for s in mcp_spans if s.get("span_id")}
+    assert thelake_span_ids & mcp_span_ids, "Expected overlapping span_ids between TheLake and MCP"
+
+    target_trace_id = captured_session.trace_id or mcp_spans[0].get("trace_id")
+    assert target_trace_id
+    trace_payload = mcp_client.get_trace(target_trace_id)
+    trace_spans = trace_payload.get("spans") or []
+    assert any("/api/flights/search" in str(s.get("name") or "") for s in trace_spans), (
+        f"Expected POST /api/flights/search in MCP get_trace({target_trace_id})"
+    )
+
+    first_span = mcp_spans[0]
+    if first_span.get("span_id"):
+        span_payload = mcp_client.get_span(
+            first_span["span_id"],
+            trace_id=first_span.get("trace_id"),
+        )
+        assert span_payload
+
+    now = datetime.now(timezone.utc)
+    from_time = (now - timedelta(hours=1)).isoformat()
+    to_time = (now + timedelta(minutes=5)).isoformat()
+    sessions_payload = mcp_client.search_sessions(
+        query=sid, from_time=from_time, to_time=to_time, limit=50
+    )
+    items = (sessions_payload or {}).get("items") or []
+    assert any(item.get("session_id") == sid for item in items), (
+        f"Expected captured session {sid} in MCP search_sessions results"
+    )
+
+    search_spans_payload = mcp_client.call_tool(
+        "search_spans",
+        {
+            "from_time": from_time,
+            "to_time": to_time,
+            "name_contains": "flights/search",
+            "limit": 50,
+        },
+    )
+    searched_spans = (search_spans_payload or {}).get("items") or (search_spans_payload or {}).get("spans") or []
+    assert any(
+        s.get("trace_id") == target_trace_id or s.get("session_id") == sid
+        for s in searched_spans
+    ), f"Expected trace {target_trace_id} / session {sid} in MCP search_spans results"
+
+    trace_tags_payload = mcp_client.call_tool(
+        "list_trace_tags", {"from_time": from_time, "to_time": to_time}
+    )
+    assert isinstance((trace_tags_payload or {}).get("tagNames"), list), (
+        f"Expected tagNames list from list_trace_tags, got {trace_tags_payload!r}"
+    )
+    service_values_payload = mcp_client.call_tool(
+        "list_trace_tag_values",
+        {"tag": "service.name", "from_time": from_time, "to_time": to_time},
+    )
+    service_values = (service_values_payload or {}).get("tagValues") or []
+    assert any(
+        val in ("travel-ota", "travel-ota-web")
+        or (isinstance(val, dict) and val.get("value") in ("travel-ota", "travel-ota-web"))
+        for val in service_values
+    ), f"Expected travel-ota service in list_trace_tag_values('service.name'), got {service_values!r}"
+
+    prompts = mcp_client._rpc("prompts/list", {})
+    assert any(pr.get("name") == "generate_e2e_test" for pr in (prompts or {}).get("prompts") or [])
+    rendered = mcp_client._rpc(
+        "prompts/get",
+        {
+            "name": "generate_e2e_test",
+            "arguments": {
+                "session_id": sid,
+                "platform": "web",
+                "target_url": live_capture_runtime.demo_url,
+            },
+        },
+    )
+    prompt_text = rendered["messages"][0]["content"]["text"]
+    assert "get_session_semantic_actions" in prompt_text
+    assert sid in prompt_text
+
+    trace_search = mcp_client.call_tool("search_traces", {"limit": 20})
+    assert any(
+        tr.get("traceID") == target_trace_id
+        for tr in (trace_search or {}).get("traces") or []
+    ), f"Expected trace {target_trace_id} in MCP search_traces"
+
+    sem = mcp_client.call_tool(
+        "get_session_semantic_actions",
+        {"session_id": sid, "format": "json"},
+    )
+    assert sem.get("session_id") == sid
+    assert isinstance(sem.get("actions"), list) and len(sem["actions"]) >= 1

@@ -1,0 +1,994 @@
+/* 由 design/design-system.css 生成，作用域化为 .spd。
+   不要直接改这个文件，改设计系统那份再同步。 */
+/* ==========================================================================
+   Softprobe Explorer — Design System
+   Tokens + component specs. Dark-first, light-complete.
+
+   Theming model
+   -------------
+   `color-scheme: light dark` on :root makes light-dark() follow the OS
+   (prefers-color-scheme). `[data-theme]` overrides it in BOTH directions by
+   re-declaring color-scheme — no duplicated palette block.
+
+     <html>                    -> follows OS
+     <html data-theme="dark">  -> forced dark
+     <html data-theme="light"> -> forced light
+
+   All contrast ratios in comments are measured WCAG 2.x values.
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. THEME-AGNOSTIC TOKENS
+   -------------------------------------------------------------------------- */
+.spd {
+  /* --- Type stacks. System fonts only, no webfont/CDN dependency. --------- */
+  --font-sans:
+    ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text",
+    "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial,
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  /* Mono is load-bearing: IDs, timestamps, durations, token counts, JSON. */
+  --font-mono:
+    ui-monospace, "SF Mono", SFMono-Regular, Menlo, "Cascadia Mono",
+    "Segoe UI Mono", "Roboto Mono", "JetBrains Mono", "Liberation Mono",
+    Consolas, monospace;
+
+  /* --- Type scale. Dense tool: base is 13px, not 16px. ------------------- */
+  --fs-micro: 10px;   /* column headers, uppercase eyebrows */
+  --fs-2xs:   10.5px; /* type-chip codes */
+  --fs-xs:    11px;   /* meta, secondary numerics */
+  --fs-sm:    12px;   /* table cells, tree nodes */
+  --fs-base:  13px;   /* body, controls */
+  --fs-md:    14px;   /* emphasised body */
+  --fs-lg:    16px;   /* panel titles */
+  --fs-xl:    20px;   /* page title */
+  --fs-2xl:   26px;   /* KPI values */
+
+  --lh-tight: 1.25;   /* single-line cells, chips */
+  --lh-snug:  1.45;   /* default UI text */
+  --lh-code:  1.55;   /* code blocks — needs air to be scannable */
+  --lh-prose: 1.65;   /* empty states, help text */
+
+  --fw-normal: 400;
+  --fw-medium: 500;
+  --fw-semi:   600;
+
+  --ls-tight: -0.011em; /* headings */
+  --ls-caps:   0.085em; /* uppercase eyebrows */
+
+  /* --- Space scale, 2px-quantised. Dense but not cramped. ---------------- */
+  --sp-0:  0;
+  --sp-1:  2px;
+  --sp-2:  4px;
+  --sp-3:  6px;
+  --sp-4:  8px;
+  --sp-5:  10px;
+  --sp-6:  12px;
+  --sp-7:  16px;
+  --sp-8:  20px;
+  --sp-9:  24px;
+  --sp-10: 32px;
+  --sp-11: 40px;
+  --sp-12: 56px;
+
+  /* --- Fixed dimensions (density contract) ------------------------------- */
+  --h-row:         36px;  /* data table row, comfortable default */
+  --h-row-compact: 30px;  /* density toggle */
+  --h-row-head:    30px;
+  --h-tree-node:   28px;
+  --h-control:     30px;  /* buttons, inputs, selects */
+  --h-control-sm:  26px;
+  --h-bar:         14px;  /* waterfall bar */
+  --h-bar-compact: 10px;
+  --w-tree-indent: 15px;  /* per depth level */
+  --w-drawer:      clamp(420px, 42vw, 760px);
+  --w-rail:        2px;   /* row severity rail */
+
+  /* --- Radii. Restrained; nothing rounder than 8px except pills. --------- */
+  --r-xs:   3px;  /* type chips, kbd */
+  --r-sm:   5px;  /* inputs, buttons, tree nodes */
+  --r-md:   7px;  /* cards, code blocks */
+  --r-lg:   10px; /* panels, drawer */
+  --r-pill: 999px;
+
+  --bw: 1px;
+
+  /* --- Motion. Fast; this is a tool, not a landing page. ----------------- */
+  --dur-instant: 80ms;   /* hover, active */
+  --dur-fast:    140ms;  /* state change, chip toggle */
+  --dur-slow:    220ms;  /* drawer, popover */
+  --ease-out:    cubic-bezier(0.22, 0.8, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+
+  --z-sticky: 10;
+  --z-drawer: 40;
+  --z-popover: 50;
+  --z-toast: 60;
+}
+
+/* --------------------------------------------------------------------------
+   2. COLOR — light-dark(LIGHT, DARK)
+   -------------------------------------------------------------------------- */
+.spd {
+  color-scheme: light dark;
+
+  /* --- Surfaces. 4 elevation steps, deliberately close together. --------- */
+  --bg:        light-dark(#fafafb, #0a0b0d); /* app canvas          */
+  --surface:   light-dark(#ffffff, #101215); /* panels, table body  */
+  --surface-2: light-dark(#f5f6f8, #16191d); /* headers, inputs     */
+  --surface-3: light-dark(#eceef1, #1e2228); /* active/pressed      */
+  --surface-inset: light-dark(#f7f8fa, #0c0e11); /* code blocks     */
+
+  /* --- Text ramp. Contrast vs bg / surface / surface-2 / surface-3 ------- */
+  --ink:   light-dark(#14161a, #e7eaee); /* 17.4 18.1 16.8 15.6 | 16.3 15.6 14.6 13.2 */
+  --ink-2: light-dark(#4d545e, #a8afb8); /*  7.3  7.7  7.1  6.6 |  8.9  8.5  8.0  7.2 */
+  --ink-3: light-dark(#636a73, #868e97); /*  5.2  5.5  5.1  4.7 |  5.9  5.7  5.3  4.8 */
+  /* ink-3 is the floor: 4.71 (light, on surface-3) / 4.81 (dark). Nothing
+     lighter than ink-3 may carry text. Placeholders use ink-3, not lighter. */
+
+  /* --- Lines. `border` is decorative; `border-control` bounds inputs and
+     meets WCAG 1.4.11 (>=3:1) on every surface in BOTH themes. ------------ */
+  --border:         light-dark(#e4e7eb, #262b31);
+  --border-soft:    light-dark(#eef0f3, #1c2025);
+  --border-strong:  light-dark(#cdd2d9, #343b44);
+  --border-control: #767d87; /* light 3.57–4.16 | dark 3.84–4.74 */
+
+  /* --- Brand accent ------------------------------------------------------ */
+  --accent:        light-dark(#006e5e, #2dd3b7); /* text/icon on surface */
+  --accent-solid:  light-dark(#0f7d6d, #2ed3b8); /* filled button bg     */
+  --accent-on:     light-dark(#ffffff, #04231f); /* text on accent-solid */
+  --accent-bg:     light-dark(#e3efed, #193333); /* tinted container     */
+  --accent-border: light-dark(#9fcfc6, #2a4a45);
+  /* white on #0f7d6d = 5.03 | #04231f on #2ed3b8 = 8.79 */
+
+  /* --- Semantic. Scoped to STATUS only (see §Color governance). ---------- */
+  --danger:     light-dark(#a1302b, #ff958a); /* 7.06 / 8.33 on surface-2 */
+  --danger-bg:  light-dark(#f5e8e8, #372a2c);
+  --danger-solid: light-dark(#a1302b, #ff958a);
+  --danger-on:  light-dark(#ffffff, #2a0906); /* 7.06 / 8.70 */
+
+  --warning:    light-dark(#825100, #eea74c); /* 6.72 / 8.62 */
+  --warning-bg: light-dark(#f1ece3, #342d24);
+
+  --success:    light-dark(#007131, #72cf88); /* 6.16 / 9.23 */
+  --success-bg: light-dark(#e3efe8, #23322c);
+
+  --info:       light-dark(#00629d, #70bfff); /* 6.49 / 8.89 */
+  --info-bg:    light-dark(#e3eef4, #23303d);
+
+  --neutral:    var(--ink-3);
+  --neutral-bg: light-dark(#f0f1f3, #212429);
+
+  /* --- 左栏树形导航 ----------------------------------------------------------
+     树线:中性灰(零新增色相),比 border 深半档(border 与 border-strong
+     之间)—— 看得见但不抢戏。类型色只活在 12px 小图标上,不进名称/背景;
+     这里只留 agent 紫的引用源,其余类型色直接用下面的全局 --type-*。 */
+  --tree: light-dark(#d5d9df, #2b3138);
+  --type-agent: light-dark(#6e529a, #c2a8f1);
+
+  /* --- Interaction states ------------------------------------------------ */
+  --hover:    light-dark(rgb(10 11 13 / 0.028), rgb(255 255 255 / 0.030));
+  --active:   light-dark(rgb(10 11 13 / 0.055), rgb(255 255 255 / 0.060));
+  --selected: light-dark(rgb(15 125 109 / 0.070), rgb(46 211 184 / 0.070));
+  --focus:    var(--accent-solid);
+  /* ink on hover row: 17.05 light / 14.60 dark. ink-3: 5.15 / 5.31 — still AA */
+
+  --scrim: light-dark(rgb(20 22 26 / 0.32), rgb(0 0 0 / 0.60));
+
+  /* --- Elevation. Dark leans on borders, light on shadow. ---------------- */
+  --shadow-1: light-dark(
+    0 1px 2px rgb(16 24 40 / 0.05), 0 1px 1px rgb(16 24 40 / 0.04),
+    0 1px 2px rgb(0 0 0 / 0.45));
+  --shadow-2: light-dark(
+    0 4px 12px rgb(16 24 40 / 0.08), 0 1px 3px rgb(16 24 40 / 0.06),
+    0 6px 20px rgb(0 0 0 / 0.55), 0 1px 2px rgb(0 0 0 / 0.45));
+  --shadow-3: light-dark(
+    0 16px 40px rgb(16 24 40 / 0.14), 0 3px 10px rgb(16 24 40 / 0.08),
+    0 20px 48px rgb(0 0 0 / 0.65), 0 2px 8px rgb(0 0 0 / 0.5));
+}
+
+/* Both-direction override. Re-declaring color-scheme re-resolves light-dark().
+   两条都不加 .spd 限定 —— .spd 挂在 <body> 上，而 data-theme 写在 <html>，
+   带 .spd 前缀的那条永远选不中，表现为「能切到暗色但切不回浅色」。 */
+[data-theme="light"] { color-scheme: light; }
+[data-theme="dark"]  { color-scheme: dark; }
+
+/* --------------------------------------------------------------------------
+   3. OBSERVATION TYPE COLORS
+   -------------------------------------------------------------------------- */
+/*
+   Hues follow the execution pipeline so the palette reads as one ramp:
+     guardrail(340) agent(300) chain(275) tool(250) retriever(228)
+     embedding(205) generation(178) evaluator(118)
+   with span/event as the two near-neutrals (cool slate / warm stone).
+
+   Generated in OKLCH at CONSTANT lightness — dark L=0.78 C<=0.105,
+   light L=0.50 C<=0.115 — so no type reads as louder or more urgent than
+   another. Chroma is capped deliberately low; these are labels, not alerts.
+
+   *** COLOR IS NOT SUFFICIENT — READ THIS ***
+   Measured minimum pairwise OKLab distance under simulated protanopia /
+   deuteranopia / tritanopia (Viénot):
+       dark  0.005  (chain vs tool)
+       light 0.000  (retriever vs embedding)
+   i.e. for a dichromat several of these are literally the same color. Ten
+   categories cannot be separated by hue at any usable contrast. Therefore
+   every type surface MUST carry the mono abbreviation (enforced in CSS via
+   ::before below), and waterfall bars additionally carry a fill pattern.
+   Color is a fast secondary cue for trichromats; the code is the real signal.
+
+   Contrast columns: text vs its own -bg tint | vs --surface-2 | vs --bg
+*/
+.spd {
+  /*                              light      dark      | light CR      dark CR   */
+  --type-span:       light-dark(#5d646c, #b0b8c1); /* 5.16 5.99 5.74 | 6.70 8.79 9.82 */
+  --type-event:      light-dark(#6b6256, #c0b6a8); /* 5.16 5.99 5.74 | 6.71 8.82 9.84 */
+  --type-agent:      light-dark(#6e529a, #c2a8f1); /* 5.39 6.29 6.03 | 6.54 8.54 9.53 */
+  --type-chain:      light-dark(#515ca4, #a4b2fb); /* 5.27 6.15 5.89 | 6.65 8.68 9.69 */
+  --type-tool:       light-dark(#2666a2, #83bdf8); /* 5.12 5.99 5.74 | 6.77 8.90 9.94 */
+  --type-retriever:  light-dark(#006d8f, #67c5ec); /* 5.00 5.86 5.62 | 6.88 9.05 10.10 */
+  --type-embedding:  light-dark(#00717a, #57cbd7); /* 4.91 5.76 5.53 | 6.96 9.18 10.25 */
+  --type-generation: light-dark(#007463, #62cdb7); /* 4.88 5.71 5.47 | 6.97 9.18 10.25 */
+  --type-evaluator:  light-dark(#5e6b04, #b1c171); /* 5.04 5.86 5.62 | 6.80 9.01 10.07 */
+  --type-guardrail:  light-dark(#8d4678, #e59dcd); /* 5.46 6.40 6.14 | 6.52 8.43  9.41 */
+  /* Worst case anywhere in this table: 4.88 — every type chip clears AA. */
+
+  /* Tints: light = color @11% over #fff, dark = color @14% over #16191d */
+  --type-span-bg:       light-dark(#edeeef, #2c2f34);
+  --type-event-bg:      light-dark(#efeeec, #2e2f30);
+  --type-agent-bg:      light-dark(#efecf4, #2e2d3b);
+  --type-chain-bg:      light-dark(#ecedf5, #2a2e3c);
+  --type-tool-bg:       light-dark(#e7eef5, #25303c);
+  --type-retriever-bg:  light-dark(#e3eff3, #21313a);
+  --type-embedding-bg:  light-dark(#e3eff0, #1f3237);
+  --type-generation-bg: light-dark(#e3f0ee, #213233);
+  --type-evaluator-bg:  light-dark(#edefe3, #2c3129);
+  --type-guardrail-bg:  light-dark(#f2ebf0, #332b36);
+
+  /* Saturated variants for waterfall bars / sparklines (non-text, >=3:1 on
+     track: light 3.22–3.68, dark 5.88–6.64) */
+  --bar-span:       light-dark(#79818a, #979fa8);
+  --bar-event:      light-dark(#887f72, #a79d90);
+  --bar-agent:      light-dark(#8f68cb, #ab8be3);
+  --bar-chain:      light-dark(#6875d8, #8797ef);
+  --bar-tool:       light-dark(#2784d5, #5aa3ec);
+  --bar-retriever:  light-dark(#008db7, #20adde);
+  --bar-embedding:  light-dark(#00919d, #00b3c2);
+  --bar-generation: light-dark(#009580, #00b89e);
+  --bar-evaluator:  light-dark(#798a00, #97a941);
+  --bar-guardrail:  light-dark(#b9579c, #d37db8);
+}
+
+/* Per-type local vars + the mandatory abbreviation. Setting data-type is all
+   the markup has to do; the code text cannot be forgotten. */
+[data-type]            { --t: var(--type-span);       --t-bg: var(--type-span-bg);       --t-bar: var(--bar-span); }
+[data-type="span"]       { --t: var(--type-span);       --t-bg: var(--type-span-bg);       --t-bar: var(--bar-span); }
+[data-type="event"]      { --t: var(--type-event);      --t-bg: var(--type-event-bg);      --t-bar: var(--bar-event); }
+[data-type="agent"]      { --t: var(--type-agent);      --t-bg: var(--type-agent-bg);      --t-bar: var(--bar-agent); }
+[data-type="chain"]      { --t: var(--type-chain);      --t-bg: var(--type-chain-bg);      --t-bar: var(--bar-chain); }
+[data-type="tool"]       { --t: var(--type-tool);       --t-bg: var(--type-tool-bg);       --t-bar: var(--bar-tool); }
+[data-type="retriever"]  { --t: var(--type-retriever);  --t-bg: var(--type-retriever-bg);  --t-bar: var(--bar-retriever); }
+[data-type="embedding"]  { --t: var(--type-embedding);  --t-bg: var(--type-embedding-bg);  --t-bar: var(--bar-embedding); }
+[data-type="generation"] { --t: var(--type-generation); --t-bg: var(--type-generation-bg); --t-bar: var(--bar-generation); }
+[data-type="evaluator"]  { --t: var(--type-evaluator);  --t-bg: var(--type-evaluator-bg);  --t-bar: var(--bar-evaluator); }
+[data-type="guardrail"]  { --t: var(--type-guardrail);  --t-bg: var(--type-guardrail-bg);  --t-bar: var(--bar-guardrail); }
+
+/* Fill patterns give bars a THIRD channel (after hue + code), grouped by
+   family so a dichromat can still tell a tool call from a model call. */
+[data-type="span"], [data-type="event"]                        { --t-pat: none; }
+[data-type="generation"], [data-type="embedding"]              { --t-pat: none; }
+[data-type="agent"], [data-type="chain"] {
+  --t-pat: repeating-linear-gradient(135deg,
+    rgb(255 255 255 / 0.22) 0 2px, transparent 2px 6px);
+}
+[data-type="tool"], [data-type="retriever"] {
+  --t-pat: repeating-linear-gradient(90deg,
+    rgb(255 255 255 / 0.28) 0 1px, transparent 1px 5px);
+}
+[data-type="evaluator"], [data-type="guardrail"] {
+  --t-pat: repeating-linear-gradient(45deg,
+    rgb(255 255 255 / 0.20) 0 2px, transparent 2px 5px);
+}
+
+/* --------------------------------------------------------------------------
+   4. BASE
+   -------------------------------------------------------------------------- */
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body { margin: 0; height: 100%; }
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--fs-base);
+  line-height: var(--lh-snug);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+
+/* Every ID / timestamp / duration / count uses this. Tabular figures keep
+   numeric columns from shifting as values change during live tailing. */
+.mono,
+.num,
+.dt__cell--num,
+.dt__cell--id,
+.dt__cell--time {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "zero" 1; /* slashed zero: 0 vs O in IDs */
+}
+
+/* --------------------------------------------------------------------------
+   5. FOCUS — keyboard accessibility
+   -------------------------------------------------------------------------- */
+/*
+   Rules:
+   1. Never `outline: none` without an equivalent replacement.
+   2. Mouse clicks get no ring (:focus-visible, not :focus).
+   3. Ring is 2px accent + 2px offset. accent-solid measures 4.82–5.03 (light)
+      and 8.46–10.43 (dark) against every surface — well past the 3:1 that
+      WCAG 1.4.11 asks of a focus indicator.
+   4. Inside `overflow:hidden` containers (table rows, tree) an outline gets
+      clipped, so those use inset box-shadow + a left rail instead.
+*/
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+/* Suppress the legacy :focus ring where :focus-visible applies. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* Clip-safe variant for rows / tree nodes / anything in an overflow container */
+.focus-inset:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px var(--focus),
+    inset var(--w-rail) 0 0 0 var(--focus);
+  background: var(--selected);
+}
+
+/* On a filled accent surface the ring needs a gap to stay legible. */
+.btn--primary:focus-visible,
+.badge--solid:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+/* Skip link — first tab stop. */
+.skip-link {
+  position: absolute; left: var(--sp-4); top: var(--sp-4);
+  z-index: var(--z-toast);
+  padding: var(--sp-3) var(--sp-6);
+  background: var(--surface); color: var(--ink);
+  border: var(--bw) solid var(--border-control);
+  border-radius: var(--r-sm);
+  box-shadow: var(--shadow-2);
+  transform: translateY(-200%);
+}
+.skip-link:focus-visible { transform: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   6. PANEL
+   -------------------------------------------------------------------------- */
+.panel {
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-1);
+  overflow: hidden;
+}
+.panel__head {
+  display: flex; align-items: center; gap: var(--sp-5);
+  min-height: 42px;
+  padding: var(--sp-4) var(--sp-6);
+  border-bottom: var(--bw) solid var(--border-soft);
+  background: var(--surface);
+}
+.panel__title {
+  margin: 0;
+  font-size: var(--fs-md); font-weight: var(--fw-semi);
+  letter-spacing: var(--ls-tight);
+}
+
+/* --------------------------------------------------------------------------
+   7. DATA TABLE
+   -------------------------------------------------------------------------- */
+/*
+   36px rows at 12px text = ~12px of vertical padding per row. Tight enough to
+   fit ~18 rows in a 720px viewport, loose enough that a 2-line ID doesn't
+   collide. Use `.dt--compact` (30px) for triage/firehose views.
+*/
+.dt { width: 100%; border-collapse: separate; border-spacing: 0; }
+
+.dt__head-cell {
+  position: sticky; top: 0; z-index: var(--z-sticky);
+  height: var(--h-row-head);
+  padding: 0 var(--sp-6);
+  text-align: left;
+  vertical-align: middle;
+  background: var(--surface-2);
+  border-bottom: var(--bw) solid var(--border);
+  color: var(--ink-3);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semi);
+  letter-spacing: var(--ls-caps);
+  text-transform: uppercase;
+  white-space: nowrap;
+  user-select: none;
+}
+.dt__head-cell--sortable { cursor: pointer; }
+.dt__head-cell--sortable:hover { color: var(--ink-2); background: var(--surface-3); }
+
+.dt__row {
+  height: var(--h-row);
+  cursor: pointer;
+  transition: background var(--dur-instant) var(--ease-out);
+}
+.dt--compact .dt__row { height: var(--h-row-compact); }
+
+.dt__cell {
+  padding: 0 var(--sp-6);
+  border-bottom: var(--bw) solid var(--border-soft);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-tight);
+  vertical-align: middle;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dt__cell--num  { text-align: right; font-size: var(--fs-xs); color: var(--ink-2); }
+.dt__cell--time { font-size: var(--fs-xs); color: var(--ink-2); }
+.dt__cell--id   { font-size: var(--fs-sm); color: var(--ink); }
+.dt__cell--dim  { color: var(--ink-3); }
+
+.dt__row:hover   .dt__cell { background: var(--hover); }
+.dt__row[aria-selected="true"] .dt__cell { background: var(--selected); }
+
+/* Severity rail. Redundant with the status pill — never the sole indicator. */
+.dt__cell:first-child { position: relative; }
+.dt__row[data-severity]:not([data-severity="none"]) .dt__cell:first-child::before {
+  content: "";
+  position: absolute; inset-block: 0; inset-inline-start: 0;
+  width: var(--w-rail);
+  background: var(--rail, transparent);
+}
+.dt__row[data-severity="error"]   { --rail: var(--danger); }
+.dt__row[data-severity="warning"] { --rail: var(--warning); }
+
+/* Zebra is OFF by default — borders already delimit rows and stripes fight
+   with the hover/selected states. Opt in only for >12-column tables. */
+.dt--zebra .dt__row:nth-child(even) .dt__cell { background: var(--surface-2); }
+
+/* --------------------------------------------------------------------------
+   8. TREE NODE
+   -------------------------------------------------------------------------- */
+.tree { margin: 0; padding: var(--sp-2) 0; list-style: none; }
+.tree ul { margin: 0; padding: 0; list-style: none; }
+
+.tree__node {
+  position: relative; /* anchors the depth guide rail below */
+  display: flex; align-items: center; gap: var(--sp-4);
+  width: 100%;
+  height: var(--h-tree-node);
+  /* depth indent via inline style: --depth: 3 */
+  padding-inline: calc(var(--sp-4) + (var(--depth, 0) * var(--w-tree-indent))) var(--sp-5);
+  border: 0; background: transparent;
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  text-align: left;
+  transition: background var(--dur-instant) var(--ease-out),
+              color var(--dur-instant) var(--ease-out);
+}
+.tree__node:hover { background: var(--hover); color: var(--ink); }
+.tree__node[aria-current="true"],
+.tree__node[aria-selected="true"] {
+  background: var(--selected);
+  color: var(--ink);
+  font-weight: var(--fw-medium);
+  box-shadow: inset var(--w-rail) 0 0 0 var(--accent);
+}
+
+/* Guide rails so deep nesting stays readable. */
+.tree__node::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(var(--sp-4) + (var(--depth, 0) * var(--w-tree-indent)) - 8px);
+  width: 1px;
+  background: var(--border);
+}
+.tree__node[data-depth="0"]::before { display: none; }
+
+.tree__twisty {
+  flex: none;
+  width: 14px; height: 14px;
+  display: grid; place-items: center;
+  color: var(--ink-3);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.tree__node[aria-expanded="true"] .tree__twisty { transform: rotate(90deg); }
+
+.tree__label {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tree__meta {
+  flex: none;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+/* A failed node is marked by icon + color, never color alone. */
+.tree__node[data-status="error"] .tree__label { color: var(--danger); }
+
+/* --------------------------------------------------------------------------
+   9. TYPE CHIP  (span_type)
+   -------------------------------------------------------------------------- */
+/*
+   The abbreviation is injected by CSS so it can never be omitted. Markup is
+   just <span class="tchip" data-type="generation"></span>, or add text to
+   show the full name alongside the code.
+*/
+.tchip {
+  display: inline-flex; align-items: center; gap: var(--sp-3);
+  height: 17px;
+  padding-inline: var(--sp-3);
+  border: var(--bw) solid color-mix(in oklab, var(--t) 34%, transparent);
+  border-radius: var(--r-xs);
+  background: var(--t-bg);
+  color: var(--t);
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semi);
+  letter-spacing: 0.045em;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.tchip::before { content: var(--t-code, "SPAN"); }
+
+[data-type="span"]       { --t-code: "SPAN"; }
+[data-type="event"]      { --t-code: "EVT";  }
+[data-type="agent"]      { --t-code: "AGT";  }
+[data-type="chain"]      { --t-code: "CHN";  }
+[data-type="tool"]       { --t-code: "TOOL"; }
+[data-type="retriever"]  { --t-code: "RTRV"; }
+[data-type="embedding"]  { --t-code: "EMBD"; }
+[data-type="generation"] { --t-code: "GEN";  }
+[data-type="evaluator"]  { --t-code: "EVAL"; }
+[data-type="guardrail"]  { --t-code: "GRD";  }
+
+/* Filter-chip form (toggleable, in the filter bar) */
+.tchip--toggle {
+  height: var(--h-control-sm);
+  padding-inline: var(--sp-5);
+  border-radius: var(--r-pill);
+  background: transparent;
+  border-color: var(--border);
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out),
+              background var(--dur-fast) var(--ease-out),
+              color var(--dur-fast) var(--ease-out);
+}
+.tchip--toggle:hover { border-color: var(--border-strong); color: var(--ink-2); }
+.tchip--toggle[aria-pressed="true"] {
+  background: var(--t-bg);
+  border-color: color-mix(in oklab, var(--t) 45%, transparent);
+  color: var(--t);
+}
+
+/* --------------------------------------------------------------------------
+   10. STATUS PILL / BADGE  (semantic — never span types)
+   -------------------------------------------------------------------------- */
+.pill {
+  display: inline-flex; align-items: center; gap: var(--sp-3);
+  height: 19px;
+  padding-inline: var(--sp-4);
+  border-radius: var(--r-pill);
+  background: var(--neutral-bg);
+  color: var(--neutral);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  line-height: 1;
+  white-space: nowrap;
+}
+/* The dot is a shape cue that survives grayscale printing. */
+.pill::before {
+  content: "";
+  flex: none;
+  width: 5px; height: 5px;
+  border-radius: var(--r-pill);
+  background: currentColor;
+}
+.pill--error   { background: var(--danger-bg);  color: var(--danger); }
+.pill--warning { background: var(--warning-bg); color: var(--warning); }
+.pill--success { background: var(--success-bg); color: var(--success); }
+.pill--info    { background: var(--info-bg);    color: var(--info); }
+/* Error additionally gets a ring so it reads at a glance in a dense list. */
+.pill--error { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--danger) 30%, transparent); }
+
+.badge {
+  display: inline-flex; align-items: center;
+  height: 18px; padding-inline: var(--sp-3);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  line-height: 1;
+  white-space: nowrap;
+}
+.badge--solid {
+  background: var(--accent-solid); border-color: transparent;
+  color: var(--accent-on); font-weight: var(--fw-semi);
+}
+
+/* --------------------------------------------------------------------------
+   11. WATERFALL
+   -------------------------------------------------------------------------- */
+.wf__row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(0, 3fr) 68px;
+  align-items: center;
+  gap: var(--sp-5);
+  height: 24px;
+  padding-inline: var(--sp-6);
+}
+.wf__row:hover { background: var(--hover); }
+
+.wf__track {
+  position: relative;
+  height: 100%;
+  /* Gridlines double as a time axis. */
+  background-image: repeating-linear-gradient(
+    90deg, var(--border-soft) 0 1px, transparent 1px 10%);
+}
+
+.wf__bar {
+  position: absolute;
+  top: 50%; transform: translateY(-50%);
+  /* --start / --width set inline as percentages */
+  inset-inline-start: var(--start, 0%);
+  width: max(3px, var(--width, 0%));
+  height: var(--h-bar);
+  border-radius: 2px;
+  background-color: var(--t-bar);
+  background-image: var(--t-pat, none); /* family pattern = 3rd channel */
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.18);
+  transition: filter var(--dur-instant) var(--ease-out);
+}
+.wf--compact .wf__bar { height: var(--h-bar-compact); }
+.wf__bar:hover { filter: brightness(1.12); }
+
+/* Self time vs child time: the darker cap is this span's own work. */
+.wf__bar-self {
+  position: absolute; inset-block: 0; inset-inline-start: 0;
+  width: var(--self, 0%);
+  border-radius: 2px 0 0 2px;
+  background: color-mix(in oklab, var(--t-bar) 74%, #000);
+}
+/* Error overrides the type color — status outranks taxonomy. The self-time
+   overlay must follow, or a span with self==total would repaint itself back
+   to the type color and hide the failure. */
+.wf__bar[data-status="error"] {
+  background-color: var(--danger);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--danger) 60%, #000);
+}
+.wf__bar[data-status="error"] .wf__bar-self {
+  background: color-mix(in oklab, var(--danger) 74%, #000);
+}
+
+.wf__label {
+  display: flex; align-items: center; gap: var(--sp-4);
+  min-width: 0;
+  font-size: var(--fs-sm);
+}
+.wf__label-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf__dur {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-xs);
+  color: var(--ink-2);
+  text-align: right;
+}
+
+/* --------------------------------------------------------------------------
+   12. DRAWER
+   -------------------------------------------------------------------------- */
+.drawer {
+  position: fixed; inset-block: 0; inset-inline-end: 0;
+  z-index: var(--z-drawer);
+  width: var(--w-drawer);
+  display: flex; flex-direction: column;
+  background: var(--surface);
+  border-inline-start: var(--bw) solid var(--border);
+  box-shadow: var(--shadow-3);
+  animation: drawer-in var(--dur-slow) var(--ease-out);
+}
+@keyframes drawer-in {
+  from { transform: translateX(16px); opacity: 0; }
+  to   { transform: none; opacity: 1; }
+}
+.drawer__scrim {
+  position: fixed; inset: 0; z-index: calc(var(--z-drawer) - 1);
+  background: var(--scrim);
+  animation: fade-in var(--dur-slow) var(--ease-out);
+}
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+.drawer__head {
+  flex: none;
+  display: flex; align-items: flex-start; gap: var(--sp-5);
+  padding: var(--sp-6) var(--sp-7);
+  border-bottom: var(--bw) solid var(--border-soft);
+}
+.drawer__title {
+  margin: 0;
+  font-size: var(--fs-lg); font-weight: var(--fw-semi);
+  letter-spacing: var(--ls-tight);
+}
+.drawer__body {
+  flex: 1; min-height: 0;
+  overflow-y: auto; overscroll-behavior: contain;
+  padding: var(--sp-7);
+  display: grid; gap: var(--sp-7);
+}
+.drawer__foot {
+  flex: none;
+  display: flex; justify-content: flex-end; gap: var(--sp-4);
+  padding: var(--sp-5) var(--sp-7);
+  border-top: var(--bw) solid var(--border-soft);
+  background: var(--surface-2);
+}
+
+/* Key/value list used throughout the drawer. */
+.kv { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: var(--sp-3) var(--sp-6); margin: 0; }
+.kv dt { color: var(--ink-3); font-size: var(--fs-sm); }
+.kv dd {
+  margin: 0; font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+/* --------------------------------------------------------------------------
+   13. CODE BLOCK
+   -------------------------------------------------------------------------- */
+.code {
+  margin: 0;
+  padding: var(--sp-5) var(--sp-6);
+  max-height: 380px;
+  overflow: auto;
+  background: var(--surface-inset);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-md);
+  color: light-dark(#22262c, #dfe3e8); /* 14.30 / 14.99 */
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-code);
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.code::selection, .code *::selection { background: var(--selected); }
+
+/* Syntax tokens reuse the type hues so the whole product shares one palette.
+   Contrast on the code surface: 5.15–9.88. */
+.tok-key   { color: var(--type-tool); }        /* 5.64 / 9.76 */
+.tok-str   { color: var(--type-evaluator); }   /* 5.52 / 9.88 */
+.tok-num   { color: var(--type-guardrail); }   /* 6.03 / 9.24 */
+.tok-bool  { color: var(--type-agent); }       /* 5.92 / 9.36 */
+.tok-punct { color: var(--ink-3); }            /* 5.15 / 5.83 */
+
+.code__toolbar {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-3) var(--sp-6);
+  background: var(--surface-2);
+  border: var(--bw) solid var(--border);
+  border-bottom: 0;
+  border-radius: var(--r-md) var(--r-md) 0 0;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+.code__toolbar + .code { border-radius: 0 0 var(--r-md) var(--r-md); }
+
+kbd {
+  display: inline-block;
+  padding: 1px var(--sp-3);
+  border: var(--bw) solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  line-height: 1.5;
+}
+
+/* --------------------------------------------------------------------------
+   14. BUTTON
+   -------------------------------------------------------------------------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  gap: var(--sp-3);
+  height: var(--h-control);
+  padding-inline: var(--sp-6);
+  border: var(--bw) solid var(--border-control);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  transition: background var(--dur-instant) var(--ease-out),
+              border-color var(--dur-instant) var(--ease-out);
+}
+.btn:hover  { background: var(--surface-3); border-color: var(--ink-3); }
+.btn:active { background: var(--active); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.btn--primary {
+  background: var(--accent-solid);
+  border-color: transparent;
+  color: var(--accent-on);
+  font-weight: var(--fw-semi);
+}
+.btn--primary:hover  { filter: brightness(1.07); background: var(--accent-solid); }
+.btn--primary:active { filter: brightness(0.95); }
+
+.btn--danger {
+  background: var(--danger-solid); border-color: transparent; color: var(--danger-on);
+  font-weight: var(--fw-semi);
+}
+
+.btn--ghost {
+  background: transparent; border-color: transparent; color: var(--ink-2);
+}
+.btn--ghost:hover { background: var(--hover); color: var(--ink); border-color: transparent; }
+
+.btn--sm   { height: var(--h-control-sm); padding-inline: var(--sp-5); font-size: var(--fs-xs); }
+.btn--icon { width: var(--h-control); padding-inline: 0; }
+
+/* Segmented control */
+.seg {
+  display: inline-flex; gap: 2px; padding: 2px;
+  background: var(--surface-2);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-sm);
+}
+.seg__item {
+  height: 24px; padding-inline: var(--sp-5);
+  border: 0; border-radius: 3px;
+  background: transparent; color: var(--ink-3);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  transition: background var(--dur-instant) var(--ease-out),
+              color var(--dur-instant) var(--ease-out);
+}
+.seg__item:hover { color: var(--ink-2); background: color-mix(in oklab, var(--surface) 55%, transparent); }
+.seg__item:active { background: var(--surface-3); }
+.seg__item[aria-pressed="true"],
+.seg__item[aria-selected="true"],
+.seg__item[data-active] {
+  background: var(--surface); color: var(--ink);
+  font-weight: var(--fw-medium);
+  box-shadow: var(--shadow-1);
+}
+
+/* --------------------------------------------------------------------------
+   15. INPUT
+   -------------------------------------------------------------------------- */
+.input {
+  height: var(--h-control);
+  width: 100%;
+  padding-inline: var(--sp-5);
+  background: var(--surface-2);
+  border: var(--bw) solid var(--border-control); /* >=3:1 both themes */
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  transition: border-color var(--dur-fast) var(--ease-out),
+              box-shadow var(--dur-fast) var(--ease-out);
+}
+.input::placeholder { color: var(--ink-3); opacity: 1; } /* ink-3 = AA floor */
+.input:hover { border-color: var(--ink-3); }
+.input:focus-visible {
+  outline: none; /* replaced by the ring below — do not delete */
+  border-color: var(--accent-solid);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent-solid) 22%, transparent);
+}
+.input:disabled { opacity: 0.5; cursor: not-allowed; }
+.input[aria-invalid="true"] {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--danger) 18%, transparent);
+}
+.input--mono { font-family: var(--font-mono); font-size: var(--fs-xs); }
+
+.field { display: grid; gap: var(--sp-3); }
+.field__label {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  font-weight: var(--fw-medium);
+}
+.field__hint  { font-size: var(--fs-xs); color: var(--ink-3); }
+.field__error { font-size: var(--fs-xs); color: var(--danger); }
+
+/* Search with leading icon + trailing shortcut hint */
+.search { position: relative; }
+.search .input { padding-inline: 30px var(--sp-9); }
+.search__icon {
+  position: absolute; inset-inline-start: var(--sp-5); top: 50%;
+  translate: 0 -50%;
+  width: 13px; height: 13px; color: var(--ink-3); pointer-events: none;
+}
+.search__kbd { position: absolute; inset-inline-end: var(--sp-3); top: 50%; translate: 0 -50%; }
+
+/* --------------------------------------------------------------------------
+   16. SKELETON
+   -------------------------------------------------------------------------- */
+/*
+   Skeletons mirror the real row geometry (36px) so nothing shifts on load.
+   The sweep is slow and low-contrast — a loading state should not out-compete
+   the data that lands next to it.
+*/
+/* A skeleton is placeholder GLYPHS inside a real row, never a filled slab —
+   a solid block reads as a broken panel and destroys the row rhythm. */
+.skel {
+  --skel-base: light-dark(#e9ebee, #1b1e22);
+  --skel-peak: light-dark(#f4f5f7, #262a2f);
+  background-color: var(--skel-base);
+  border-radius: var(--r-xs);
+  background-image: linear-gradient(
+    90deg, transparent 0%, var(--skel-peak) 50%, transparent 100%);
+  background-size: 200% 100%;
+  background-repeat: no-repeat;
+  animation: skel-sweep 1.5s var(--ease-in-out) infinite;
+}
+@keyframes skel-sweep {
+  from { background-position: 150% 0; }
+  to   { background-position: -50% 0; }
+}
+.skel--text { height: 8px; }
+.skel--chip { height: 17px; width: 44px; border-radius: var(--r-xs); }
+
+/* The row is a transparent shell that reproduces the real table geometry, so
+   nothing shifts when data replaces it. */
+.skel-row {
+  display: flex; align-items: center; gap: var(--sp-6);
+  height: var(--h-row);
+  padding-inline: var(--sp-6);
+  border-bottom: var(--bw) solid var(--border-soft);
+}
+.skel-row > .skel { flex: none; }
+
+/* Stagger so it reads as a list settling in, not one pulsing block. */
+.skel-row:nth-child(2) .skel { animation-delay: 90ms; }
+.skel-row:nth-child(3) .skel { animation-delay: 180ms; }
+.skel-row:nth-child(4) .skel { animation-delay: 270ms; }
+.skel-row:nth-child(5) .skel { animation-delay: 360ms; }
+
+@media (prefers-reduced-motion: reduce) {
+  .skel { animation: none; background-image: none; }
+}

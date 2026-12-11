@@ -1,0 +1,1162 @@
+import { z } from "zod";
+import { requestThelakeJson, type ExplorerConfig } from "./api";
+import type { E2eSpanInput } from "./e2eForest";
+
+export type TraceIdHex = string & { readonly __brand: "TraceIdHex" };
+export type SpanIdHex = string & { readonly __brand: "SpanIdHex" };
+
+export function isTraceIdHex(value: string): value is TraceIdHex {
+  return /^[0-9a-f]{32}$/.test(value);
+}
+
+export function isSpanIdHex(value: string): value is SpanIdHex {
+  return /^[0-9a-f]{16}$/.test(value);
+}
+
+export function decodeOtlpIdToHex(raw: unknown, byteLen: 16 | 8): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const hexLen = byteLen * 2;
+  if (trimmed.length === hexLen && /^[0-9a-fA-F]+$/.test(trimmed)) {
+    const lower = trimmed.toLowerCase();
+    return /^0+$/.test(lower) ? "" : lower;
+  }
+  try {
+    const binary = atob(trimmed);
+    if (binary.length !== byteLen) return "";
+    let allZero = true;
+    let hex = "";
+    for (let i = 0; i < binary.length; i++) {
+      const code = binary.charCodeAt(i) & 0xff;
+      if (code !== 0) allZero = false;
+      hex += code.toString(16).padStart(2, "0");
+    }
+    return allZero ? "" : hex;
+  } catch {
+    return "";
+  }
+}
+
+const otlpKeyValueSchema: z.ZodType<{ key: string; value?: unknown }> = z.object({
+  key: z.string(),
+  value: z.unknown().optional(),
+});
+
+const otlpAnyValueSchema = z.object({
+  stringValue: z.string().optional(),
+  intValue: z.union([z.string(), z.number()]).optional(),
+  doubleValue: z.number().optional(),
+  boolValue: z.boolean().optional(),
+  arrayValue: z.object({ values: z.array(z.unknown()).optional() }).optional(),
+  kvlistValue: z.object({ values: z.array(z.unknown()).optional() }).optional(),
+});
+
+function stringifyAnyValue(value: unknown): string {
+  const parsed = otlpAnyValueSchema.safeParse(value);
+  if (!parsed.success) return "";
+  const record = parsed.data;
+  if (typeof record.stringValue === "string") return record.stringValue;
+  if (typeof record.intValue === "string" || typeof record.intValue === "number") {
+    return String(record.intValue);
+  }
+  if (typeof record.doubleValue === "number") return String(record.doubleValue);
+  if (typeof record.boolValue === "boolean") return String(record.boolValue);
+  if (Array.isArray(record.arrayValue?.values)) {
+    return JSON.stringify(record.arrayValue.values.map(stringifyAnyValue));
+  }
+  if (Array.isArray(record.kvlistValue?.values)) {
+    const out: Record<string, string> = {};
+    for (const entry of record.kvlistValue.values) {
+      const kv = otlpKeyValueSchema.safeParse(entry);
+      if (kv.success) out[kv.data.key] = stringifyAnyValue(kv.data.value);
+    }
+    return JSON.stringify(out);
+  }
+  return "";
+}
+
+function parseAttributes(raw: unknown): Record<string, string> {
+  if (!Array.isArray(raw)) return {};
+  const attrs: Record<string, string> = {};
+  for (const item of raw) {
+    const parsed = otlpKeyValueSchema.safeParse(item);
+    if (!parsed.success) continue;
+    attrs[parsed.data.key] = stringifyAnyValue(parsed.data.value);
+  }
+  return attrs;
+}
+
+const tempoSearchTraceSchema = z.object({
+  traceID: z.string(),
+  rootServiceName: z.string().optional(),
+  rootTraceName: z.string().optional(),
+  startTimeUnixNano: z.union([z.string(), z.number()]).optional(),
+  durationMs: z.number().optional(),
+  serviceStats: z
+    .record(
+      z.string(),
+      z.object({
+        spanCount: z.number().optional(),
+        errorCount: z.number().optional(),
+      }),
+    )
+    .optional(),
+  spanSet: z
+    .object({
+      matched: z.number().optional(),
+      spans: z
+        .array(
+          z.object({
+            spanID: z.string().optional(),
+            startTimeUnixNano: z.union([z.string(), z.number()]).optional(),
+            durationNanos: z.union([z.string(), z.number()]).optional(),
+            attributes: z.array(z.unknown()).optional(),
+          }),
+        )
+        .optional(),
+    })
+    .optional(),
+});
+
+const tempoSearchEnvelopeSchema = z.object({
+  traces: z.array(tempoSearchTraceSchema).optional(),
+});
+
+export type TempoServiceStat = {
+  name: string;
+  spanCount: number;
+  errorCount: number;
+};
+
+export type TempoSearchSummary = {
+  traceId: string;
+  rootServiceName: string;
+  rootTraceName: string;
+  startTimeUnixNano: string;
+  startTimeMs: number;
+  durationMs: number;
+  spanCount: number;
+  matchedSpanIds: string[];
+  errorCount: number;
+  services: TempoServiceStat[];
+  sessionId: string | null;
+  agentName: string | null;
+  agentId: string | null;
+  orphanParentSpanId: string | null;
+};
+
+function nanoStringToMs(raw: string): number {
+  try {
+    const ns = BigInt(raw);
+    return Number(ns / 1_000_000n);
+  } catch {
+    return 0;
+  }
+}
+
+function nanoToIso(ns: bigint): string {
+  const ms = Number(ns / 1_000_000n);
+  if (!Number.isFinite(ms) || ms <= 0) return new Date(0).toISOString();
+  return new Date(ms).toISOString();
+}
+
+export function parseTempoSearchResponse(raw: unknown): TempoSearchSummary[] {
+  const parsed = tempoSearchEnvelopeSchema.safeParse(raw);
+  if (!parsed.success || !parsed.data.traces) return [];
+  return parsed.data.traces.map((item) => {
+    const startNano = String(item.startTimeUnixNano ?? "0");
+    const services: TempoServiceStat[] = item.serviceStats
+      ? Object.entries(item.serviceStats).map(([name, stat]) => ({
+          name,
+          spanCount: stat.spanCount ?? 0,
+          errorCount: stat.errorCount ?? 0,
+        }))
+      : item.rootServiceName
+        ? [{ name: item.rootServiceName, spanCount: 1, errorCount: 0 }]
+        : [];
+    const totalFromServices = services.reduce((acc, s) => acc + s.spanCount, 0);
+    const errorsFromServices = services.reduce((acc, s) => acc + s.errorCount, 0);
+    let sessionId: string | null = null;
+    let agentName: string | null = null;
+    let agentId: string | null = null;
+    let orphanParentSpanId: string | null = null;
+    for (const span of item.spanSet?.spans ?? []) {
+      const attrs = parseAttributes(span.attributes);
+      const sid = (attrs["sp.session.id"] || attrs["session.id"] || "").trim();
+      if (sid && !sessionId) sessionId = sid;
+      const aName = (attrs["agent.name"] || attrs["sp.agent.name"] || "").trim();
+      if (aName && !agentName) agentName = aName;
+      const aId = (attrs["sp.agent.id"] || "").trim();
+      if (aId && !agentId) agentId = aId;
+      const orphan = (attrs["sp.orphan_parent_span_id"] || "").trim();
+      if (orphan && !orphanParentSpanId) orphanParentSpanId = orphan;
+    }
+    return {
+      traceId: item.traceID.toLowerCase(),
+      rootServiceName: item.rootServiceName || services[0]?.name || "unknown",
+      rootTraceName: item.rootTraceName || "trace",
+      startTimeUnixNano: startNano,
+      startTimeMs: nanoStringToMs(startNano),
+      durationMs: item.durationMs ?? 0,
+      spanCount: item.spanSet?.matched ?? (totalFromServices || 1),
+      matchedSpanIds: (item.spanSet?.spans ?? [])
+        .map((span) => decodeOtlpIdToHex(span.spanID, 8))
+        .filter(Boolean),
+      errorCount: errorsFromServices,
+      services,
+      sessionId,
+      agentName,
+      agentId,
+      orphanParentSpanId,
+    };
+  });
+}
+
+export type OtlpSpanKind =
+  | "UNSPECIFIED"
+  | "INTERNAL"
+  | "SERVER"
+  | "CLIENT"
+  | "PRODUCER"
+  | "CONSUMER";
+
+function normalizeSpanKind(raw: unknown): OtlpSpanKind {
+  if (raw === 1 || raw === "SPAN_KIND_INTERNAL" || raw === "INTERNAL") return "INTERNAL";
+  if (raw === 2 || raw === "SPAN_KIND_SERVER" || raw === "SERVER") return "SERVER";
+  if (raw === 3 || raw === "SPAN_KIND_CLIENT" || raw === "CLIENT") return "CLIENT";
+  if (raw === 4 || raw === "SPAN_KIND_PRODUCER" || raw === "PRODUCER") return "PRODUCER";
+  if (raw === 5 || raw === "SPAN_KIND_CONSUMER" || raw === "CONSUMER") return "CONSUMER";
+  return "UNSPECIFIED";
+}
+
+function normalizeStatusCode(raw: unknown): "UNSET" | "OK" | "ERROR" {
+  if (raw === 2 || raw === "STATUS_CODE_ERROR" || raw === "ERROR") return "ERROR";
+  if (raw === 1 || raw === "STATUS_CODE_OK" || raw === "OK") return "OK";
+  return "UNSET";
+}
+
+export type TempoSpanEvent = {
+  name: string;
+  timeIso: string;
+  offsetMs: number;
+  attributes: Record<string, string>;
+};
+
+export type TempoSpanLink = {
+  traceId: string;
+  spanId: string;
+  attributes: Record<string, string>;
+};
+
+export type TempoSpan = {
+  traceId: string;
+  spanId: string;
+  parentSpanId: string | null;
+  name: string;
+  kind: OtlpSpanKind;
+  serviceName: string;
+  scopeName: string;
+  scopeVersion: string;
+  startTimeUnixNano: bigint;
+  endTimeUnixNano: bigint;
+  startTimeIso: string;
+  endTimeIso: string;
+  durationMs: number;
+  statusCode: "UNSET" | "OK" | "ERROR";
+  statusMessage: string;
+  spanAttributes: Record<string, string>;
+  resourceAttributes: Record<string, string>;
+  scopeAttributes: Record<string, string>;
+  events: TempoSpanEvent[];
+  links: TempoSpanLink[];
+  httpRequestBody: string | null;
+  httpResponseBody: string | null;
+  hasHttpBody: boolean;
+};
+
+export type TraceCorrelationDiagnostic =
+  | { kind: "correlated"; sessionId: string; source: "explicit_or_inferred" }
+  | { kind: "orphan_parent"; orphanParentSpanId: string; rootSpanId: string; serviceName: string }
+  | { kind: "unassigned" };
+
+export type TempoTraceDetail = {
+  traceId: string;
+  rootServiceName: string;
+  rootTraceName: string;
+  startTimeUnixNano: bigint;
+  endTimeUnixNano: bigint;
+  durationMs: number;
+  services: string[];
+  errorCount: number;
+  spans: TempoSpan[];
+  correlation: TraceCorrelationDiagnostic;
+};
+
+const otlpSpanSchema = z.object({
+  traceId: z.unknown().optional(),
+  spanId: z.unknown().optional(),
+  parentSpanId: z.unknown().optional(),
+  name: z.string().optional(),
+  kind: z.unknown().optional(),
+  startTimeUnixNano: z.union([z.string(), z.number()]).optional(),
+  endTimeUnixNano: z.union([z.string(), z.number()]).optional(),
+  attributes: z.array(z.unknown()).optional(),
+  events: z
+    .array(
+      z.object({
+        name: z.string().optional(),
+        timeUnixNano: z.union([z.string(), z.number()]).optional(),
+        attributes: z.array(z.unknown()).optional(),
+      }),
+    )
+    .optional(),
+  links: z
+    .array(
+      z.object({
+        traceId: z.unknown().optional(),
+        spanId: z.unknown().optional(),
+        attributes: z.array(z.unknown()).optional(),
+      }),
+    )
+    .optional(),
+  status: z
+    .object({
+      code: z.unknown().optional(),
+      message: z.string().optional(),
+    })
+    .optional(),
+});
+
+const resourceSpansSchema = z.object({
+  resource: z.object({ attributes: z.array(z.unknown()).optional() }).optional(),
+  scopeSpans: z
+    .array(
+      z.object({
+        scope: z
+          .object({
+            name: z.string().optional(),
+            version: z.string().optional(),
+            attributes: z.array(z.unknown()).optional(),
+          })
+          .optional(),
+        spans: z.array(otlpSpanSchema).optional(),
+      }),
+    )
+    .optional(),
+});
+
+const tempoTraceEnvelopeSchema = z.object({
+  trace: z.object({ resourceSpans: z.array(resourceSpansSchema).optional() }).optional(),
+  batches: z.array(resourceSpansSchema).optional(),
+  resourceSpans: z.array(resourceSpansSchema).optional(),
+});
+
+function parseNano(raw: string | number | undefined): bigint {
+  if (raw === undefined) return 0n;
+  try {
+    return BigInt(raw);
+  } catch {
+    return 0n;
+  }
+}
+
+export function diagnoseTraceCorrelation(
+  spans: readonly TempoSpan[],
+): TraceCorrelationDiagnostic {
+  for (const span of spans) {
+    const sid = (
+      span.spanAttributes["sp.session.id"] ||
+      span.spanAttributes["session.id"] ||
+      span.resourceAttributes["sp.session.id"] ||
+      span.resourceAttributes["session.id"] ||
+      ""
+    ).trim();
+    if (sid) {
+      return { kind: "correlated", sessionId: sid, source: "explicit_or_inferred" };
+    }
+  }
+  const presentIds = new Set(spans.map((s) => s.spanId));
+  for (const span of spans) {
+    if (span.parentSpanId && !presentIds.has(span.parentSpanId)) {
+      return {
+        kind: "orphan_parent",
+        orphanParentSpanId: span.parentSpanId,
+        rootSpanId: span.spanId,
+        serviceName: span.serviceName,
+      };
+    }
+  }
+  return { kind: "unassigned" };
+}
+
+export function parseTempoTraceResponse(
+  fallbackTraceId: string,
+  raw: unknown,
+): TempoTraceDetail {
+  const parsed = tempoTraceEnvelopeSchema.safeParse(raw);
+  const batches =
+    parsed.success
+      ? parsed.data.trace?.resourceSpans ??
+        parsed.data.batches ??
+        parsed.data.resourceSpans ??
+        []
+      : [];
+
+  const rawSpans: TempoSpan[] = [];
+  for (const rs of batches) {
+    const resourceAttributes = parseAttributes(rs.resource?.attributes);
+    const serviceName = resourceAttributes["service.name"] || "unknown";
+    for (const ss of rs.scopeSpans ?? []) {
+      const scopeName = ss.scope?.name || "";
+      const scopeVersion = ss.scope?.version || "";
+      const scopeAttributes = parseAttributes(ss.scope?.attributes);
+      for (const s of ss.spans ?? []) {
+        const traceId = decodeOtlpIdToHex(s.traceId, 16) || fallbackTraceId.toLowerCase();
+        const spanId = decodeOtlpIdToHex(s.spanId, 8);
+        if (!spanId) continue;
+        const parentHex = decodeOtlpIdToHex(s.parentSpanId, 8);
+        const startNs = parseNano(s.startTimeUnixNano);
+        const endNs = parseNano(s.endTimeUnixNano);
+        const safeEnd = endNs >= startNs ? endNs : startNs;
+        const durationMs = Number((safeEnd - startNs) / 1000n) / 1000;
+        const spanAttributes = parseAttributes(s.attributes);
+        const reqBody =
+          spanAttributes["http.request.body.content"] ||
+          spanAttributes["http.request.body"] ||
+          null;
+        const resBody =
+          spanAttributes["http.response.body.content"] ||
+          spanAttributes["http.response.body"] ||
+          null;
+        const events: TempoSpanEvent[] = (s.events ?? []).map((ev) => {
+          const evNs = parseNano(ev.timeUnixNano);
+          const offsetMs =
+            evNs >= startNs ? Number((evNs - startNs) / 1000n) / 1000 : 0;
+          return {
+            name: ev.name || "event",
+            timeIso: nanoToIso(evNs || startNs),
+            offsetMs,
+            attributes: parseAttributes(ev.attributes),
+          };
+        });
+        const links: TempoSpanLink[] = (s.links ?? []).map((ln) => ({
+          traceId: decodeOtlpIdToHex(ln.traceId, 16),
+          spanId: decodeOtlpIdToHex(ln.spanId, 8),
+          attributes: parseAttributes(ln.attributes),
+        }));
+        rawSpans.push({
+          traceId,
+          spanId,
+          parentSpanId: parentHex || null,
+          name: s.name || "span",
+          kind: normalizeSpanKind(s.kind),
+          serviceName,
+          scopeName,
+          scopeVersion,
+          startTimeUnixNano: startNs,
+          endTimeUnixNano: safeEnd,
+          startTimeIso: nanoToIso(startNs),
+          endTimeIso: nanoToIso(safeEnd),
+          durationMs,
+          statusCode: normalizeStatusCode(s.status?.code),
+          statusMessage: s.status?.message || "",
+          spanAttributes,
+          resourceAttributes,
+          scopeAttributes,
+          events,
+          links,
+          httpRequestBody: reqBody,
+          httpResponseBody: resBody,
+          hasHttpBody: Boolean(reqBody || resBody),
+        });
+      }
+    }
+  }
+
+  const byId = new Map(rawSpans.map((s) => [s.spanId, s]));
+  const foldedHelperIds = new Set<string>();
+  for (const span of rawSpans) {
+    const isHelper =
+      span.name === "softprobe.http.body.capture" ||
+      span.spanAttributes["sp.observation.type"] === "http_body";
+    if (!isHelper || !span.parentSpanId) continue;
+    const parent = byId.get(span.parentSpanId);
+    if (!parent) continue;
+    if (span.httpRequestBody && !parent.httpRequestBody) {
+      parent.httpRequestBody = span.httpRequestBody;
+    }
+    if (span.httpResponseBody && !parent.httpResponseBody) {
+      parent.httpResponseBody = span.httpResponseBody;
+    }
+    parent.hasHttpBody = Boolean(parent.httpRequestBody || parent.httpResponseBody);
+    foldedHelperIds.add(span.spanId);
+  }
+
+  const spans = rawSpans
+    .filter((s) => !foldedHelperIds.has(s.spanId))
+    .sort((a, b) => {
+      if (a.startTimeUnixNano !== b.startTimeUnixNano) {
+        return a.startTimeUnixNano < b.startTimeUnixNano ? -1 : 1;
+      }
+      return a.spanId.localeCompare(b.spanId);
+    });
+
+  let minStart = spans[0]?.startTimeUnixNano ?? 0n;
+  let maxEnd = spans[0]?.endTimeUnixNano ?? 0n;
+  const serviceSet = new Set<string>();
+  let errorCount = 0;
+  for (const span of spans) {
+    if (span.startTimeUnixNano < minStart) minStart = span.startTimeUnixNano;
+    if (span.endTimeUnixNano > maxEnd) maxEnd = span.endTimeUnixNano;
+    serviceSet.add(span.serviceName);
+    if (span.statusCode === "ERROR") errorCount += 1;
+  }
+
+  const idSet = new Set(spans.map((s) => s.spanId));
+  const rootSpan =
+    spans.find((s) => !s.parentSpanId || !idSet.has(s.parentSpanId)) ?? spans[0];
+  const durationMs =
+    maxEnd >= minStart ? Number((maxEnd - minStart) / 1000n) / 1000 : 0;
+
+  return {
+    traceId: (rootSpan?.traceId || fallbackTraceId).toLowerCase(),
+    rootServiceName: rootSpan?.serviceName || "unknown",
+    rootTraceName: rootSpan?.name || "trace",
+    startTimeUnixNano: minStart,
+    endTimeUnixNano: maxEnd,
+    durationMs,
+    services: [...serviceSet],
+    errorCount,
+    spans,
+    correlation: diagnoseTraceCorrelation(spans),
+  };
+}
+
+export type WaterfallRow = {
+  span: TempoSpan;
+  depth: number;
+  childCount: number;
+  collapsed: boolean;
+  offsetPct: number;
+  widthPct: number;
+  isCriticalPath: boolean;
+  serviceColorIndex: number;
+  matchedSearch: boolean;
+};
+
+function hashServiceIndex(serviceName: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < serviceName.length; i++) {
+    h ^= serviceName.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % 6;
+}
+
+export function buildWaterfallRows(
+  trace: TempoTraceDetail,
+  collapsedIds: ReadonlySet<string>,
+  searchText: string,
+): WaterfallRow[] {
+  const { spans, startTimeUnixNano, endTimeUnixNano } = trace;
+  if (spans.length === 0) return [];
+  const idSet = new Set(spans.map((s) => s.spanId));
+  const childrenByParent = new Map<string, TempoSpan[]>();
+  const roots: TempoSpan[] = [];
+  for (const span of spans) {
+    if (span.parentSpanId && idSet.has(span.parentSpanId)) {
+      const list = childrenByParent.get(span.parentSpanId) ?? [];
+      list.push(span);
+      childrenByParent.set(span.parentSpanId, list);
+    } else {
+      roots.push(span);
+    }
+  }
+
+  const subtreeEnd = new Map<string, bigint>();
+  const computeMaxEnd = (span: TempoSpan, visited: Set<string>): bigint => {
+    if (visited.has(span.spanId)) return span.endTimeUnixNano;
+    visited.add(span.spanId);
+    let maxVal = span.endTimeUnixNano;
+    for (const child of childrenByParent.get(span.spanId) ?? []) {
+      const childMax = computeMaxEnd(child, visited);
+      if (childMax > maxVal) maxVal = childMax;
+    }
+    subtreeEnd.set(span.spanId, maxVal);
+    return maxVal;
+  };
+  for (const r of roots) computeMaxEnd(r, new Set());
+
+  const criticalIds = new Set<string>();
+  const pickBottleneck = (candidates: TempoSpan[], visited: Set<string>) => {
+    const first = candidates[0];
+    if (!first) return;
+    let best = first;
+    let bestEnd = subtreeEnd.get(best.spanId) ?? best.endTimeUnixNano;
+    for (const c of candidates.slice(1)) {
+      const cEnd = subtreeEnd.get(c.spanId) ?? c.endTimeUnixNano;
+      if (cEnd > bestEnd) {
+        best = c;
+        bestEnd = cEnd;
+      }
+    }
+    if (visited.has(best.spanId)) return;
+    visited.add(best.spanId);
+    criticalIds.add(best.spanId);
+    pickBottleneck(childrenByParent.get(best.spanId) ?? [], visited);
+  };
+  pickBottleneck(roots, new Set());
+
+  const totalRangeNs =
+    endTimeUnixNano > startTimeUnixNano ? endTimeUnixNano - startTimeUnixNano : 1n;
+  const term = searchText.trim().toLowerCase();
+
+  const matchesSpan = (span: TempoSpan): boolean => {
+    if (!term) return true;
+    if (
+      span.name.toLowerCase().includes(term) ||
+      span.serviceName.toLowerCase().includes(term) ||
+      span.spanId.includes(term)
+    ) {
+      return true;
+    }
+    for (const [k, v] of Object.entries(span.spanAttributes)) {
+      if (k.toLowerCase().includes(term) || v.toLowerCase().includes(term)) return true;
+    }
+    return false;
+  };
+
+  const rows: WaterfallRow[] = [];
+  const walk = (span: TempoSpan, depth: number, visited: Set<string>) => {
+    if (visited.has(span.spanId)) return;
+    visited.add(span.spanId);
+    const kids = childrenByParent.get(span.spanId) ?? [];
+    const collapsed = collapsedIds.has(span.spanId);
+    const offsetNs =
+      span.startTimeUnixNano > startTimeUnixNano
+        ? span.startTimeUnixNano - startTimeUnixNano
+        : 0n;
+    const spanNs =
+      span.endTimeUnixNano > span.startTimeUnixNano
+        ? span.endTimeUnixNano - span.startTimeUnixNano
+        : 0n;
+    const offsetPct = Math.min(99.5, Math.max(0, (Number(offsetNs) / Number(totalRangeNs)) * 100));
+    const rawWidthPct = (Number(spanNs) / Number(totalRangeNs)) * 100;
+    const widthPct = Math.max(0.8, Math.min(100 - offsetPct, rawWidthPct));
+
+    rows.push({
+      span,
+      depth,
+      childCount: kids.length,
+      collapsed,
+      offsetPct,
+      widthPct,
+      isCriticalPath: criticalIds.has(span.spanId),
+      serviceColorIndex: hashServiceIndex(span.serviceName),
+      matchedSearch: matchesSpan(span),
+    });
+    if (!collapsed) {
+      for (const child of kids) walk(child, depth + 1, visited);
+    }
+  };
+  for (const root of roots) walk(root, 0, new Set());
+  return rows;
+}
+
+export function tempoSpansToE2eInputs(spans: readonly TempoSpan[]): E2eSpanInput[] {
+  return spans.map((span) => {
+    const mergedAttrs: Record<string, string> = {
+      ...span.resourceAttributes,
+      ...span.spanAttributes,
+      "service.name": span.serviceName,
+      "sp.span.kind": span.kind,
+    };
+    if (span.httpRequestBody && !mergedAttrs["http.request.body.content"]) {
+      mergedAttrs["http.request.body.content"] = span.httpRequestBody;
+    }
+    if (span.httpResponseBody && !mergedAttrs["http.response.body.content"]) {
+      mergedAttrs["http.response.body.content"] = span.httpResponseBody;
+    }
+    const inferredType =
+      mergedAttrs["sp.span.type"] ||
+      mergedAttrs["sp.observation.type"] ||
+      (mergedAttrs["http.request.method"] || mergedAttrs["http.method"]
+        ? span.kind === "CLIENT"
+          ? "http.client"
+          : "http.server"
+        : "span");
+    return {
+      trace_id: span.traceId,
+      span_id: span.spanId,
+      parent_span_id: span.parentSpanId,
+      name: span.name,
+      span_type: inferredType,
+      start_time: span.startTimeIso,
+      end_time: span.endTimeIso,
+      status_code: span.statusCode,
+      attributes: mergedAttrs,
+      events: span.events.map((ev) => ({
+        name: ev.name,
+        attributes: ev.attributes,
+      })),
+    };
+  });
+}
+
+export type TraceQlValidationResult =
+  | { ok: true; normalized: string }
+  | { ok: false; message: string };
+
+export function validateTraceQl(raw: string): TraceQlValidationResult {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, normalized: "{}" };
+  let depth = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (const ch of trimmed) {
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && inQuotes) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === "{") depth += 1;
+      else if (ch === "}") {
+        depth -= 1;
+        if (depth < 0) {
+          return { ok: false, message: "Unmatched closing brace '}' in TraceQL selector." };
+        }
+      }
+    }
+  }
+  if (inQuotes) {
+    return { ok: false, message: 'Unclosed double quote (") in TraceQL selector.' };
+  }
+  if (depth !== 0) {
+    return { ok: false, message: "Unclosed brace '{' in TraceQL selector." };
+  }
+  if (!trimmed.startsWith("{")) {
+    return { ok: false, message: "TraceQL selectors must start with '{', for example '{ status = error }'." };
+  }
+  return { ok: true, normalized: trimmed };
+}
+
+export type TraceChipFilters = {
+  status?: "all" | "errors";
+  sessionState?: "all" | "assigned" | "unassigned";
+  serviceName?: string;
+  agentName?: string;
+};
+
+function escapeTraceQlString(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function unescapeTraceQlString(value: string): string {
+  return value.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+}
+
+function splitTopLevelTraceQlAnd(inner: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  let escaped = false;
+  let depth = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && inQuotes) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === "(" || ch === "{") depth += 1;
+      else if (ch === ")" || ch === "}") depth = Math.max(0, depth - 1);
+      else if (depth === 0 && ch === "&" && inner[i + 1] === "&") {
+        const piece = inner.slice(start, i).trim();
+        if (piece) parts.push(piece);
+        start = i + 2;
+        i += 1;
+      }
+    }
+  }
+  const tail = inner.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+export function decomposeTraceQlQuery(query: string): {
+  chips: Required<TraceChipFilters>;
+  customQuery: string;
+} {
+  const chips: Required<TraceChipFilters> = {
+    status: "all",
+    sessionState: "all",
+    serviceName: "",
+    agentName: "",
+  };
+  const trimmed = query.trim();
+  if (!trimmed || trimmed === "{}") {
+    return { chips, customQuery: "{}" };
+  }
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+    return { chips, customQuery: trimmed };
+  }
+  const inner = trimmed.slice(1, -1).trim();
+  if (!inner) return { chips, customQuery: "{}" };
+
+  const customParts: string[] = [];
+  for (const part of splitTopLevelTraceQlAnd(inner)) {
+    if (part === "status = error") {
+      chips.status = "errors";
+      continue;
+    }
+    if (part === '.sp.session.id =~ ".+"') {
+      chips.sessionState = "assigned";
+      continue;
+    }
+    if (part === '.sp.session.id !~ ".+"') {
+      chips.sessionState = "unassigned";
+      continue;
+    }
+    const svcMatch = /^resource\.service\.name\s*=\s*"((?:\\.|[^"\\])*)"$/.exec(part);
+    if (svcMatch) {
+      chips.serviceName = unescapeTraceQlString(svcMatch[1] ?? "");
+      continue;
+    }
+    const agentMatch = /^\.(?:sp\.)?agent\.name\s*=\s*"((?:\\.|[^"\\])*)"$/.exec(part);
+    if (agentMatch) {
+      chips.agentName = unescapeTraceQlString(agentMatch[1] ?? "");
+      continue;
+    }
+    customParts.push(part);
+  }
+  return {
+    chips,
+    customQuery: customParts.length === 0 ? "{}" : `{ ${customParts.join(" && ")} }`,
+  };
+}
+
+export function composeTraceQlQuery(
+  chips: TraceChipFilters,
+  customQuery: string,
+): string {
+  const predicates: string[] = [];
+  const trimmed = customQuery.trim();
+  if (trimmed && trimmed !== "{}") {
+    const inner =
+      trimmed.startsWith("{") && trimmed.endsWith("}")
+        ? trimmed.slice(1, -1).trim()
+        : trimmed;
+    if (inner) predicates.push(inner);
+  }
+  if (chips.status === "errors" && !predicates.some((p) => p.includes("status = error"))) {
+    predicates.push("status = error");
+  }
+  if (chips.sessionState === "assigned") {
+    predicates.push('.sp.session.id =~ ".+"');
+  } else if (chips.sessionState === "unassigned") {
+    predicates.push('.sp.session.id !~ ".+"');
+  }
+  if (chips.serviceName?.trim()) {
+    predicates.push(`resource.service.name = "${escapeTraceQlString(chips.serviceName.trim())}"`);
+  }
+  if (chips.agentName?.trim()) {
+    predicates.push(`.agent.name = "${escapeTraceQlString(chips.agentName.trim())}"`);
+  }
+  return predicates.length === 0 ? "{}" : `{ ${predicates.join(" && ")} }`;
+}
+
+export function isNumericTraceQlAttribute(key: string, scope: "span" | "resource"): boolean {
+  if (scope !== "span") return false;
+  const bare = key.replace(/^(?:span\.|\.)/, "");
+  return bare === "http.status_code" || bare === "http.response.status_code";
+}
+
+export function appendAttributeToTraceQl(
+  currentQuery: string,
+  key: string,
+  value: string,
+  scope: "span" | "resource",
+): string {
+  const selectorKey =
+    scope === "resource"
+      ? `resource.${key}`
+      : key.startsWith("span.") || key.startsWith(".")
+        ? key
+        : `.${key}`;
+  const trimmedValue = value.trim();
+  const rhs =
+    isNumericTraceQlAttribute(key, scope) && /^-?\d+$/.test(trimmedValue)
+      ? trimmedValue
+      : `"${escapeTraceQlString(value)}"`;
+  const clause = `${selectorKey} = ${rhs}`;
+  const trimmed = currentQuery.trim();
+  if (!trimmed || trimmed === "{}") return `{ ${clause} }`;
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    const inner = trimmed.slice(1, -1).trim();
+    if (!inner) return `{ ${clause} }`;
+    if (inner.includes(clause)) return trimmed;
+    return `{ ${inner} && ${clause} }`;
+  }
+  return `{ ${clause} }`;
+}
+
+export function evaluateAgentTelemetryFallback(
+  agentName: string,
+  traces: readonly TempoSearchSummary[],
+): string | null {
+  if (traces.length === 0) return null;
+  const unassignedCount = traces.filter((t) => !t.sessionId).length;
+  const orphanCount = traces.filter((t) => t.orphanParentSpanId !== null).length;
+  if (unassignedCount > 0) {
+    return orphanCount > 0
+      ? `Backend traces are arriving for "${agentName}" (${traces.length} trace${traces.length === 1 ? "" : "s"}, ${orphanCount} missing browser spans), without a Session ID yet. Open Inspect -> Traces to inspect them now, or check browser Content-Security-Policy and RecordSdk.init.`
+      : `Backend traces are arriving for "${agentName}" (${traces.length} unassigned trace${traces.length === 1 ? "" : "s"}), without browser Session correlation yet. Open Inspect -> Traces to inspect them now, or trigger a browser request with RecordSdk.init.`;
+  }
+  return null;
+}
+
+export type TempoWindowBounds = {
+  readonly startSec: number;
+  readonly endSec: number;
+};
+
+export function computeRelativeTempoWindow(
+  rangeSec: number,
+  nowMs: number = Date.now(),
+  bucketSec: number = 15,
+): TempoWindowBounds {
+  const safeBucketSec =
+    Number.isFinite(bucketSec) && bucketSec > 0 ? Math.floor(bucketSec) : 15;
+  const safeRangeSec =
+    Number.isFinite(rangeSec) && rangeSec > 0 ? Math.floor(rangeSec) : 3600;
+  const endSec = (Math.floor(nowMs / (safeBucketSec * 1000)) + 1) * safeBucketSec;
+  return {
+    startSec: endSec - safeRangeSec,
+    endSec,
+  };
+}
+
+export type TempoSearchOptions = {
+  query: string;
+  startSec?: number;
+  endSec?: number;
+  minDuration?: string;
+  maxDuration?: string;
+  limit?: number;
+};
+
+export async function searchTempoTraces(
+  config: ExplorerConfig,
+  options: TempoSearchOptions,
+  signal?: AbortSignal,
+): Promise<TempoSearchSummary[]> {
+  const params = new URLSearchParams();
+  params.set("q", options.query.trim() || "{}");
+  if (options.startSec != null) params.set("start", String(options.startSec));
+  if (options.endSec != null) params.set("end", String(options.endSec));
+  if (options.minDuration?.trim()) params.set("minDuration", options.minDuration.trim());
+  if (options.maxDuration?.trim()) params.set("maxDuration", options.maxDuration.trim());
+  params.set("limit", String(options.limit ?? 50));
+  const raw = await requestThelakeJson<unknown>(
+    config,
+    "GET",
+    `/api/search?${params.toString()}`,
+    undefined,
+    signal,
+  );
+  return parseTempoSearchResponse(raw);
+}
+
+export async function getTempoTrace(
+  config: ExplorerConfig,
+  traceId: string,
+  signal?: AbortSignal,
+): Promise<TempoTraceDetail> {
+  const encoded = encodeURIComponent(traceId.trim().toLowerCase());
+  const raw = await requestThelakeJson<unknown>(
+    config,
+    "GET",
+    `/api/v2/traces/${encoded}`,
+    undefined,
+    signal,
+  );
+  return parseTempoTraceResponse(traceId, raw);
+}
+
+export type TempoTagListOptions = {
+  readonly startSec?: number;
+  readonly endSec?: number;
+  readonly signal?: AbortSignal;
+};
+
+function normalizeTagListOptions(
+  optionsOrSignal?: TempoTagListOptions | AbortSignal,
+): TempoTagListOptions {
+  if (!optionsOrSignal) return {};
+  if (optionsOrSignal instanceof AbortSignal) {
+    return { signal: optionsOrSignal };
+  }
+  return optionsOrSignal;
+}
+
+function buildTagWindowQueryString(options: TempoTagListOptions): string {
+  const params = new URLSearchParams();
+  if (options.startSec != null) params.set("start", String(options.startSec));
+  if (options.endSec != null) params.set("end", String(options.endSec));
+  const encoded = params.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
+const tempoTagsSchema = z.object({
+  tagNames: z.array(z.string()).optional(),
+  scopes: z
+    .array(z.object({ tags: z.array(z.string()).optional() }))
+    .optional(),
+});
+
+export async function listTempoTags(
+  config: ExplorerConfig,
+  optionsOrSignal?: TempoTagListOptions | AbortSignal,
+): Promise<string[]> {
+  const opts = normalizeTagListOptions(optionsOrSignal);
+  const query = buildTagWindowQueryString(opts);
+  const raw = await requestThelakeJson<unknown>(
+    config,
+    "GET",
+    `/api/search/tags${query}`,
+    undefined,
+    opts.signal,
+  );
+  const parsed = tempoTagsSchema.safeParse(raw);
+  if (!parsed.success) return [];
+  const names = new Set<string>(parsed.data.tagNames ?? []);
+  for (const scope of parsed.data.scopes ?? []) {
+    for (const tag of scope.tags ?? []) names.add(tag);
+  }
+  return [...names].sort();
+}
+
+export type TempoTagDiscovery = {
+  ensureLoaded: (
+    config: ExplorerConfig,
+    scopeKey: string,
+    bounds: TempoWindowBounds,
+    onResolved?: (tags: string[]) => void,
+  ) => Promise<string[]>;
+  dispose: () => void;
+};
+
+export function createTempoTagDiscovery(
+  fetcher: typeof listTempoTags = listTempoTags,
+): TempoTagDiscovery {
+  let activeScopeKey: string | null = null;
+  let cachedTags: string[] = [];
+  let inflight: Promise<string[]> | null = null;
+  let controller: AbortController | null = null;
+
+  function resetScope(nextScope: string | null) {
+    controller?.abort();
+    controller = null;
+    inflight = null;
+    cachedTags = [];
+    activeScopeKey = nextScope;
+  }
+
+  return {
+    ensureLoaded(config, scopeKey, bounds, onResolved) {
+      if (activeScopeKey !== scopeKey) {
+        resetScope(scopeKey);
+      }
+      if (cachedTags.length > 0) {
+        onResolved?.(cachedTags);
+        return Promise.resolve(cachedTags);
+      }
+      if (inflight) {
+        return onResolved
+          ? inflight.then((tags) => {
+              if (tags.length > 0 && activeScopeKey === scopeKey) {
+                onResolved(tags);
+              }
+              return tags;
+            })
+          : inflight;
+      }
+      const ac = new AbortController();
+      controller = ac;
+      const pending = fetcher(config, {
+        startSec: bounds.startSec,
+        endSec: bounds.endSec,
+        signal: ac.signal,
+      })
+        .catch(() => [])
+        .then((tags) => {
+          if (controller === ac) {
+            controller = null;
+            inflight = null;
+            if (!ac.signal.aborted && tags.length > 0 && activeScopeKey === scopeKey) {
+              cachedTags = tags;
+              onResolved?.(tags);
+            }
+          }
+          return tags;
+        });
+      inflight = pending;
+      return pending;
+    },
+    dispose() {
+      resetScope(null);
+    },
+  };
+}
+
+const tempoTagValuesSchema = z.object({
+  tagValues: z
+    .array(
+      z.union([
+        z.string(),
+        z.object({ value: z.union([z.string(), z.number(), z.boolean()]).optional() }),
+      ]),
+    )
+    .optional(),
+});
+
+export async function listTempoTagValues(
+  config: ExplorerConfig,
+  tag: string,
+  optionsOrSignal?: TempoTagListOptions | AbortSignal,
+): Promise<string[]> {
+  const opts = normalizeTagListOptions(optionsOrSignal);
+  const query = buildTagWindowQueryString(opts);
+  const raw = await requestThelakeJson<unknown>(
+    config,
+    "GET",
+    `/api/search/tag/${encodeURIComponent(tag)}/values${query}`,
+    undefined,
+    opts.signal,
+  );
+  const parsed = tempoTagValuesSchema.safeParse(raw);
+  if (!parsed.success || !parsed.data.tagValues) return [];
+  const out: string[] = [];
+  for (const item of parsed.data.tagValues) {
+    if (typeof item === "string") out.push(item);
+    else if (item.value !== undefined) out.push(String(item.value));
+  }
+  return out;
+}

@@ -1,0 +1,176 @@
+"""E2E tests for Blackbox ingest auth enforcement and HTTP error boundaries."""
+
+from __future__ import annotations
+
+import re
+
+import httpx
+import pytest
+
+from clients import AuthSession
+from conftest import BlackboxEnv
+from runtime import LiveCaptureHandle
+
+pytestmark = pytest.mark.e2e
+
+_MINIMAL_OTLP_TRACES_PAYLOAD = {
+    "resourceSpans": [
+        {
+            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "e2e-auth-probe"}}]},
+            "scopeSpans": [
+                {
+                    "scope": {"name": "e2e"},
+                    "spans": [
+                        {
+                            "traceId": "0102030405060708090a0b0c0d0e0f10",
+                            "spanId": "0102030405060708",
+                            "name": "e2e-auth-probe",
+                            "kind": 1,
+                            "startTimeUnixNano": "1700000000000000000",
+                            "endTimeUnixNano": "1700000000001000000",
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+}
+
+_MINIMAL_OTLP_LOGS_PAYLOAD = {
+    "resourceLogs": [
+        {
+            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "e2e-auth-probe"}}]},
+            "scopeLogs": [
+                {
+                    "scope": {"name": "e2e"},
+                    "logRecords": [
+                        {
+                            "timeUnixNano": "1700000000000000000",
+                            "observedTimeUnixNano": "1700000000000000000",
+                            "severityNumber": 9,
+                            "severityText": "INFO",
+                            "body": {"stringValue": "e2e-auth-log-probe"},
+                            "traceId": "0102030405060708090a0b0c0d0e0f10",
+                            "spanId": "0102030405060708",
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+}
+
+
+def _logs_endpoint_for(traces_endpoint: str) -> str:
+    return re.sub(r"/v1/traces/?$", "/v1/logs", traces_endpoint.strip())
+
+
+def test_thelake_rejects_invalid_agent_key(blackbox_env: BlackboxEnv) -> None:
+    """TheLake rejects invalid workspace ingestion keys on trace and log ingest."""
+    traces_url = blackbox_env.traces_endpoint
+    logs_url = _logs_endpoint_for(traces_url)
+    with httpx.Client(timeout=15.0) as client:
+        for url, payload in (
+            (traces_url, _MINIMAL_OTLP_TRACES_PAYLOAD),
+            (logs_url, _MINIMAL_OTLP_LOGS_PAYLOAD),
+        ):
+            bad_key = client.post(
+                url,
+                headers={"Authorization": "Bearer spk_invalid_e2e_guardrail_key"},
+                json=payload,
+            )
+            assert bad_key.status_code in (401, 403), (
+                f"Expected 401/403 for invalid Workspace Ingestion Key on {url}, got {bad_key.status_code}"
+            )
+
+
+def test_valid_agent_key_is_ingest_only(
+    blackbox_env: BlackboxEnv,
+    auth_session: AuthSession,
+) -> None:
+    """Valid Workspace Ingestion Key must allow OTLP ingest and be denied on read/admin routes."""
+    agent_key = auth_session.agent_api_key
+    assert agent_key, "Expected non-empty agent_api_key in AuthSession"
+    headers = {"Authorization": f"Bearer {agent_key}"}
+    traces_url = blackbox_env.traces_endpoint
+    logs_url = _logs_endpoint_for(traces_url)
+    thelake_base = blackbox_env.thelake_url.rstrip("/")
+    explorer_base = blackbox_env.explorer_url.rstrip("/")
+
+    with httpx.Client(timeout=15.0) as client:
+        ingest_traces = client.post(traces_url, headers=headers, json=_MINIMAL_OTLP_TRACES_PAYLOAD)
+        assert ingest_traces.status_code == 200, (
+            f"Expected 200 for valid Workspace Ingestion Key trace ingest, got {ingest_traces.status_code}: {ingest_traces.text[:200]}"
+        )
+
+        ingest_logs = client.post(logs_url, headers=headers, json=_MINIMAL_OTLP_LOGS_PAYLOAD)
+        assert ingest_logs.status_code == 200, (
+            f"Expected 200 for valid Workspace Ingestion Key log ingest, got {ingest_logs.status_code}: {ingest_logs.text[:200]}"
+        )
+
+        read_traces = client.post(f"{thelake_base}/v1/traces/search", headers=headers, json={"limit": 1})
+        assert read_traces.status_code in (401, 403), (
+            f"Expected 401/403 when Workspace Ingestion Key reads /v1/traces/search, got {read_traces.status_code}"
+        )
+
+        read_sessions = client.post(f"{thelake_base}/v1/sessions/search", headers=headers, json={"limit": 1})
+        assert read_sessions.status_code in (401, 403), (
+            f"Expected 401/403 when Workspace Ingestion Key reads /v1/sessions/search, got {read_sessions.status_code}"
+        )
+
+        list_workspaces = client.get(f"{explorer_base}/api/workspaces", headers=headers)
+        assert list_workspaces.status_code in (401, 403), (
+            f"Expected 401/403 when Workspace Ingestion Key calls /api/workspaces, got {list_workspaces.status_code}"
+        )
+
+        list_keys = client.get(
+            f"{explorer_base}/api/workspaces/{auth_session.workspace_id}/ingestion-keys",
+            headers=headers,
+        )
+        assert list_keys.status_code in (401, 403), (
+            f"Expected 401/403 when Workspace Ingestion Key calls /ingestion-keys, got {list_keys.status_code}"
+        )
+
+        list_agents = client.get(f"{explorer_base}/api/agents", headers=headers)
+        assert list_agents.status_code in (401, 403), (
+            f"Expected 401/403 when Workspace Ingestion Key calls /api/agents, got {list_agents.status_code}"
+        )
+
+
+def test_thelake_cors_preflight_allows_browser_origin(
+    blackbox_env: BlackboxEnv,
+) -> None:
+    """CORS preflight on /v1/traces must allow the browser origin and authorization header."""
+    traces_url = blackbox_env.traces_endpoint
+    browser_origin = "http://127.0.0.1:54321"
+    with httpx.Client(timeout=15.0) as client:
+        res = client.options(
+            traces_url,
+            headers={
+                "Origin": browser_origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+        assert res.status_code in (200, 204), f"Expected 200/204 preflight, got {res.status_code}"
+        assert res.headers.get("access-control-allow-origin") in (browser_origin, "*"), (
+            f"Unexpected access-control-allow-origin={res.headers.get('access-control-allow-origin')!r}"
+        )
+
+
+def test_demo_ota_invalid_search_returns_400(live_capture_runtime: LiveCaptureHandle) -> None:
+    """Travel OTA must reject an invalid search payload with HTTP 400."""
+    origin = live_capture_runtime.demo_url.rstrip("/")
+    with httpx.Client(timeout=30.0) as client:
+        res = client.post(
+            f"{origin}/api/flights/search",
+            headers={
+                "Origin": origin,
+                "Referer": f"{origin}/index.html",
+                "Content-Type": "application/json",
+            },
+            json={},
+        )
+        assert res.status_code in (400, 422), (
+            f"Expected HTTP 400/422 for empty flight search payload, got {res.status_code}: {res.text[:200]}"
+        )

@@ -1,0 +1,64 @@
+name: Blackbox release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-amd64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+          - runner: macos-14
+            target: darwin-arm64
+          - runner: macos-15-intel
+            target: darwin-amd64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install native build requirements on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang mold cmake pkg-config protobuf-compiler libssl-dev patchelf
+      - name: Build native bundle
+        run: ./scripts/build-blackbox-bundle.sh --version "$GITHUB_REF_NAME"
+      - name: Verify startup from the archive
+        env:
+          BUNDLE_TARGET: ${{ matrix.target }}
+        run: python3 scripts/smoke-bundle.py "dist/blackbox/blackbox-${GITHUB_REF_NAME}-${BUNDLE_TARGET}.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blackbox-${{ matrix.target }}
+          path: dist/blackbox/blackbox-${{ github.ref_name }}-${{ matrix.target }}.tar.gz*
+          if-no-files-found: error
+
+  publish:
+    needs: bundle
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: blackbox-*
+          merge-multiple: true
+          path: release
+      - name: Publish native archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
