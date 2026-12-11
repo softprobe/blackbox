@@ -28,6 +28,8 @@ jobs:
           sudo apt-get install -y clang mold cmake pkg-config protobuf-compiler libssl-dev
       - name: Build Blackbox image
         run: make image
+      - name: Smoke-test the native Blackbox archive
+        run: python3 scripts/smoke-bundle.py dist/blackbox/blackbox-linux-amd64.tar.gz
       - name: Run Explorer unit tests
         working-directory: explorer
         run: node node_modules/vitest/vitest.mjs run src
