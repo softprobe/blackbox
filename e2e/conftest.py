@@ -45,9 +45,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
-    if "local_stack" in metafunc.fixturenames:
+    if "storage_mode" in metafunc.fixturenames:
         modes = resolve_storage_modes(metafunc.config.getoption("--storage-mode"))
-        metafunc.parametrize("local_stack", modes, indirect=True, scope="session")
+        metafunc.parametrize("storage_mode", modes, scope="session")
 
 
 @pytest.fixture(scope="session")
@@ -56,8 +56,8 @@ def blackbox_image() -> str:
 
 
 @pytest.fixture(scope="session")
-def local_stack(request: pytest.FixtureRequest, blackbox_image: str) -> Iterator[LocalBlackboxStack]:
-    stack = start_local_blackbox_stack(storage_mode=request.param, image=blackbox_image)
+def local_stack(storage_mode: str, blackbox_image: str) -> Iterator[LocalBlackboxStack]:
+    stack = start_local_blackbox_stack(storage_mode=storage_mode, image=blackbox_image)
     try:
         yield stack
     finally:

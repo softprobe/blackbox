@@ -263,10 +263,22 @@ class LocalBlackboxStack:
     workspace_id: str = ""
     agent_id: str = ""
     agent_api_key: str = field(default="", repr=False)
+    admin_api_key: str = field(default="", repr=False)
+    assertion_secret: str = field(default="", repr=False)
 
     @property
     def obi_traces_endpoint(self) -> str:
         return f"http://{self.server_container}:{THELAKE_PORT}/v1/traces"
+
+    def wait_for_ready(self) -> None:
+        self.explorer_url = _published_url(self.server_container, EXPLORER_PORT)
+        self.direct_thelake_url = _published_url(self.server_container, THELAKE_PORT)
+        _wait_for_http(f"{self.direct_thelake_url}/ready", container=self.server_container, timeout=90)
+        _wait_for_http(f"{self.explorer_url}/ready", container=self.server_container, timeout=30)
+
+    def restart(self) -> None:
+        _docker("restart", self.server_container, timeout=90)
+        self.wait_for_ready()
 
     def stop(self) -> None:
         failures = []
@@ -306,6 +318,8 @@ def start_local_blackbox_stack(*, storage_mode: str, image: str) -> LocalBlackbo
         workdir=Path(tempfile.mkdtemp(prefix=f"{storage_mode}-", dir=runs_dir)),
         network=project,
         server_container=f"{project}-server",
+        admin_api_key=secrets.token_hex(32),
+        assertion_secret=secrets.token_hex(32),
     )
     password = ""
     container_env: dict[str, str] = {}
@@ -339,8 +353,9 @@ def start_local_blackbox_stack(*, storage_mode: str, image: str) -> LocalBlackbo
             "SOFTPROBE_BLACKBOX_UI_LISTEN_ADDR": f"0.0.0.0:{EXPLORER_PORT}",
             "SOFTPROBE_THELAKE_LISTEN_ADDR": f"0.0.0.0:{THELAKE_PORT}",
             "SOFTPROBE_AUTH_URL": f"http://127.0.0.1:{EXPLORER_PORT}/api/internal/ingestion-key/resolve",
+            "SOFTPROBE_ADMIN_API_KEY": stack.admin_api_key,
             "INGESTION_KEY_ENCRYPTION_KEY": secrets.token_hex(32),
-            "ASSERTION_HMAC_SECRET": secrets.token_hex(32),
+            "ASSERTION_HMAC_SECRET": stack.assertion_secret,
         }
         if postgres_url:
             container_env["GATEWAY_DATABASE_URL"] = postgres_url
@@ -359,10 +374,7 @@ def start_local_blackbox_stack(*, storage_mode: str, image: str) -> LocalBlackbo
             "--entrypoint", "blackbox", image, "serve",
             env={**os.environ, **container_env}, timeout=90,
         )
-        stack.explorer_url = _published_url(stack.server_container, EXPLORER_PORT)
-        stack.direct_thelake_url = _published_url(stack.server_container, THELAKE_PORT)
-        _wait_for_http(f"{stack.direct_thelake_url}/ready", container=stack.server_container, timeout=90)
-        _wait_for_http(f"{stack.explorer_url}/ready", container=stack.server_container, timeout=30)
+        stack.wait_for_ready()
         _wait_for_http(stack.explorer_url, container=stack.server_container, timeout=30)
         stack.workspace_id, stack.agent_id, stack.agent_api_key = provision_workspace(
             explorer_url=stack.explorer_url,
@@ -385,6 +397,6 @@ def start_local_blackbox_stack(*, storage_mode: str, image: str) -> LocalBlackbo
         raise RuntimeError(
             record_startup_failure(
                 project, details, password, container_env.get("INGESTION_KEY_ENCRYPTION_KEY", ""),
-                container_env.get("ASSERTION_HMAC_SECRET", ""),
+                stack.assertion_secret, stack.admin_api_key,
             )
         ) from None

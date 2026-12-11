@@ -1,11 +1,15 @@
-"""E2E test for OTLP telemetry ingest, stored logs, and agent discovery."""
+"""Live workspace, credential, and telemetry storage contracts."""
 
 from __future__ import annotations
 
+import base64
+import hmac
+import json
 import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Callable, TypeVar
 
 import httpx
@@ -13,10 +17,32 @@ import pytest
 
 from clients import AuthSession, McpClient, TheLakeClient
 from conftest import BlackboxEnv
+from local_stack import LocalBlackboxStack, provision_workspace, start_local_blackbox_stack
 
 pytestmark = pytest.mark.e2e
 
 _T = TypeVar("_T")
+
+
+def _workspace_headers(stack: LocalBlackboxStack, workspace_id: str) -> dict[str, str]:
+    """Use the disposable server's service identity for workspace-scoped telemetry."""
+
+    def encode(value: bytes) -> bytes:
+        return base64.urlsafe_b64encode(value).rstrip(b"=")
+
+    now = int(time.time())
+    claims = {
+        "iss": "softprobe-edge",
+        "aud": "sp-backend",
+        "sub": "blackbox-e2e-workspace",
+        "workspace_id": workspace_id,
+        "roles": ["owner"],
+        "iat": now,
+        "exp": now + 300,
+    }
+    token = b".".join((encode(b'{"alg":"HS256","typ":"JWT"}'), encode(json.dumps(claims).encode())))
+    signature = encode(hmac.digest(stack.assertion_secret.encode(), token, "sha256"))
+    return {"X-Softprobe-Assertion": b".".join((token, signature)).decode()}
 
 
 def _logs_endpoint_for(traces_endpoint: str) -> str:
@@ -356,3 +382,129 @@ def test_workspace_key_lifecycle_and_persisted_telemetry(
         finally:
             if cleanup_url is not None:
                 client.delete(cleanup_url).raise_for_status()
+
+
+def _ingest_test_span(
+    client: httpx.Client,
+    thelake_url: str,
+    headers: dict[str, str],
+    trace_id: str,
+    session_id: str,
+) -> str:
+    span_id = uuid.uuid4().hex[:16]
+    response = client.post(
+        f"{thelake_url}/v1/traces",
+        headers=headers,
+        json=_trace_payload(
+            agent_name="storage-contract",
+            session_id=session_id,
+            trace_id=trace_id,
+            span_id=span_id,
+            now_ns=time.time_ns(),
+        ),
+    )
+    response.raise_for_status()
+    return span_id
+
+
+def test_trace_persistence_and_ingestion_after_restart(storage_mode: str, blackbox_image: str) -> None:
+    stack = start_local_blackbox_stack(storage_mode=storage_mode, image=blackbox_image)
+    trace_id = uuid.uuid4().hex
+    session_id = str(uuid.uuid4())
+    ingestion_key = stack.agent_api_key
+
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            headers = {"Authorization": f"Bearer {ingestion_key}"}
+            first_span = _ingest_test_span(client, stack.direct_thelake_url, headers, trace_id, session_id)
+            reader = TheLakeClient(stack.direct_thelake_url, "", client=client)
+            assert {span["span_id"] for span in reader.poll_session_spans(session_id)} == {first_span}
+
+        stack.restart()
+
+        with httpx.Client(timeout=15.0) as client:
+            reader = TheLakeClient(stack.direct_thelake_url, "", client=client)
+            assert {span["span_id"] for span in reader.poll_session_spans(session_id)} == {first_span}
+            if storage_mode == "sqlite-isolated":
+                workspace_id, _, ingestion_key = provision_workspace(explorer_url=stack.explorer_url)
+                assert workspace_id == stack.workspace_id
+            headers = {"Authorization": f"Bearer {ingestion_key}"}
+            new_session = str(uuid.uuid4())
+            second_span = _ingest_test_span(client, stack.direct_thelake_url, headers, uuid.uuid4().hex, new_session)
+            assert {span["span_id"] for span in reader.poll_session_spans(new_session)} == {second_span}
+    finally:
+        stack.stop()
+
+
+def test_workspace_storage_contract(
+    local_stack: LocalBlackboxStack, blackbox_env: BlackboxEnv
+) -> None:
+    primary = local_stack.workspace_id
+
+    with httpx.Client(timeout=15.0) as client:
+        if local_stack.storage_mode == "sqlite-isolated":
+            catalog = local_stack.workdir / "sqlite-db" / "catalog.sqlite"
+            with catalog.open("rb") as file:
+                assert file.read(16) == b"SQLite format 3\0"
+            workspaces = client.get(f"{blackbox_env.explorer_url}/api/workspaces")
+            workspaces.raise_for_status()
+            assert [workspace["id"] for workspace in workspaces.json()["workspaces"]] == [primary]
+            return
+
+        control_url = f"{blackbox_env.thelake_url}/v1/workspaces"
+        admin_headers = {"Authorization": f"Bearer {local_stack.admin_api_key}"}
+        primary_binding = client.post(control_url, headers=admin_headers, json={"workspaceId": primary})
+        primary_binding.raise_for_status()
+        assert primary_binding.json()["status"] == "exists"
+
+        peer = uuid.uuid4()
+        peer_request = {"workspaceId": str(peer)}
+        shared = local_stack.storage_mode == "postgres-shared"
+        if not shared:
+            peer_request["storageHints"] = {
+                "ducklakeMetadataSchema": f"bb_e2e_{peer.hex}",
+                "ducklakeDataPath": f"/work/ducklake-data/{peer}/",
+            }
+        peer_binding = client.post(control_url, headers=admin_headers, json=peer_request)
+        peer_binding.raise_for_status()
+        assert peer_binding.json()["status"] == "created"
+
+        scopes = [binding.json()["scope"] for binding in (primary_binding, peer_binding)]
+        for field in ("ducklakeMetadataSchema", "ducklakeDataPath"):
+            assert (scopes[0][field] == scopes[1][field]) == shared
+
+        trace_id = uuid.uuid4().hex
+        session_id = str(uuid.uuid4())
+        reads = []
+        for workspace in (primary, str(peer)):
+            headers = _workspace_headers(local_stack, workspace)
+            span_id = _ingest_test_span(client, blackbox_env.thelake_url, headers, trace_id, session_id)
+            reads.append((headers, span_id))
+
+        now = datetime.now(timezone.utc)
+        params = {
+            "from": (now - timedelta(minutes=5)).isoformat(),
+            "to": (now + timedelta(minutes=5)).isoformat(),
+        }
+
+        def visible_spans(path: str, headers: dict[str, str]) -> set[str]:
+            response = client.get(
+                f"{blackbox_env.thelake_url}{path}", headers=headers, params=params,
+            )
+            if response.status_code == 404:
+                return set()
+            response.raise_for_status()
+            return {span["span_id"] for span in response.json()["spans"]}
+
+        for path in (f"/v1/traces/{trace_id}", f"/v1/sessions/{session_id}"):
+            for headers, span_id in reads:
+                _poll_until(
+                    lambda: visible_spans(path, headers), lambda spans: span_id in spans,
+                    description=f"the workspace's committed span at {path}",
+                )
+            for headers, span_id in reads:
+                assert visible_spans(path, headers) == {span_id}
+
+        for scope in scopes:
+            data_path = Path(scope["ducklakeDataPath"]).relative_to("/work")
+            assert any((local_stack.workdir / data_path).rglob("*.parquet"))
