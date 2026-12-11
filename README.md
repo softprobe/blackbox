@@ -20,7 +20,7 @@ The first start downloads DuckDB's HTTPFS and SQLite extensions over HTTPS. It n
 
 ## Download CI builds
 
-Successful [Blackbox CI](https://github.com/softprobe/blackbox/actions/workflows/ci.yml) runs on `main` and manual runs publish two Linux amd64 artifacts with checksums. They expire after three days.
+Successful [Blackbox CI](https://github.com/softprobe/blackbox/actions/workflows/ci.yml) runs on `main` and manual runs publish two Linux amd64 artifacts with checksums. They expire after three days. The daily `main` run refreshes the artifacts for downstream CI.
 
 - `blackbox-linux-amd64` contains the native archive.
 - `blackbox-image-linux-amd64` contains a Docker archive. `docker load -i blackbox-image-linux-amd64.tar.gz` loads `softprobe/blackbox:sha-<commit>`.
