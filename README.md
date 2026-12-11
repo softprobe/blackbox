@@ -12,6 +12,12 @@ The **Trajectory** shows what happened in order. The **Session Graph** connects 
 
 See the [Blackbox documentation](https://docs.softprobe.ai/en/blackbox/) for setup and investigation workflows.
 
+## Use your existing tools
+
+- **Keep your OpenTelemetry setup.** Use your existing SDKs and add Blackbox as an OTLP destination for traces and logs alongside the exporters you already run. [OpenTelemetry Collector pipelines](https://opentelemetry.io/docs/collector/architecture/#exporters)
+- **Keep using Grafana.** Explore Blackbox traces and logs with Grafana's Tempo and Loki data sources through the compatible query APIs. [Loki and Tempo compatibility](https://github.com/softprobe/thelake/tree/main/docs/compat)
+- **Use your analytics stack.** With access to your DuckLake catalog, query session data in DuckDB. Export the results as Parquet for analysis in engines such as Apache Spark or Trino. [Query DuckLake with DuckDB](https://github.com/softprobe/thelake/blob/main/docs/how-to/adhoc-duckdb.md) · [Export to Parquet](https://duckdb.org/docs/stable/guides/file_formats/parquet_export)
+
 ## Run locally
 
 Download the archive for your platform from [GitHub Releases](https://github.com/softprobe/blackbox/releases), or build it with `make bundle`. Unpack it and run `bin/blackbox up`. The local server uses a SQLite catalog and local Parquet files. Send OpenTelemetry to `http://127.0.0.1:4318` and open Explorer at `http://127.0.0.1:8090`.
