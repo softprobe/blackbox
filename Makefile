@@ -23,4 +23,4 @@ test: dist/image/bin/blackbox
 	DUCKDB_DOWNLOAD_LIB=1 cargo test --locked -- --test-threads=1
 
 e2e: $(if $(BLACKBOX_IMAGE),,image)
-	BLACKBOX_IMAGE="$(or $(BLACKBOX_IMAGE),$(IMAGE))" uv run --no-project --with-requirements e2e/requirements.txt pytest e2e -m "not unit" --storage-mode="$(STORAGE_MODE)"
+	BLACKBOX_IMAGE="$(or $(BLACKBOX_IMAGE),$(IMAGE))" uv run --no-project --with-requirements e2e/requirements.txt pytest -v e2e --storage-mode="$(STORAGE_MODE)"

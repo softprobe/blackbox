@@ -33,9 +33,7 @@ jobs:
         run: node node_modules/vitest/vitest.mjs run src
       - name: Prepare Chromium
         run: uv run --no-project --with-requirements e2e/requirements.txt playwright install --with-deps chromium
-      - name: Run harness unit tests
-        run: uv run --no-project --with-requirements e2e/requirements.txt pytest e2e -m unit
-      - name: Verify SQLite isolated, PostgreSQL isolated, and PostgreSQL shared
+      - name: Run harness tests and the three storage modes
         env:
           BLACKBOX_IMAGE: softprobe/blackbox:local
         run: make e2e

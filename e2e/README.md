@@ -1,6 +1,6 @@
 # Blackbox capture E2E
 
-This suite verifies browser SDK and OpenTelemetry eBPF Instrumentation (OBI) capture from the published Travel OTA demo. It checks correlated traces, HTTP payloads and browser recordings in TheLake, session queries through MCP, and the rendered Explorer graph. It also probes ingest-key boundaries and checks that synthetic traces and logs are queryable under the same session.
+This suite verifies browser SDK and OpenTelemetry eBPF Instrumentation (OBI) capture from the published Travel OTA demo. It checks correlated traces, HTTP payloads and browser recordings in TheLake, session queries through MCP, and the rendered Explorer graph. It also checks that stored traces survive a server restart and ingestion resumes with the persisted PostgreSQL key or the reissued SQLite local key.
 
 | Mode | DuckLake catalog | Workspace storage |
 | --- | --- | --- |
@@ -9,6 +9,8 @@ This suite verifies browser SDK and OpenTelemetry eBPF Instrumentation (OBI) cap
 | `postgres-shared` | Disposable PostgreSQL | Shared |
 
 All three modes use `AUTH_MODE=local` and local Parquet storage. The harness starts Blackbox and, for Postgres modes, a fresh Postgres container on a per-mode Docker network. It starts the demo and OBI on that network when capture tests need them. Browser-facing listeners are published on ephemeral loopback ports. The suite reveals a fresh workspace ingestion key from the disposable Blackbox instance and removes the stack and run data on exit.
+
+The SQLite lane verifies the local single-workspace contract and the on-disk catalog. The PostgreSQL lanes provision a second workspace through the storage control API. They check that workspace storage is physically separate or shared as configured, and that trace and session queries return only the caller's own spans even when both workspaces write the same identifiers.
 
 ## Build contract
 
@@ -30,7 +32,7 @@ PLAYWRIGHT_BROWSERS_PATH="$PWD/e2e/.cache/playwright" CI=true \
   python3 e2e/verify_target.py --target demo-ota-local
 ```
 
-The live command runs all three modes by default. Use `BLACKBOX_IMAGE=softprobe/blackbox:local` to reuse the image built by `make image`. Append `--storage-mode=postgres-shared` to select one mode. To run the harness unit tests:
+Both `make e2e` and the target runner execute the Python harness unit tests once and the live tests in each selected storage mode. Use `BLACKBOX_IMAGE=softprobe/blackbox:local` to reuse the image built by `make image`. Select a single lane with `make e2e STORAGE_MODE=postgres-shared`. For a quick check of the harness alone, run the following commands.
 
 ```sh
 uv run --no-project --with-requirements e2e/requirements.txt python -m pytest e2e -m unit
