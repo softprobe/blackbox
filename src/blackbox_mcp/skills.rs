@@ -26,25 +26,23 @@ fn stable_skills() -> &'static [SkillEntry] {
 }
 
 fn build_skills() -> Vec<SkillEntry> {
-    let mut out = Vec::new();
-    out.push(load_builtin(
-        "blackbox",
-        "blackbox/SKILL.md",
-        "Blackbox telemetry triage and trace correlation.",
-    ));
-    out.push(load_builtin(
-        "ui-testing",
-        "ui-testing/SKILL.md",
-        "Session- and trace-aware E2E test authoring guidance.",
-    ));
-    out.push(load_builtin(
-        "setup",
-        "setup.md",
-        "MCP-first onboarding for workspace and telemetry setup.",
-    ));
-
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
+    vec![
+        load_builtin(
+            "blackbox",
+            "blackbox/SKILL.md",
+            "Blackbox telemetry triage and trace correlation.",
+        ),
+        load_builtin(
+            "setup",
+            "setup.md",
+            "MCP-first onboarding for workspace and telemetry setup.",
+        ),
+        load_builtin(
+            "ui-testing",
+            "ui-testing/SKILL.md",
+            "Session- and trace-aware E2E test authoring guidance.",
+        ),
+    ]
 }
 
 fn load_builtin(name: &str, path: &str, description: &str) -> SkillEntry {

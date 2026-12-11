@@ -17,9 +17,10 @@ image: dist/image/bin/blackbox
 	docker build -t "$(IMAGE)" .
 
 test: dist/image/bin/blackbox
+	DUCKDB_DOWNLOAD_LIB=1 cargo clippy --locked --all-targets -- -D warnings
 	DUCKLAKE_EXTENSION_PATH="$(CURDIR)/dist/image/lib/ducklake.duckdb_extension" \
 	LD_LIBRARY_PATH="$(CURDIR)/dist/image/lib" DYLD_LIBRARY_PATH="$(CURDIR)/dist/image/lib" \
-	DUCKDB_DOWNLOAD_LIB=1 cargo test --locked
+	DUCKDB_DOWNLOAD_LIB=1 cargo test --locked -- --test-threads=1
 
 e2e: $(if $(BLACKBOX_IMAGE),,image)
 	BLACKBOX_IMAGE="$(or $(BLACKBOX_IMAGE),$(IMAGE))" uv run --no-project --with-requirements e2e/requirements.txt pytest e2e -m "not unit" --storage-mode="$(STORAGE_MODE)"

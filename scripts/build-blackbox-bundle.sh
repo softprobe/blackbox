@@ -276,7 +276,8 @@ mkdir -p "$OUT_DIR"
 VERSIONED_TAR="${OUT_DIR}/blackbox-${VERSION}-${TARGET}.tar.gz"
 CANONICAL_TAR="${OUT_DIR}/blackbox-${TARGET}.tar.gz"
 
-tar -C "$BUNDLE_ROOT" -czf "${VERSIONED_TAR}.tmp" bin lib
+cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$BUNDLE_ROOT/"
+tar -C "$BUNDLE_ROOT" -czf "${VERSIONED_TAR}.tmp" bin lib LICENSE NOTICE
 mv -f "${VERSIONED_TAR}.tmp" "${VERSIONED_TAR}"
 cp -f "${VERSIONED_TAR}" "${CANONICAL_TAR}"
 

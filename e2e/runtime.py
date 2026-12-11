@@ -295,9 +295,10 @@ def start_live_capture_runtime(
             render_obi_yaml(traces_endpoint=traces_endpoint, agent_api_key=agent_api_key),
             encoding="utf-8",
         )
-        _compose(handle.compose_project, "up", "-d", env=compose_env, timeout=300)
+        _compose(handle.compose_project, "up", "-d", "travel-ota", env=compose_env, timeout=300)
         handle.demo_url = f"http://127.0.0.1:{port}"
         wait_for_http_ready(handle.demo_url)
+        _compose(handle.compose_project, "up", "-d", "obi", env=compose_env, timeout=300)
         wait_for_obi_attach(handle.compose_project, env=compose_env)
     except BaseException as exc:
         details = str(exc)

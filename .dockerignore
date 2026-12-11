@@ -1,5 +1,7 @@
 *
 !Dockerfile
+!LICENSE
+!NOTICE
 !config/
 !config/blackbox.yaml
 !dist/

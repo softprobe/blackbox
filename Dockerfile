@@ -9,6 +9,8 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
+COPY LICENSE NOTICE /app/
+
 COPY dist/image/bin/ /app/bin/
 COPY dist/image/lib/ /app/lib/
 COPY config/blackbox.yaml /app/config.yaml

@@ -77,12 +77,15 @@ def test_runtime_uses_fixture_network_and_cleans_up(monkeypatch, tmp_path):
     monkeypatch.setattr("runtime.find_free_port", lambda: 34567)
     monkeypatch.setattr("runtime.prepare_web_record_bundle", lambda path: path / "bundle.js")
     monkeypatch.setattr("runtime.prepare_obi_binary", lambda path: path / "obi")
-    monkeypatch.setattr("runtime.wait_for_http_ready", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("runtime.wait_for_obi_attach", lambda *_args, **_kwargs: None)
     calls = []
+    events = []
+    monkeypatch.setattr("runtime.wait_for_http_ready", lambda _url: events.append("demo ready"))
+    monkeypatch.setattr("runtime.wait_for_obi_attach", lambda *_args, **_kwargs: events.append("OBI attached"))
 
     def compose(project, *args, env, **kwargs):
         calls.append((project, args, env))
+        if args[0] == "up":
+            events.append(args[-1])
         return ""
 
     monkeypatch.setattr("runtime._compose", compose)
@@ -93,6 +96,7 @@ def test_runtime_uses_fixture_network_and_cleans_up(monkeypatch, tmp_path):
     )
     try:
         assert handle.demo_url == "http://127.0.0.1:34567"
+        assert events == ["travel-ota", "demo ready", "obi", "OBI attached"]
         compose_env = calls[0][2]
         assert compose_env["BLACKBOX_E2E_NETWORK"] == "test-local-network"
         assert compose_env["TRAVEL_OTA_HOST_PORT"] == "34567"
