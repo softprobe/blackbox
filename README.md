@@ -5,7 +5,7 @@
 When a session goes wrong, start with what the user saw and follow the evidence to the exact call behind the problem.
 
 - **Inspect the full session in [Softprobe Explorer](https://explorer.softprobe.ai).** Replay the browser session, read model inputs and outputs, and trace tool calls into backend traces with full HTTP request and response bodies. Trajectory shows what happened in order. Session Graph shows how the calls connect.
-- **Keep your OpenTelemetry setup.** Send traces and logs over OTLP, directly or through a Collector. Blackbox groups activity by `session.id` and connects calls across services by trace ID.
+- **Work with your existing tools.** Send traces and logs from your OpenTelemetry setup over OTLP, directly or through a Collector. Query your DuckLake data with DuckDB or export results as Parquet for Spark or Trino.
 - **Keep the evidence that used to cost too much to store.** Teams sample traces and drop payloads to control storage costs, sometimes losing the exact details they need to debug. Blackbox uses [thelake](https://github.com/softprobe/thelake)’s compressed Parquet storage to make it affordable to retain full HTTP bodies, model messages, and tool results at scale.
 
 [Watch a flight search in Explorer](https://docs.softprobe.ai/en/blackbox/#watch-a-session-in-explorer) to see the browser replay, model and tool activity, and the airline's HTTP response in one session.
