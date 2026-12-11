@@ -1,6 +1,12 @@
 # Blackbox
 
-Blackbox captures full application and AI agent sessions, exposes them through Explorer and MCP, and turns captured HTTP traces into portable replay cases. It embeds the Apache-2.0 [TheLake](https://github.com/softprobe/thelake) engine.
+**Full-fidelity, end-to-end session tracing for AI agents, web apps, and backend services.**
+
+When a user session goes wrong, start with what the user saw and follow it to the request that failed. In [Softprobe Explorer](https://explorer.softprobe.ai), replay the browser session, inspect model inputs and outputs, and follow tool calls into backend traces with full HTTP request and response bodies.
+
+The **Trajectory** shows what happened in order. The **Session Graph** shows how browser actions, agent steps, and backend calls connect, so you can open the exact response behind a failure. Blackbox stores captured payloads in compressed Parquet so complete sessions are practical to keep and investigate later.
+
+Blackbox embeds the Apache-2.0 [TheLake](https://github.com/softprobe/thelake) engine. See the [Blackbox documentation](https://docs.softprobe.ai/en/blackbox/) for setup and investigation workflows.
 
 ## Run locally
 
