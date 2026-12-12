@@ -89,5 +89,5 @@ queries committed spans and replay and requires causal browser, agent, and REST
 paths, tool inputs and outputs, model messages, and business payloads. Each
 successful approval or payment needs an agent HTTP server span with the browser's
 review request ID, the approved booking outcome, and the relevant REST operation
-and order verification beneath it. The command verifies an existing session.
+and order verification beneath it. The payment trace must contain the linked sandbox authorization and ticket issuance for the same booking. The command verifies an existing session.
 The automated local target drives the classic flavor.
