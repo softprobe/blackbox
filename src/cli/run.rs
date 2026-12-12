@@ -416,17 +416,21 @@ pub async fn prepare_run(target: &ClientTarget, args: &RunArgs) -> anyhow::Resul
         env.insert("SP_API_URL".to_string(), target.url.clone());
         env.insert("SOFTPROBE_BACKEND_URL".to_string(), target.url.clone());
         env.insert("BLACKBOX_AGENT_JAR".to_string(), jar_str.clone());
+        let agent_arg = match args.agent {
+            AgentMode::Auto => format!("-javaagent:{jar_str}=sp.disable.replay=true"),
+            _ => format!("-javaagent:{jar_str}"),
+        };
         let has_javaagent_flag = final_args.iter().any(|a| a.starts_with("-javaagent:"));
         if is_direct_java_binary(&program) && !has_javaagent_flag {
-            final_args.insert(0, format!("-javaagent:{jar_str}"));
+            final_args.insert(0, agent_arg);
         } else if !has_javaagent_flag {
             let existing = std::env::var("JAVA_TOOL_OPTIONS").unwrap_or_default();
             let merged = if existing.trim().is_empty() {
-                format!("-javaagent:{jar_str}")
+                agent_arg
             } else if existing.contains("-javaagent:") {
                 existing
             } else {
-                format!("{existing} -javaagent:{jar_str}")
+                format!("{existing} {agent_arg}")
             };
             env.insert("JAVA_TOOL_OPTIONS".to_string(), merged);
         }
@@ -600,7 +604,10 @@ mod tests {
 
         let prepared = prepare_run(&cloud, &args).await.expect("prepare");
         assert_eq!(prepared.program, "java");
-        assert_eq!(prepared.args[0], format!("-javaagent:{}", jar.display()));
+        assert_eq!(
+            prepared.args[0],
+            format!("-javaagent:{}=sp.disable.replay=true", jar.display())
+        );
         assert_eq!(&prepared.args[1..], &["-jar", "/tmp/booking.jar", "--port=8080"]);
         assert_eq!(
             prepared.env.get("OTEL_EXPORTER_OTLP_ENDPOINT").map(String::as_str),
@@ -614,6 +621,14 @@ mod tests {
             prepared.env.get("OTEL_SERVICE_NAME").map(String::as_str),
             Some("booking-svc")
         );
+        let explicit_args = RunArgs {
+            agent: AgentMode::Java,
+            ..args
+        };
+        let explicit = prepare_run(&cloud, &explicit_args)
+            .await
+            .expect("prepare explicit Java agent");
+        assert_eq!(explicit.args[0], format!("-javaagent:{}", jar.display()));
     }
 
     #[tokio::test]
