@@ -82,7 +82,10 @@ def check_classic_spans(journey: BrowserJourneyResult, spans: Spans, traces: Tra
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", required=True, help="Blackbox query HTTP base URL")
-    parser.add_argument("--flavor", required=True, choices=("classic", "vercel-ai", "langgraph-py", "google-adk-py"))
+    parser.add_argument(
+        "--flavor", required=True,
+        choices=("classic", "vercel-ai", "langgraph-js", "langgraph-py", "google-adk-py"),
+    )
     parser.add_argument("--image", help="Artifact and digest used for the run")
     parser.add_argument("--journey-file", type=Path, help="Classic capture report from the demo browser driver")
     parser.add_argument("--session-id")
