@@ -152,6 +152,38 @@ def verify_http2_order_create(booking: JourneyStep, trace: Sequence[Mapping[str,
     return errors
 
 
+def _check_payment_outcome(
+    booking_id: str,
+    trace: Sequence[Mapping[str, Any]],
+    by_id: Mapping[str, Mapping[str, Any]],
+    server_id: str,
+    prefix: str,
+) -> list[str]:
+    errors = []
+    for route in (PAYMENT_AUTH, ISSUE):
+        downstream = [
+            span for span in trace
+            if span.get("service_name") == REST_SERVICE
+            and span.get("span_kind") == "CLIENT"
+            and span_path(span) == route
+            and _is_descendant(span, server_id, by_id)
+        ]
+        if len(downstream) != 1:
+            errors.append(f"{prefix}: expected one {route} client span; found {len(downstream)}")
+            continue
+        span = downstream[0]
+        attrs = _body(span, "request")
+        if not _contains_fields(attrs, {"bookingId": booking_id}):
+            errors.append(f"{prefix}: {route} is missing the booked trip in its request body")
+        if not (200 <= (_status_of(span) or 0) < 300):
+            errors.append(f"{prefix}: {route} did not record a successful status")
+        if _body(span, "response") is None and _status_of(span) != 204:
+            errors.append(f"{prefix}: {route} did not capture a response body")
+        if route == ISSUE and (not isinstance(attrs, dict) or "TICKET_ISSUED" not in attrs.values()):
+            errors.append(f"{prefix}: {route} has no TICKET_ISSUED evidence")
+    return errors
+
+
 def verify_travel_session(
     journey: BrowserJourneyResult,
     session_spans: Sequence[Mapping[str, Any]],
@@ -221,27 +253,7 @@ def verify_travel_session(
         errors.extend(_check_payload(server, prefix, step.request_fields, step.response_fields))
 
         if step.route == PAY:
-            for route in (PAYMENT_AUTH, ISSUE):
-                downstream = [
-                    span for span in trace
-                    if span.get("service_name") == REST_SERVICE
-                    and span.get("span_kind") == "CLIENT"
-                    and span_path(span) == route
-                    and _is_descendant(span, server_id, by_id)
-                ]
-                if len(downstream) != 1:
-                    errors.append(f"{prefix}: expected one {route} client span; found {len(downstream)}")
-                    continue
-                span = downstream[0]
-                attrs = _body(span, "request")
-                if not _contains_fields(attrs, {"bookingId": step.request_fields["bookingId"]}):
-                    errors.append(f"{prefix}: {route} is missing the booked trip in its request body")
-                if not (200 <= (_status_of(span) or 0) < 300):
-                    errors.append(f"{prefix}: {route} did not record a successful status")
-                if _body(span, "response") is None and _status_of(span) != 204:
-                    errors.append(f"{prefix}: {route} did not capture a response body")
-                if route == ISSUE and (not isinstance(attrs, dict) or "TICKET_ISSUED" not in attrs.values()):
-                    errors.append(f"{prefix}: {route} has no TICKET_ISSUED evidence")
+            errors.extend(_check_payment_outcome(step.request_fields["bookingId"], trace, by_id, server_id, prefix))
     return errors
 
 
@@ -367,7 +379,6 @@ def verify_agent_session(
     tools: set[str] = set()
     generations = 0
     reasoning = False
-    issued = False
     expected_fields = {
         SEARCH: ({"fromCity": from_airport, "toCity": to_airport}, {}),
         BOOK: ({}, {"bookingId": booking_id, "confirmationNumber": confirmation}),
@@ -423,18 +434,10 @@ def verify_agent_session(
                             span, by_id, browser_calls, action=action, booking_id=booking_id,
                             confirmation=confirmation, payment_status=payment_status,
                         ))
-                if path == ISSUE and span.get("span_kind") == "CLIENT":
-                    payload = _body(span, "request")
-                    paid_call = any(
-                        span_path(parent) == PAY and _is_descendant(span, parent_id, by_id)
-                        for parent_id, parent in by_id.items()
-                    )
-                    issued |= (
-                        _contains_fields(payload, {"bookingId": booking_id})
-                        and "TICKET_ISSUED" in payload.values()
-                        and 200 <= (_status_of(span) or 0) < 300
-                        and paid_call
-                    )
+                    if path == PAY:
+                        errors.extend(_check_payment_outcome(
+                            booking_id, trace, by_id, span_id, f"pay trace={trace_id}",
+                        ))
             if service != agent_service:
                 continue
 
@@ -467,8 +470,6 @@ def verify_agent_session(
             reasoning |= recorded_reasoning
 
     errors.extend(f"Missing REST stage {path}" for path in expected_fields if path not in stages)
-    if not issued:
-        errors.append("Missing successful TICKET_ISSUED notification on the pay-and-issue trace")
     if not generations:
         errors.append("Missing agent generation spans")
     for required in ("travel_search", "travel_prepare"):
