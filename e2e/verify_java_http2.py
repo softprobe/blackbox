@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 
-from clients import TheLakeClient, extract_spans_payload
+from clients import TheLakeClient
 from local_stack import (
     STORAGE_MODES, _docker, _published_url, _require_running, _start_container, _wait_for_http,
     ensure_blackbox_image, start_local_blackbox_stack,
@@ -20,6 +20,7 @@ from local_stack import (
 from runtime import CACHE_DIR, prepare_web_record_bundle, run_browser_journey, wait_for_http_ready
 from travel_evidence import ORDER_CREATE, span_path, verify_http2_order_create, verify_travel_session
 from travel_journey import BOOK, CLASSIC_OTA_IMAGE, SEARCH
+from verify_session import check_committed_session
 
 COLLECTOR_IMAGE = (
     "otel/opentelemetry-collector-contrib:0.167.0"
@@ -89,27 +90,16 @@ def main() -> int:
             agent_api_key=stack.agent_api_key, web_record_bundle=bundle,
         )
         booking = next(step for step in journey.steps if step.route == BOOK)
-        window = {"from_iso": journey.from_iso, "to_iso": journey.to_iso}
-        booking_trace = []
-        errors = ["No committed data"]
-        deadline = time.monotonic() + 90
+        def verify_spans(spans, traces):
+            return verify_travel_session(journey, spans, traces) + verify_http2_order_create(
+                booking, traces.get(booking.trace_id, []),
+            )
+
         with closing(TheLakeClient(stack.direct_thelake_url, "")) as client:
-            while time.monotonic() < deadline:
-                spans = client.search_session_spans(journey.session_id, **window)
-                observed = {span.get("trace_id") for span in spans}
-                traces = {
-                    step.trace_id: extract_spans_payload(client.get_trace_details(step.trace_id, **window))
-                    for step in journey.steps if step.trace_id in observed
-                }
-                booking_trace = traces.get(booking.trace_id, [])
-                errors = verify_travel_session(journey, spans, traces)
-                errors.extend(verify_http2_order_create(booking, booking_trace))
-                if not errors:
-                    recording = client.get_session_recording(journey.session_id, **window)
-                    if recording.get("batches") or recording.get("events"):
-                        break
-                    errors = ["No committed browser recording"]
-                time.sleep(0.75)
+            checked = check_committed_session(
+                client, journey.session_id, journey.from_iso, journey.to_iso, verify_spans,
+            )
+        booking_trace = checked.traces.get(booking.trace_id, [])
 
         report = json.dumps({
             "image": CLASSIC_OTA_IMAGE, "collector_image": COLLECTOR_IMAGE,
@@ -119,13 +109,13 @@ def main() -> int:
                 {"span_id": span.get("span_id"), "protocol": span.get("attributes", {}).get("network.protocol.version")}
                 for span in booking_trace if span_path(span) == ORDER_CREATE
             ],
-            "errors": errors,
+            "errors": checked.errors,
         })
         reports = CACHE_DIR / "session-verification"
         reports.mkdir(parents=True, exist_ok=True)
         (reports / f"{journey.session_id}.json").write_text(report + "\n", encoding="utf-8")
         print(report)
-        return int(bool(errors))
+        return int(bool(checked.errors))
 
 
 if __name__ == "__main__":

@@ -245,6 +245,30 @@ def verify_travel_session(
     return errors
 
 
+def verify_user_actions(journey: BrowserJourneyResult, spans: Sequence[Mapping[str, Any]]) -> list[str]:
+    linked_calls = set()
+    payment_inputs = []
+    for span in spans:
+        if span.get("name") != "softprobe.ui.action" or span.get("service_name") != BROWSER_SERVICE:
+            continue
+        body = (span.get("attributes") or {}).get("sp.ui.action.payload")
+        if not isinstance(body, str):
+            continue
+        action = json.loads(body)
+        verb = action["verb"]
+        if verb["name"] == "click":
+            linked_calls.update((link["traceId"], link.get("spanId")) for link in action["causedTraces"])
+        elif verb["name"] == "fill" and action["startPath"] == "/payment.html":
+            payment_inputs.append(verb["value"]["kind"])
+    errors = [
+        f"{step.name} trace={step.trace_id}: no browser click linked to {step.browser_span_id}"
+        for step in journey.steps if (step.trace_id, step.browser_span_id) not in linked_calls
+    ]
+    if not payment_inputs or "literal" in payment_inputs:
+        errors.append("Expected masked payment inputs in browser actions")
+    return errors
+
+
 def _has_content(attrs: Mapping[str, Any], *keys: str) -> bool:
     for key in keys:
         value = attrs.get(key)
