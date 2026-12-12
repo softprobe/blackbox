@@ -12,6 +12,9 @@ The local `blackbox up` profile uses `http://127.0.0.1:8090`. Set `SESSION_ID`, 
 blackbox --json sessions search --from "$FROM_UTC" --to "$TO_UTC"
 blackbox --json sessions get "$SESSION_ID"
 blackbox --json traces get "$TRACE_ID" --session-id "$SESSION_ID"
+blackbox --json sessions recording "$SESSION_ID"
+blackbox --json logs search --from "$FROM_UTC" --to "$TO_UTC" \
+  --query '{service_name="travel-ota"} |= "processing payment"'
 ```
 
 From a script, request the same session and trace. Demo session IDs are safe path segments.
@@ -23,13 +26,39 @@ curl -fsS --get "$BLACKBOX_URL/v1/traces/$TRACE_ID" \
   --data-urlencode "session_id=$SESSION_ID"
 ```
 
+Fetch two pages of spans for the session. Use the first result's opaque `next_cursor` with the same window and filter.
+
+```sh
+SPAN_QUERY=$(jq -cn --arg from "$FROM_UTC" --arg to "$TO_UTC" \
+  --arg session_id "$SESSION_ID" '{from:$from,to:$to,session_id:$session_id,limit:2}')
+FIRST_PAGE=$(curl -fsS "$BLACKBOX_URL/v1/spans/search" \
+  -H 'Content-Type: application/json' --data-binary "$SPAN_QUERY")
+CURSOR=$(printf '%s' "$FIRST_PAGE" | jq -er '.next_cursor')
+printf '%s' "$SPAN_QUERY" | jq -c --arg cursor "$CURSOR" '. + {cursor:$cursor}' \
+  | curl -fsS "$BLACKBOX_URL/v1/spans/search" \
+      -H 'Content-Type: application/json' --data-binary @-
+```
+
+The pages should contain different span IDs from the same session. In an isolated workspace, open **SQL** in Explorer and run this query with the observed session ID:
+
+```sql
+SELECT trace_id, span_id, service_name, http_request_path, http_response_status_code
+FROM traces
+WHERE session_id = 'SESSION_ID'
+ORDER BY timestamp, trace_id, span_id;
+```
+
+Use **Export CSV** or **Export JSONL** to save the query result. The two exports should return the same span IDs. Open the payment span in **Graph** to review payload details.
+
 For an authenticated server, use the correct query URL and a [workspace query credential](https://docs.softprobe.ai/en/blackbox/query/http-api#choose-your-query-url). A workspace ingestion key authorizes telemetry export.
 
 Compare the returned span IDs and request and response payloads with **Graph** in Explorer. Open `POST /api/flights/payandissue` and use its trace ID to find the correlated issuance notification when outbound capture recorded it.
 
 ## MCP
 
-Connect [Blackbox MCP](https://docs.softprobe.ai/en/blackbox/query/mcp), then ask the agent to open this session and find the search, booking and pay-and-issue spans. Give it the session ID and UTC window. Ask it to report the trace and span IDs and the captured result for each step.
+Connect [Blackbox MCP](https://docs.softprobe.ai/en/blackbox/query/mcp) over Streamable HTTP at `$BLACKBOX_URL/mcp`. For an MCP client that launches a stdio server, use `blackbox` as its command and `--url`, the Blackbox query URL, and `mcp` as its arguments. For Managed Cloud, connect to the workspace's MCP URL and complete browser authorization.
+
+Ask the agent to use `get_session` and `get_session_spans` with the session ID and UTC window, then open the pay-and-issue trace with `get_trace` and its payment span with `get_span`. Use `logs_by_trace` to find the Java demo's payment log when logs were collected. Compare the trace and span IDs with Explorer and report the captured result for search, booking and pay and issue.
 
 ## Grafana
 
