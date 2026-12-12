@@ -29,7 +29,7 @@ S3 Standard storage costs 2.3¢ per GB-month for the first 50 TB in US East (N. 
 
 Open [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/query/explorer) to find sessions and run SQL. Ask your coding agent to query sessions with [MCP](https://docs.softprobe.ai/en/blackbox/query/mcp), or connect scripts and internal tools with the [HTTP API](https://docs.softprobe.ai/en/blackbox/query/http-api).
 
-For traces and logs, use Grafana with TraceQL and LogQL. Query the DuckLake catalog directly from DuckDB or use a DuckLake connector for Spark, Trino, or DataFusion. For Iceberg engines, follow the [Iceberg catalog guide](https://docs.softprobe.ai/en/blackbox/query/iceberg) to query existing files in place. See [Query your sessions](https://docs.softprobe.ai/en/blackbox/#query-your-sessions) for engine-specific connection paths.
+For traces and logs, use Grafana with TraceQL and LogQL. Query the live DuckLake catalog directly from DuckDB. Check the connector, table types and catalog versions before using another direct reader. For Iceberg engines, follow the [Iceberg catalog guide](https://docs.softprobe.ai/en/blackbox/query/iceberg) to query existing files through a catalog integration. See [Query your sessions](https://docs.softprobe.ai/en/blackbox/query/) for engine-specific paths.
 
 Already instrumented? [Send OTLP directly](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-directly) or [forward with a Collector](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-with-collector).
 
@@ -42,6 +42,10 @@ The first start downloads DuckDB's HTTPFS and SQLite extensions over HTTPS. It n
 ## Verification
 
 `make test` runs the Rust suite. On Linux, `make e2e` builds the Blackbox image and runs the [capture suite](e2e/) against all three supported storage and workspace configurations. Use `make e2e STORAGE_MODE=postgres-shared` to run one mode or set `BLACKBOX_IMAGE` to test a specific image.
+
+The [Blackbox CI workflow](https://github.com/softprobe/blackbox/actions/workflows/ci.yml) runs the same storage matrix on pushes to `feat/rc`. Open the run for the candidate commit to find the tested image and native archive when the checks pass.
+
+Pull request CI reuses Rust build outputs from successful runs of the same PR. Direct CI runs on `feat/rc` and `main` build Rust from scratch.
 
 | Catalog | Workspace storage |
 | --- | --- |

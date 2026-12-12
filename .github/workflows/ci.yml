@@ -3,7 +3,7 @@ name: Blackbox CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, feat/rc]
   schedule:
     - cron: '23 6 * * *'
   workflow_dispatch:
@@ -28,6 +28,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang mold cmake pkg-config protobuf-compiler libssl-dev
+      - name: Cache Rust release build
+        if: github.event_name == 'pull_request'
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+            target/duckdb-download
+          key: blackbox-rust-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml') }}
       - name: Build Blackbox image
         run: make image IMAGE="softprobe/blackbox:sha-${GITHUB_SHA}"
       - name: Smoke-test the native Blackbox archive
@@ -75,5 +85,16 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: blackbox-e2e-diagnostics
-          path: e2e/test-results
+          path: |
+            e2e/test-results
+            e2e/.cache/diagnostics/*.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - name: Upload session verification results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-ota-session-verification
+          path: e2e/.cache/session-verification/*.json
+          include-hidden-files: true
           if-no-files-found: ignore
