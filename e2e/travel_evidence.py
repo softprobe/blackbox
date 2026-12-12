@@ -188,6 +188,8 @@ def verify_travel_session(
     journey: BrowserJourneyResult,
     session_spans: Sequence[Mapping[str, Any]],
     traces: Mapping[str, Sequence[Mapping[str, Any]]],
+    *,
+    browser_payload_on_client: bool = False,
 ) -> list[str]:
     """Compare persisted evidence to the browser's actual actions and HTTP outcomes."""
     errors = verify_capture_session_spans(session_spans, journey.session_id)
@@ -224,16 +226,23 @@ def verify_travel_session(
             if span.get("name") == "softprobe.http.body.capture"
             and span.get("parent_span_id") == step.browser_span_id
         ]
-        if len(payloads) != 1:
+        if browser_payload_on_client:
+            body_span = browser
+            if payloads or span_path(browser) != step.route:
+                errors.append(f"{prefix}: expected browser bodies on the CLIENT span for {step.route}")
+        elif len(payloads) != 1:
+            body_span = None
             errors.append(f"{prefix}: expected one browser body span; found {len(payloads)}")
         else:
+            body_span = payloads[0]
+        if body_span is not None:
             browser_request = step.request_fields
             if step.route == PAY:
                 browser_request = {
                     **browser_request,
                     "paymentDetails": {"cardNumber": "[REDACTED]", "cvv": "[REDACTED]"},
                 }
-            errors.extend(_check_payload(payloads[0], prefix, browser_request, step.response_fields))
+            errors.extend(_check_payload(body_span, prefix, browser_request, step.response_fields))
 
         backend_spans = [
             span for span in trace
