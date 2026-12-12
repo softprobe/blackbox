@@ -26,7 +26,7 @@ def _open_session_in_explorer(
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(**browser_launch_options())
-        context = browser.new_context()
+        context = browser.new_context(viewport={"width": 1920, "height": 1080})
         page = context.new_page()
         page.on("pageerror", lambda err: page_errors.append(str(err)))
         page.on(
@@ -89,6 +89,8 @@ def _open_session_in_explorer(
 
             graph_root = page.locator(".e2e-graph")
             graph_root.wait_for(state="visible", timeout=30_000)
+            graph_root.get_by_role("button", name="Open graph in full screen").click()
+            graph_root = page.locator(".inspector--e2e-fullscreen .e2e-graph")
 
             expand_all = graph_root.get_by_role("button", name="Expand all")
             if expand_all.is_visible():
@@ -105,6 +107,7 @@ def _open_session_in_explorer(
                 graph_root.locator(
                     f'[data-node-kind="span"][data-trace-id="{trace_id}"]'
                 ).first.wait_for(state="visible", timeout=20_000)
+            graph_root.locator(".react-flow__controls-fitview").click()
             assert_graph_edge_geometry(graph_root, min_edges=2)
             graph_root.locator(
                 f'[data-node-kind="span"][data-trace-id="{trace_ids[0]}"]'

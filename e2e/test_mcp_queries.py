@@ -8,6 +8,7 @@ import pytest
 
 from clients import McpClient, TheLakeClient
 from runtime import LiveCaptureHandle
+from travel_journey import REST_SERVICE
 
 pytestmark = pytest.mark.e2e
 
@@ -162,11 +163,15 @@ def test_mcp_queries_match_ingested_session(
     assert "get_session_semantic_actions" in prompt_text
     assert sid in prompt_text
 
-    trace_search = mcp_client.call_tool("search_traces", {"limit": 20})
-    assert any(
-        tr.get("traceID") == target_trace_id
-        for tr in (trace_search or {}).get("traces") or []
-    ), f"Expected trace {target_trace_id} in MCP search_traces"
+    trace_search = mcp_client.call_tool("search_traces", {
+        "query": f'{{ resource.service.name = "{REST_SERVICE}" }}',
+        "from_time": captured_session.from_iso,
+        "to_time": captured_session.to_iso,
+        "limit": 20,
+    })
+    returned = {trace.get("traceID") for trace in (trace_search or {}).get("traces") or []}
+    missing = {step.trace_id for step in captured_session.steps} - returned
+    assert not missing, f"MCP search_traces missed business traces {sorted(missing)}"
 
     sem = mcp_client.call_tool(
         "get_session_semantic_actions",
