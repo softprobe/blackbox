@@ -3,6 +3,7 @@
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 from threading import Thread
 from urllib.parse import urlsplit
 
@@ -40,6 +41,14 @@ def scalar_metadata(uri: str, endpoint: str | None, region: str, snapshot: int) 
     metadata["default-sort-order-id"] = 0
     metadata.setdefault("properties", {})["read.parquet.vectorization.enabled"] = "false"
     return metadata
+
+
+def write_hadoop_tables_overlay(metadata_root: Path, metadata: dict) -> Path:
+    output = metadata_root / "metadata"
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "v1.metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+    (output / "version-hint.text").write_text("1\n", encoding="utf-8")
+    return output
 
 
 @contextmanager
