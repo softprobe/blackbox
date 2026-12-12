@@ -1,6 +1,35 @@
 # Blackbox
 
-Blackbox captures full application and AI agent sessions, exposes them through Explorer and MCP, and turns captured HTTP traces into portable replay cases. It embeds the Apache-2.0 [TheLake](https://github.com/softprobe/thelake) engine.
+Your business runs on software. How much of what happens inside it can you go back and see?
+
+**Blackbox is a full-fidelity, end-to-end session tracing tool for AI agents, web apps, and backend services.**
+
+It’s the flight recorder for your business. It keeps a record of what customers do, what models see and generate, which tools agents call, and what your services send back. Keep that record affordably at scale and learn which workflows succeed, where customers get stuck, and how your agents handle real requests.
+
+- **Inspect the full session in [Softprobe Explorer](https://explorer.softprobe.ai).** Replay the browser session, read model inputs and outputs, and trace tool calls into backend traces with full HTTP request and response bodies. Trajectory shows what happened in order. Session Graph shows how the calls connect.
+- **Work with your existing tools.** Send OpenTelemetry traces and logs over OTLP, directly or through a Collector. Query sessions in the built-in Explorer, explore traces and logs in Grafana with TraceQL and LogQL, or analyze open Parquet with DuckDB, Spark, Trino, ClickHouse, Databricks, Athena, BigQuery, and Snowflake.
+- **Keep the evidence that used to cost too much to store.** Teams sample traces and drop payloads to control storage costs. Blackbox uses compressed Parquet to make it practical to retain full HTTP bodies, model messages, and tool results at scale. When you self-host, you choose where the evidence lives.
+- **Speed up recurring queries.** Promote frequently queried attributes such as `user.id` or `order.id` to typed columns. TheLake’s benchmark measured **about 3× to 6× faster** workflow aggregations using a promoted column. [Column promotion](https://docs.softprobe.ai/en/blackbox/query/column-promotion) · [Benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#2-workspace-column-promotion-promoted-vs-variant-sql--sml-read-scaling)
+
+[Watch a flight search in Explorer](https://docs.softprobe.ai/en/blackbox/#watch-a-session-in-explorer) to see the browser replay, model and tool activity, and the airline's HTTP response in one session.
+
+See the [Blackbox documentation](https://docs.softprobe.ai/en/blackbox/) for setup and investigation workflows. [Choose an instrumentation method](https://docs.softprobe.ai/en/blackbox/instrumentation/) for OpenTelemetry language SDKs, automatic instrumentation, OBI, browser capture, or AI frameworks.
+
+## Observability from first principles
+
+**Capture the whole session. Query on demand.** Blackbox keeps the full record in low-cost object storage. Looking up a session by ID and time range keeps the read focused as your archive grows.
+
+S3 Standard storage costs 2.3¢ per GB-month for the first 50 TB in US East (N. Virginia). [Amazon S3 pricing](https://aws.amazon.com/s3/pricing/)
+
+**What a gigabyte buys.** [TheLake](https://github.com/softprobe/thelake) is the open-source data lake that stores Blackbox sessions. In its December 8, 2026 benchmark, 32 writers stored 29,175,360 full-payload spans in 196.37 GB of compressed Parquet on Google Cloud Storage. At 160 spans per session, that’s about 1.1 MB per benchmark session. At the same density, 50 sessions would take about 54 MB. One gigabyte is more than 10 times that footprint. [TheLake benchmark and workload](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#1-sustained-full-payload-ingestion--single-session-read-1w-to-32w)
+
+**What a lookup reads.** In the same benchmark, a session lookup skipped more than 99% of Parquet files and returned all 160 spans in 396 ms at warm p50. [TheLake session-read benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#1-sustained-full-payload-ingestion--single-session-read-1w-to-32w)
+
+## Query your sessions
+
+Start in [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/query/explorer) to find sessions and run SQL. For traces and logs, use Grafana with TraceQL and LogQL. Query the DuckLake catalog directly from DuckDB or use a DuckLake connector for Spark, Trino, or DataFusion. For Iceberg engines, follow the [Iceberg catalog guide](https://docs.softprobe.ai/en/blackbox/query/iceberg) to query existing files in place. See [Query your sessions](https://docs.softprobe.ai/en/blackbox/#query-your-sessions) for engine-specific connection paths.
+
+Already instrumented? [Send OTLP directly](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-directly) or [forward with a Collector](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-with-collector).
 
 ## Run locally
 
