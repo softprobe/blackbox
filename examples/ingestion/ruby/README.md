@@ -15,10 +15,10 @@ Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to the Blackbox trace endpoint, includi
 
 The Rack middleware traces the four business routes and captures selected JSON fields. It receives the browser's W3C trace context and session baggage. Net::HTTP forwards that context to payment and issuance. The capture bundle records approved fields on those sandbox calls and masks passport and card data in Rack spans.
 
-Run the committed-session verifier against a local Blackbox image and the capture bundle. Browser recorder 0.2.12 sends its same-origin OTLP requests without an authorization header. The verification gateway adds the ingestion key on the server. Set `WEB_RECORD_TARBALL_DIR` to the directory containing both the web-record and tracing tarballs when verifying a candidate browser build.
+Run the committed-session verifier against a local Blackbox image and the capture bundle. The verifier builds matching `@softprobe/web-record` and `@softprobe/tracing` packages from the [pinned SDK candidate](https://github.com/softprobe/softprobe-js/commit/c0f3c62db83b40d47a6083279f54bd9bd07100cf). This candidate enables same-origin browser OTLP without an Authorization header. The gateway adds the ingestion key on the server. Set `WEB_RECORD_TARBALL_DIR` to verify a different pair of candidate tarballs.
 
 ```sh
-CI=true WEB_RECORD_VERSION=0.2.12 uv run --no-project --with-requirements e2e/requirements.txt \
+CI=true uv run --no-project --with-requirements e2e/requirements.txt \
   python examples/ingestion/ruby/verify.py \
   --blackbox-image blackbox:local --demo-image demo-ota:classic-ruby-capture
 ```

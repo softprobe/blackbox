@@ -39,7 +39,7 @@ uv run --no-project --with-requirements e2e/requirements.txt python -m pytest e2
 node --test e2e/web-record-package.test.mjs
 ```
 
-The live run pulls public Docker images when missing and downloads the official OBI v1.0.0 binary from GitHub. The release candidate builds `@softprobe/web-record` and `@softprobe/tracing` from the [pinned public SDK commit](https://github.com/softprobe/softprobe-js/commit/115f4c4762b9da2a8e41e0b07b51c8c52844b0a2) to exercise the fast-navigation fix. Set `WEB_RECORD_VERSION` to test an npm release or `WEB_RECORD_TARBALL_DIR` to test local package tarballs. Node dependencies and capture caches are local to `e2e/`. Startup failures leave redacted Docker diagnostics under `e2e/.cache/diagnostics/`.
+The live run pulls public Docker images when missing and downloads the official OBI v1.0.0 binary from GitHub. The release candidate builds `@softprobe/web-record` and `@softprobe/tracing` from the [pinned public SDK commit](https://github.com/softprobe/softprobe-js/commit/c0f3c62db83b40d47a6083279f54bd9bd07100cf) to exercise fast navigation and credential-free same-origin exports. Set `WEB_RECORD_VERSION` to test an npm release or `WEB_RECORD_TARBALL_DIR` to test local package tarballs. Node dependencies and capture caches are local to `e2e/`. Startup failures leave redacted Docker diagnostics under `e2e/.cache/diagnostics/`.
 
 The automated fixture is the digest-pinned
 `docker.io/softprobe/demo-ota:v3.0.0-classic` image. The browser test runs the
