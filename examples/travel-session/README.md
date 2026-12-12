@@ -57,7 +57,8 @@ To reread a previous snapshot, supply its manifest's `snapshot_id` with `--snaps
 Make the exported file readable by your Spark driver and executors. Use Spark's Parquet reader with the path to the exported file:
 
 ```sql
-SELECT trace_id, span_id, service_name, http_request_path, http_response_status_code
+SELECT trace_id, span_id, service_name, http_request_path, http_response_status_code,
+       http_request_body, http_response_body
 FROM parquet.`/absolute/path/to/travel-session.parquet`
 ORDER BY start_ns, trace_id, span_id;
 ```
@@ -87,9 +88,10 @@ WITH (format = 'PARQUET', external_location = 's3://your-bucket/travel-export/')
 ```
 
 ```sql
-SELECT trace_id, span_id, service_name, http_request_path, http_response_status_code
+SELECT trace_id, span_id, service_name, http_request_path, http_response_status_code,
+       http_request_body, http_response_body
 FROM hive.telemetry.travel_session
 ORDER BY start_ns, trace_id, span_id;
 ```
 
-Spark and Trino read the same exported rows. Compare the span IDs, REST paths and status codes against Explorer or the original DuckLake snapshot. [Spark Parquet setup](https://spark.apache.org/docs/latest/sql-data-sources-parquet.html) · [Trino Hive setup](https://trino.io/docs/current/connector/hive.html)
+Compare row counts, ordered trace and span IDs, REST paths, status codes, and exact captured bodies with DuckDB at the exported snapshot. Record time to the first complete matching result after each engine is ready. [Spark Parquet setup](https://spark.apache.org/docs/latest/sql-data-sources-parquet.html) · [Trino Hive setup](https://trino.io/docs/current/connector/hive.html)
