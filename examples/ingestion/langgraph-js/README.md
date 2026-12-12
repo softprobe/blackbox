@@ -1,6 +1,6 @@
 # Trace the Travel OTA TypeScript LangGraph profile with OpenInference
 
-Run [`demo-ota` with the TypeScript LangGraph agent](https://github.com/softprobe/demo-ota/tree/949f80736030e6e3f65ea6699dff0dea1f789a37#typescript-langgraph). The plain image runs the browser site, the LangGraph process and the Java business API. This example attaches OpenInference and an HTTP payload policy on the agent at startup. Use the existing official OBI capture policy on the Java process.
+Run [`demo-ota` with the TypeScript LangGraph agent](https://github.com/softprobe/demo-ota/tree/949f80736030e6e3f65ea6699dff0dea1f789a37#typescript-langgraph). The plain image runs the browser site, the LangGraph process and the Java business API. The JavaScript preload starts the standard OpenTelemetry NodeSDK with its OTLP/HTTP protobuf exporter before the TypeScript service loads. It also attaches OpenInference and an HTTP payload policy on the agent. Use the existing official OBI capture policy on the Java process.
 
 ## Prepare the deployment
 
@@ -14,10 +14,10 @@ cp examples/ingestion/langgraph-js/otel-preload.mjs "$capture_dir/"
 npm install --prefix "$capture_dir" --save-exact --ignore-scripts \
   @arizeai/openinference-instrumentation-langchain@4.2.6 @langchain/core@1.5.4 \
   @opentelemetry/api@1.9.0 @opentelemetry/core@1.30.1 \
-  @opentelemetry/resources@1.30.1 @opentelemetry/sdk-trace-node@1.30.1 \
+  @opentelemetry/sdk-node@0.57.2 @opentelemetry/sdk-trace-node@1.30.1 \
   @opentelemetry/exporter-trace-otlp-proto@0.57.2 @softprobe/web-record@0.2.7
-docker build -f "$DEMO_OTA_CHECKOUT/docker/Dockerfile.langgraph-js" \
-  -t demo-ota:langgraph-js "$DEMO_OTA_CHECKOUT"
+demo_image=docker.io/softprobe/demo-ota:v3.0.0-rc.2-langgraph-js@sha256:efb038750a073df6b3851cfec4482b4889d168ad67cb1a594e0f24c0119f968f
+docker pull "$demo_image"
 ```
 
 On Linux, host networking makes a loopback Blackbox endpoint reachable from the demo container. Also set `SOFTPROBE_WEB_TRACES_ENDPOINT` to the browser-reachable trace URL when it differs from `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`.
@@ -36,8 +36,10 @@ docker run --rm --privileged --network host \
   -v "$hooks/10-blackbox.sh:/etc/demo-ota/init.d/10-blackbox.sh:ro" \
   -v "$hooks/20-obi-post-start.sh:/etc/demo-ota/post-start.d/20-obi-post-start.sh:ro" \
   -v "$hooks/obi.yaml.template:/opt/softprobe/obi.yaml.template:ro" \
-  demo-ota:langgraph-js
+  "$demo_image"
 ```
+
+The verified runtime is Node.js 22.24.0 with NodeSDK and the HTTP protobuf exporter at 0.57.2. For the Blackbox settings, the browser endpoint must be reachable from the browser. The ingestion key is set on the agent and capture setup.
 
 ## Check the stored session
 

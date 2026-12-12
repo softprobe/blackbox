@@ -1,21 +1,20 @@
 import http from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
-import { context, propagation, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
-import { Resource } from '@opentelemetry/resources';
-import { NodeTracerProvider, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-node';
+import { context, createContextKey, propagation, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { NodeSDK } from '@opentelemetry/sdk-node';
+import { SimpleSpanProcessor } from '@opentelemetry/sdk-trace-node';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
 import { LangChainInstrumentation } from '@arizeai/openinference-instrumentation-langchain';
 import * as CallbackManagerModule from '/opt/langgraph-js/node_modules/@langchain/core/dist/callbacks/manager.js';
 
-const provider = new NodeTracerProvider({ resource: new Resource({ 'service.name': 'travel-agent' }) });
-provider.addSpanProcessor(new SimpleSpanProcessor(new OTLPTraceExporter({
+const exporter = new OTLPTraceExporter({
   url: process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT,
   headers: process.env.INGESTION_KEY
     ? { Authorization: 'Bearer ' + process.env.INGESTION_KEY }
     : undefined,
-})));
+});
 const activeSearchTools = new Map();
-provider.addSpanProcessor({
+const langGraphProcessor = {
   onStart(span) {
     if (span.name === 'travel_search' && span.instrumentationLibrary.name === '@arizeai/openinference-instrumentation-langchain') {
       activeSearchTools.set(span.spanContext().traceId, span);
@@ -30,10 +29,15 @@ provider.addSpanProcessor({
   },
   async forceFlush() {},
   async shutdown() {},
+};
+const sdk = new NodeSDK({
+  serviceName: 'travel-agent',
+  traceExporter: exporter,
+  spanProcessors: [new SimpleSpanProcessor(exporter), langGraphProcessor],
 });
-provider.register();
-new LangChainInstrumentation({ tracerProvider: provider }).manuallyInstrument(CallbackManagerModule);
-const tracer = provider.getTracer('travel-http-capture');
+sdk.start();
+new LangChainInstrumentation({ tracerProvider: trace.getTracerProvider() }).manuallyInstrument(CallbackManagerModule);
+const tracer = trace.getTracer('travel-http-capture');
 
 function recordProviderThinking(span) {
   let output;
@@ -63,6 +67,7 @@ function recordProviderThinking(span) {
   reasoning.end();
 }
 
+const travelSession = createContextKey('travel-session-id');
 const actionPath = /^\/(?:agent\/)?api\/sessions\/(ses_[a-zA-Z0-9_-]+)\/(approve|pay)$/;
 const requestIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const requestLimit = 16 * 1024;
@@ -129,12 +134,13 @@ http.createServer = function (...args) {
     const match = /\/(ses_[a-zA-Z0-9_-]+)(?:\/|$)/.exec(path);
     const route = path.replace(/^\/agent/, '').replace(/ses_[a-zA-Z0-9_-]+/, ':sessionId');
     const incoming = propagation.extract(context.active(), req.headers);
+    const parent = match ? incoming.setValue(travelSession, match[1]) : incoming;
     return tracer.startActiveSpan(req.method + ' ' + route, {
       kind: SpanKind.SERVER, attributes: {
         'http.request.method': req.method, 'http.route': route, 'url.path': path,
         ...(match ? { 'session.id': match[1] } : {}),
       },
-    }, incoming, span => {
+    }, parent, span => {
       if (req.method === 'POST' && actionPath.test(path)) {
         captureRequest(req, span);
         captureResponse(res, span);
@@ -159,10 +165,15 @@ globalThis.fetch = async function captureFetch(input, init = {}) {
   const method = init.method ?? 'GET';
   const active = context.active();
   const traceId = trace.getSpan(active)?.spanContext().traceId;
+  const sessionId = active.getValue(travelSession);
   const tool = url.pathname === '/api/flights/search' && traceId && activeSearchTools.get(traceId);
   const parent = tool ? trace.setSpan(active, tool) : active;
   return tracer.startActiveSpan(method + ' ' + url.pathname, {
-    kind: SpanKind.CLIENT, attributes: {'http.request.method':method,'url.path':url.pathname},
+    kind: SpanKind.CLIENT, attributes: {
+      'http.request.method': method,
+      'url.path': url.pathname,
+      ...(sessionId ? { 'session.id': sessionId } : {}),
+    },
   }, parent, async span => {
     try {
       const headers = Object.fromEntries(new Headers(init.headers));
