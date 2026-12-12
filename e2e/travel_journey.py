@@ -22,6 +22,7 @@ ISSUE = "/v1/notifications/confirmation"
 PAYMENT_AUTH = "/v1/payments/authorize"
 BROWSER_SERVICE = "travel-ota-web"
 REST_SERVICE = "travel-ota"
+DOCUMENT_NUMBER = "SYNTHETIC123"
 
 # Only the business calls used by this scenario need browser bodies.
 BODY_ROUTES = [{"path": route, "method": "POST"} for route in (SEARCH, BOOK, PAY, ORDER)]
@@ -124,7 +125,7 @@ def drive_classic_journey(page: Page, app_origin: str) -> BrowserJourneyResult:
     for name, value in {
         "lastName": "Chen",
         "firstName": "Alex",
-        "documentNumber": "SYNTHETIC123",
+        "documentNumber": DOCUMENT_NUMBER,
     }.items():
         page.locator(f"[name=passenger_1_{name}]").fill(value)
     page.locator("[name=passenger_1_documentType]").select_option("PASSPORT")
