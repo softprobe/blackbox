@@ -5,51 +5,19 @@ import json
 import os
 from contextlib import closing
 from pathlib import Path
-from urllib.parse import urlsplit
 from uuid import UUID
 
-import boto3
 import duckdb
 from impala.dbapi import connect
 
+from scalar_catalog import FIELDS, scalar_metadata, write_hadoop_tables_overlay
 from verify import identifier
 
-FIELDS = (
-    "trace_id", "span_id", "session_id", "service_name", "http_request_path",
-    "http_response_status_code", "http_request_body", "http_response_body",
-)
-
-
 def project_metadata(args: argparse.Namespace) -> None:
-    location = urlsplit(args.metadata_uri)
-    if location.scheme != "s3" or not location.netloc or not location.path.strip("/"):
-        raise ValueError("Use the S3 URI of the published unpartitioned Iceberg metadata JSON")
     region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1"
-    storage = boto3.client("s3", region_name=region, endpoint_url=args.s3_endpoint)
-    with closing(storage.get_object(Bucket=location.netloc, Key=location.path.lstrip("/"))["Body"]) as document:
-        metadata = json.load(document)
-    if metadata.get("format-version") != 2 or metadata.get("current-snapshot-id") != args.snapshot_id:
-        raise ValueError(f"Expected Iceberg v2 metadata at DuckLake snapshot {args.snapshot_id}")
-    if any(spec["fields"] for spec in metadata["partition-specs"]):
-        raise ValueError("Use the unpartitioned Iceberg metadata for this DuckLake snapshot")
-
-    for schema in metadata["schemas"]:
-        schema["fields"] = [field for field in schema["fields"] if field["name"] in FIELDS]
-        field_ids = {field["id"] for field in schema["fields"]}
-        if "identifier-field-ids" in schema:
-            schema["identifier-field-ids"] = [field for field in schema["identifier-field-ids"] if field in field_ids]
-    current_schema = next(schema for schema in metadata["schemas"] if schema["schema-id"] == metadata["current-schema-id"])
-    if {field["name"] for field in current_schema["fields"]} != set(FIELDS):
-        raise ValueError("The Iceberg metadata does not include the full scalar session projection")
-
-    metadata["sort-orders"] = [{"order-id": 0, "fields": []}]
-    metadata["default-sort-order-id"] = 0
-    metadata.setdefault("properties", {})["write.object-storage.enabled"] = "true"
-    output = args.metadata_root / "metadata"
-    output.mkdir(parents=True)
-    (output / "v1.metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
-    (output / "version-hint.text").write_text("1\n", encoding="utf-8")
-    print(output)
+    metadata = scalar_metadata(args.metadata_uri, args.s3_endpoint, region, args.snapshot_id)
+    metadata["properties"]["write.object-storage.enabled"] = "true"
+    print(write_hadoop_tables_overlay(args.metadata_root, metadata))
 
 
 def verify_session(args: argparse.Namespace) -> None:

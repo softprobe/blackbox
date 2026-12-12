@@ -168,4 +168,46 @@ uv run --no-project --with 'pyspark==4.1.4' --with 'duckdb==2.0.1' --with boto3 
 
 For S3-compatible storage add `--s3-endpoint` with the warehouse endpoint. The test compares ordered span IDs, HTTP bodies and each row's original Parquet path. Use the [Spark JDBC example](../travel-session/spark-jdbc/README.md) for nanosecond timestamp predicates and the full Blackbox schema.
 
+## Read scalar session data with Hive
+
+Hive 4.2.1 can query the scalar schema over the original files when Parquet Java 1.18.2 precedes the Parquet classes bundled inside Hive. The full Blackbox schema requires a reader that supports `timestamp_ns`. Use DuckDB or Trino for typed nanosecond time filters.
+
+Write the scalar HadoopTables metadata to a local table root that Hive can read. The overlay points to the original manifests and files.
+
+```sh
+uv run --no-project --with 'duckdb==2.0.1' --with boto3 --with httpx \
+  python examples/iceberg/verify-hive.py project --snapshot-id 57 \
+  --metadata-uri s3://warehouse/traces/metadata/unpartitioned/v1.metadata.json \
+  --metadata-root /path/to/hive-traces
+```
+
+For S3-compatible storage add `--s3-endpoint`. Configure read-only access to the original metadata and data from Hive and to the selected metadata object from the projector.
+
+With the Apache Hive 4.2.1 image, mount the emitted table root read-only. Download `parquet-hadoop-bundle-1.18.2.jar` from [Apache Parquet on Maven Central](https://repo.maven.apache.org/maven2/org/apache/parquet/parquet-hadoop-bundle/1.18.2/). Its verified SHA-256 is `d2dd293c2d13f66db0d04313860190ab74801571f0ca300d12fa14ffbcb960be`. Mount the JAR at `/opt/hive/lib/00-parquet-hadoop-bundle-1.18.2.jar` so Hive loads it first. For S3A in this image enable the bundled Hadoop AWS tools.
+
+```sh
+docker run --rm --detach --name hive-scalar -p 127.0.0.1::10000 \
+  --env SERVICE_NAME=hiveserver2 --env HADOOP_OPTIONAL_TOOLS=hadoop-aws \
+  --env HADOOP_CLASSPATH=/opt/hadoop/share/hadoop/tools/lib/hadoop-aws-3.4.1.jar:/opt/hadoop/share/hadoop/tools/lib/bundle-2.24.6.jar \
+  --mount type=bind,source=/path/to/parquet-hadoop-bundle-1.18.2.jar,target=/opt/hive/lib/00-parquet-hadoop-bundle-1.18.2.jar,readonly \
+  --mount type=bind,source=/path/to/hive-traces,target=/tmp/hive-traces,readonly \
+  --mount type=bind,source=/path/to/core-site.xml,target=/opt/hive/conf/core-site.xml,readonly \
+  --mount type=bind,source=/path/to/core-site.xml,target=/opt/hadoop/etc/hadoop/core-site.xml,readonly \
+  apache/hive:4.2.1@sha256:b19bb5bd01f233a3f99d941ebf08acaff68c55911dd5fa42ea03928e51860b91
+docker port hive-scalar 10000/tcp
+```
+
+Use the HiveServer2 port reported by Docker. Register the external Iceberg table with the emitted local metadata using the Hive query guide. Run the verification against Hive and the direct DuckDB catalog from step 4.
+
+```sh
+uv run --no-project --with 'duckdb==2.0.1' --with boto3 --with httpx \
+  --with 'pyhive[hive_pure_sasl]==0.7.0' --with 'thrift==0.23.0' \
+  python examples/iceberg/verify-hive.py verify --hive-port 10000 \
+  --hive-database telemetry --hive-table traces --snapshot-id 57 --schema ducklake_rc_fixture \
+  --session-id 12345678-1234-1234-1234-123456789abc \
+  --duckdb-setup /path/to/duckdb-read.sql
+```
+
+The two readers matched the ordered session rows and payloads. The Hive Iceberg `files` metadata matched all six original data paths in the source snapshot, including both files that contain the session.
+
 Both patches apply to the pinned revision under the [DuckIceLake MIT license](LICENSE-DUCKICELAKE).
