@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta, timezone
 from math import ceil, floor
 
@@ -167,15 +168,25 @@ def test_mcp_queries_match_ingested_session(
     # Tempo accepts whole seconds. Keep the final partial second in the query.
     start = floor(datetime.fromisoformat(captured_session.from_iso).timestamp())
     end = ceil(datetime.fromisoformat(captured_session.to_iso).timestamp())
-    trace_search = mcp_client.call_tool("search_traces", {
+    trace_search_args = {
         "query": f'{{ resource.service.name = "{REST_SERVICE}" }}',
         "start": str(start),
         "end": str(end),
         "limit": 20,
-    })
-    returned = {trace.get("traceID") for trace in (trace_search or {}).get("traces") or []}
-    missing = {step.trace_id for step in captured_session.steps} - returned
-    assert not missing, f"MCP search_traces missed business traces {sorted(missing)}"
+    }
+    expected = {step.trace_id for step in captured_session.steps}
+    # The browser finishing its last request does not mean the backend spans
+    # for that request are committed and visible to TraceQL yet.
+    deadline = time.monotonic() + 25.0
+    while True:
+        trace_search = mcp_client.call_tool("search_traces", trace_search_args)
+        returned = {trace.get("traceID") for trace in (trace_search or {}).get("traces") or []}
+        missing = expected - returned
+        if not missing:
+            break
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, f"MCP search_traces missed business traces {sorted(missing)}"
+        time.sleep(min(0.75, remaining))
 
     sem = mcp_client.call_tool(
         "get_session_semantic_actions",
