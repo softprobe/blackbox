@@ -26,6 +26,16 @@ final class Capture {
     private(set) var exchanges: [String: Exchange] = [:]
     let sessionID = UUID().uuidString.lowercased()
 
+    private let approvedFields: Set<String> = [
+        "fromcity", "tocity", "departuredate", "triptype", "cabinclass",
+        "passengerinfo", "adults", "children", "infants",
+        "flights", "flightid", "flightnumber", "airlinecode", "departureairport", "arrivalairport",
+        "departuretime", "arrivaltime", "fareoptions", "fareid", "price", "currency",
+        "passengers", "passengertype", "documenttype", "contactinfo",
+        "confirmationnumber", "bookingid", "paymentmethod", "paymentdetails", "paymentinfo",
+        "amount", "status", "paymentstatus", "ticketnumber", "tickets",
+    ]
+
     private let privateFields: Set<String> = [
         "documentnumber", "cardnumber", "cardholdername", "expirydate", "cvv", "cvc",
         "email", "phone", "address", "billingaddress", "billingpostalcode",
@@ -87,8 +97,11 @@ final class Capture {
 
     private func redact(_ value: Any) -> Any {
         if let object = value as? [String: Any] {
-            return Dictionary(uniqueKeysWithValues: object.map { key, item in
-                (key, privateFields.contains(key.lowercased()) ? "[REDACTED]" : redact(item))
+            return Dictionary(uniqueKeysWithValues: object.compactMap { key, item -> (String, Any)? in
+                let field = key.lowercased()
+                if privateFields.contains(field) { return (key, "[REDACTED]") }
+                guard approvedFields.contains(field) else { return nil }
+                return (key, redact(item))
             })
         }
         if let array = value as? [Any] { return array.map(redact) }
