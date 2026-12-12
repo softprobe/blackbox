@@ -5,12 +5,13 @@ from __future__ import annotations
 import time
 from datetime import datetime, timedelta, timezone
 from math import ceil, floor
+from typing import Any
 
 import pytest
 
 from clients import McpClient, TheLakeClient
 from runtime import LiveCaptureHandle
-from travel_journey import REST_SERVICE
+from travel_journey import REST_SERVICE, SEARCH
 
 pytestmark = pytest.mark.e2e
 
@@ -71,7 +72,24 @@ def test_mcp_queries_match_ingested_session(
         )
 
     sid = captured_session.session_id
-    thelake_spans = thelake_client.poll_session_spans(sid)
+    target_trace_id = captured_session.trace_id
+    assert target_trace_id
+
+    def is_flight_search_span(span: dict[str, Any]) -> bool:
+        return (
+            span.get("trace_id") == target_trace_id
+            and span.get("service_name") == REST_SERVICE
+            and span.get("span_kind") == "SERVER"
+            and SEARCH in str(span.get("name") or "")
+            and span.get("status_code") in {"OK", "UNSET"}
+        )
+
+    thelake_spans = thelake_client.poll_session_spans(
+        sid,
+        from_iso=captured_session.from_iso,
+        to_iso=captured_session.to_iso,
+        predicate=lambda spans: any(is_flight_search_span(span) for span in spans),
+    )
     assert thelake_spans
 
     session_payload = mcp_client.get_session(sid)
@@ -89,8 +107,6 @@ def test_mcp_queries_match_ingested_session(
     mcp_span_ids = {s.get("span_id") for s in mcp_spans if s.get("span_id")}
     assert thelake_span_ids & mcp_span_ids, "Expected overlapping span_ids between TheLake and MCP"
 
-    target_trace_id = captured_session.trace_id or mcp_spans[0].get("trace_id")
-    assert target_trace_id
     trace_payload = mcp_client.get_trace(target_trace_id)
     trace_spans = trace_payload.get("spans") or []
     assert any("/api/flights/search" in str(s.get("name") or "") for s in trace_spans), (
@@ -136,13 +152,7 @@ def test_mcp_queries_match_ingested_session(
         for s in searched_spans
     ), f"Expected the flight search server span in MCP search_spans for {target_trace_id}"
 
-    search_span = next(
-        span for span in thelake_spans
-        if span.get("trace_id") == target_trace_id
-        and span.get("service_name") == REST_SERVICE
-        and "/api/flights/search" in str(span.get("name") or "")
-        and span.get("status_code") in {"OK", "UNSET"}
-    )
+    search_span = next(span for span in thelake_spans if is_flight_search_span(span))
     filters = {
         "from_time": captured_session.from_iso,
         "to_time": captured_session.to_iso,
