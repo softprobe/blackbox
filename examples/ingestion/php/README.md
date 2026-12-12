@@ -5,7 +5,8 @@ Use the plain Travel OTA PHP profile and the separate capture bundle. The bundle
 Build on the pinned PHP profile from the Blackbox repository.
 
 ```sh
-docker build --build-arg DEMO_IMAGE=demo-ota:classic-php \
+demo_image=docker.io/softprobe/demo-ota:v3.0.0-rc.4-classic-php@sha256:2aeb3f12f0f8b23ab8f1a7572b69a924a44ffbb67d69e711284a000680b6cef9
+docker build --build-arg DEMO_IMAGE="$demo_image" \
   -f examples/ingestion/php/Dockerfile -t demo-ota:classic-php-capture \
   examples/ingestion/php
 ```
