@@ -145,6 +145,14 @@ if [ -z "$EXT_PATH" ]; then
 fi
 test -f "$EXT_PATH" || { echo "missing ducklake extension at $EXT_PATH" >&2; exit 1; }
 
+CORE_LOCK="${ROOT}/scripts/duckdb-core-extensions.lock"
+CORE_DUCKDB_VERSION="$(awk '/^duckdb_version / { print $2; exit }' "$CORE_LOCK")"
+PINNED_DUCKDB_VERSION="$(awk '/^duckdb_version / { print $2; exit }' "${THELAKE}/scripts/ducklake-extension.lock")"
+if [[ -z "$CORE_DUCKDB_VERSION" || "$CORE_DUCKDB_VERSION" != "$PINNED_DUCKDB_VERSION" ]]; then
+  echo "bundled DuckDB core extensions must match the DuckLake DuckDB version" >&2
+  exit 1
+fi
+
 # 3. Compile blackbox binary
 TARGET_OUTPUT_DIR="${CARGO_TARGET_DIR}/${PROFILE}"
 if [ -n "$CARGO_TARGET" ]; then
@@ -229,6 +237,25 @@ cp -L "$LIB_PATH" "${BUNDLE_ROOT}/lib/libduckdb.${LIB_EXT}"
 chmod 0755 "${BUNDLE_ROOT}/lib/libduckdb.${LIB_EXT}"
 cp -L "$EXT_PATH" "${BUNDLE_ROOT}/lib/ducklake.duckdb_extension"
 chmod 0644 "${BUNDLE_ROOT}/lib/ducklake.duckdb_extension"
+
+mkdir -p "${BUNDLE_ROOT}/lib/duckdb-core"
+for extension in httpfs sqlite_scanner; do
+  digest="$(awk -v platform="$EXT_PLATFORM" -v extension="$extension" \
+    '$1 == platform && $2 == extension { print $3; exit }' "$CORE_LOCK")"
+  if [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "missing checksum for DuckDB extension ${EXT_PLATFORM}/${extension}" >&2
+    exit 1
+  fi
+  compressed="${STAGE_DIR}/${extension}.duckdb_extension.gz"
+  curl --fail --silent --show-error --location --retry 2 \
+    "https://extensions.duckdb.org/v${CORE_DUCKDB_VERSION}/${EXT_PLATFORM}/${extension}.duckdb_extension.gz" \
+    -o "$compressed"
+  if [[ "$(sha256_hex "$compressed")" != "$digest" ]]; then
+    echo "unexpected checksum for DuckDB extension ${EXT_PLATFORM}/${extension}" >&2
+    exit 1
+  fi
+  gzip -dc "$compressed" > "${BUNDLE_ROOT}/lib/duckdb-core/${extension}.duckdb_extension"
+done
 
 # 6. Verify / normalize relative RPATH and run zero-env smoke check on host target
 case "$TARGET" in

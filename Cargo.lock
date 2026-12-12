@@ -4220,7 +4220,7 @@ dependencies = [
 [[package]]
 name = "thelake"
 version = "0.1.0"
-source = "git+https://github.com/softprobe/thelake.git?rev=5c4d5e13080db54df00dc437266a09de3e7c7062#5c4d5e13080db54df00dc437266a09de3e7c7062"
+source = "git+https://github.com/softprobe/thelake.git?rev=1b55929c3a058307a38d0cd0218dd6db7e020ac5#1b55929c3a058307a38d0cd0218dd6db7e020ac5"
 dependencies = [
  "anyhow",
  "arrow",

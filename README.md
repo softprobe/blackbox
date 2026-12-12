@@ -37,7 +37,7 @@ Already instrumented? [Send OTLP directly](https://docs.softprobe.ai/en/blackbox
 
 Download the archive for your platform from [GitHub Releases](https://github.com/softprobe/blackbox/releases), or build it with `make bundle`. Unpack it and run `bin/blackbox up`. The local server uses a SQLite catalog and local Parquet files. Send OpenTelemetry to `http://127.0.0.1:4318` and open Explorer at `http://127.0.0.1:8090`.
 
-The first start downloads DuckDB's HTTPFS and SQLite extensions over HTTPS. It needs a system CA certificate bundle and access to `extensions.duckdb.org`.
+The native archive includes the signed DuckDB extensions for SQLite and local Parquet. You can start the local server and ingest and query traces without an internet connection.
 
 ## Verification
 
@@ -64,4 +64,4 @@ Download either artifact from the workflow run, or use `gh run download <run-id>
 
 ### Rehearse a native release
 
-For a candidate branch, run `gh workflow run release.yml --ref feat/rc`. The [native release workflow](https://github.com/softprobe/blackbox/actions/workflows/release.yml) builds the Linux and macOS archives on arm64 and amd64. Each job unpacks its archive with a fresh data directory and verifies Explorer and MCP. Download the checksum and archive for each platform from the rehearsal run. Pushing a version tag starts the release publication job after the platform checks pass.
+For a candidate branch, run `gh workflow run release.yml --ref feat/rc`. The [native release workflow](https://github.com/softprobe/blackbox/actions/workflows/release.yml) builds the Linux and macOS archives on arm64 and amd64. Each job unpacks its archive with a fresh home, checks Explorer and MCP, and queries an ingested OTLP span after restarting the server. The Linux jobs run the archive in a network namespace with loopback only. Download the checksum and archive for each platform from the rehearsal run. Pushing a version tag starts the release publication job after the platform checks pass.

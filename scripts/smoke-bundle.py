@@ -1,4 +1,7 @@
-"""Start the native archive with a fresh data directory and query its UI and MCP."""
+"""Verify the native archive starts and reopens a persisted trace with a fresh home."""
+
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -8,24 +11,30 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+import uuid
 
-archive = Path(sys.argv[1]).resolve()
-with tempfile.TemporaryDirectory(prefix="blackbox-bundle-") as tmp:
-    root = Path(tmp)
-    subprocess.run(["tar", "-xzf", archive, "-C", root], check=True)
-    with socket.socket() as socket_for_port:
-        socket_for_port.bind(("127.0.0.1", 0))
-        port = socket_for_port.getsockname()[1]
-    base = f"http://127.0.0.1:{port}"
+
+def free_ports():
+    with socket.socket() as api, socket.socket() as otlp:
+        api.bind(("127.0.0.1", 0))
+        otlp.bind(("127.0.0.1", 0))
+        return api.getsockname()[1], otlp.getsockname()[1]
+
+
+@contextmanager
+def serve(root, api_port, otlp_port):
+    home = root / "home"
+    home.mkdir(exist_ok=True)
     data = root / "data"
-    binary = root / "bin/blackbox"
-    env = {"PATH": os.defpath, "HOME": tmp}
     args = [
-        binary, "up", "--data-dir", data, "--port", str(port),
-        "--otlp-http-port", "0", "--otlp-grpc-port", "0",
+        root / "bin/blackbox", "up", "--data-dir", data, "--port", str(api_port),
+        "--otlp-http-port", str(otlp_port), "--otlp-grpc-port", "0",
     ]
+    env = {"PATH": os.defpath, "HOME": str(home)}
+    base = f"http://127.0.0.1:{api_port}"
     with (root / "blackbox.log").open("w+") as log, subprocess.Popen(
         args, cwd=root, env=env, stdout=log, stderr=log
     ) as server:
@@ -33,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix="blackbox-bundle-") as tmp:
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline and server.poll() is None:
                 try:
-                    with urlopen(base + "/ready", timeout=1) as response:
+                    with urlopen(base + "/ready", timeout=2) as response:
                         if response.status == 200:
                             break
                 except (URLError, TimeoutError):
@@ -41,21 +50,8 @@ with tempfile.TemporaryDirectory(prefix="blackbox-bundle-") as tmp:
             else:
                 raise RuntimeError("Blackbox archive did not become ready")
 
-            assert (data / "catalog.sqlite").is_file()
-            with urlopen(base + "/", timeout=3) as response:
-                html = response.read().decode()
-            asset = re.search(r'(/assets/[^"]+\.js)', html)
-            assert asset is not None, "Explorer HTML did not include the JavaScript bundle"
-            with urlopen(base + asset.group(1), timeout=3) as response:
-                assert response.read(), "Explorer JavaScript bundle was empty"
-
-            request = Request(
-                base + "/mcp",
-                data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
-                headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
-            )
-            with urlopen(request, timeout=3) as response:
-                assert b"search_sessions" in response.read(), "Blackbox did not expose the session MCP tool"
+            assert (data / "catalog.sqlite").is_file(), "Blackbox did not create its SQLite catalog"
+            yield base
         except Exception:
             log.seek(0)
             print(log.read(), file=sys.stderr)
@@ -67,3 +63,104 @@ with tempfile.TemporaryDirectory(prefix="blackbox-bundle-") as tmp:
                     server.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     server.kill()
+                    server.wait(timeout=5)
+
+
+def verify_explorer_and_mcp(base):
+    with urlopen(base + "/", timeout=3) as response:
+        html = response.read().decode()
+    asset = re.search(r'(/assets/[^"]+\.js)', html)
+    assert asset is not None, "Explorer HTML did not include the JavaScript bundle"
+    with urlopen(base + asset.group(1), timeout=3) as response:
+        assert response.read(), "Explorer JavaScript bundle was empty"
+
+    request = Request(
+        base + "/mcp",
+        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
+        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
+    )
+    with urlopen(request, timeout=3) as response:
+        assert b"search_sessions" in response.read(), "Blackbox did not expose the session MCP tool"
+
+
+def ingest_span(otlp_port, trace_id, span_id, bodies):
+    now_ns = time.time_ns()
+    attributes = {
+        "session.id": f"native-archive-{trace_id}",
+        "http.request.method": "POST",
+        "http.route": "/api/flights/search",
+        **bodies,
+    }
+    span = {
+        "traceId": trace_id,
+        "spanId": span_id,
+        "name": "native-archive-smoke",
+        "kind": 2,
+        "startTimeUnixNano": str(now_ns),
+        "endTimeUnixNano": str(now_ns + 1_000_000),
+        "attributes": [{"key": key, "value": {"stringValue": value}} for key, value in attributes.items()],
+    }
+    payload = {
+        "resourceSpans": [{
+            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "native-archive"}}]},
+            "scopeSpans": [{"spans": [span]}],
+        }],
+    }
+    request = Request(
+        f"http://127.0.0.1:{otlp_port}/v1/traces",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urlopen(request, timeout=12) as response:
+        result = json.load(response)
+    assert result.get("ingested_count") == 1, f"OTLP did not acknowledge one span: {result!r}"
+
+
+def verify_trace(base, trace_id, span_id, window, bodies):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        try:
+            with urlopen(f"{base}/v1/traces/{trace_id}?{window}", timeout=4) as response:
+                trace = json.load(response)
+                break
+        except HTTPError as error:
+            if error.code != 404:
+                raise
+            time.sleep(0.2)
+    else:
+        raise AssertionError("Trace query did not find the ingested trace")
+
+    matching = [span for span in trace["spans"] if span["span_id"] == span_id]
+    assert len(matching) == 1, "Trace query did not return the unique ingested span"
+    attributes = matching[0]["attributes"]
+    for key, value in bodies.items():
+        assert attributes.get(key) == value, f"Trace query lost the payload in {key}"
+
+
+def main(archive):
+    with tempfile.TemporaryDirectory(prefix="blackbox-bundle-") as tmp:
+        root = Path(tmp)
+        subprocess.run(["tar", "-xzf", archive, "-C", root], check=True)
+        api_port, otlp_port = free_ports()
+        trace_id, span_id = uuid.uuid4().hex, uuid.uuid4().hex[:16]
+        bodies = {
+            "http.request.body.content": '{"request":"archive-test"}',
+            "http.response.body.content": '{"response":"archive-test"}',
+        }
+        now = datetime.now(timezone.utc)
+        window = urlencode({
+            "from": (now - timedelta(minutes=1)).isoformat(),
+            "to": (now + timedelta(minutes=2)).isoformat(),
+        })
+        with serve(root, api_port, otlp_port) as base:
+            verify_explorer_and_mcp(base)
+            ingest_span(otlp_port, trace_id, span_id, bodies)
+            verify_trace(base, trace_id, span_id, window, bodies)
+        with serve(root, api_port, otlp_port) as base:
+            verify_trace(base, trace_id, span_id, window, bodies)
+
+    print("Blackbox archive persisted a span and both HTTP payloads across restart")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]).resolve())
