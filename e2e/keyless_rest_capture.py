@@ -110,7 +110,7 @@ def check_keyless_classic_spans(journey, session_spans, traces):
     return errors
 
 
-def run_example(description, language, check_spans) -> int:
+def run_example(description, language, check_spans, *, bearer_separator="%20") -> int:
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--blackbox-image", required=True)
     parser.add_argument("--demo-image", required=True)
@@ -125,7 +125,7 @@ def run_example(description, language, check_spans) -> int:
         exporter = {
             "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
             "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": stack.obi_traces_endpoint,
-            "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer%20" + stack.agent_api_key,
+            "OTEL_EXPORTER_OTLP_HEADERS": f"Authorization=Bearer{bearer_separator}{stack.agent_api_key}",
         }
         _start_container(
             demo, "--network", stack.network, "-p", "127.0.0.1::8080",
