@@ -1,0 +1,51 @@
+--- a/Program.cs
++++ b/Program.cs
+@@ -1,6 +1,7 @@
+ using System.Text.Json;
+ 
+ var builder = WebApplication.CreateBuilder(args);
++Capture.Configure(builder);
+ builder.WebHost.ConfigureKestrel(options =>
+ {
+     options.Limits.MaxRequestBodySize = TravelBackend.MaxJsonBytes;
+@@ -30,7 +31,9 @@
+             if (input.ValueKind != JsonValueKind.Object)
+                 return Results.BadRequest("Invalid JSON request");
+ 
++            Capture.ServerInput(request, input);
+             var output = await handle(input, cancellation);
++            Capture.ServerOutput(output);
+             return Results.Json(output);
+         }
+         catch (JsonException)
+--- a/TravelBackend.cs
++++ b/TravelBackend.cs
+@@ -249,11 +249,15 @@
+     {
+         try
+         {
++            using var span = Capture.StartClient(path, request);
+             using var body = JsonContent.Create(request, options: WireJson);
+             using var response = await client.PostAsync(origin.TrimEnd('/') + path, body, cancellation);
++            Capture.ClientStatus(span, (int)response.StatusCode);
+             if (!response.IsSuccessStatusCode)
+                 throw new TravelRequestException($"{path} returned HTTP {(int)response.StatusCode}");
+-            return await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: cancellation);
++            var output = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: cancellation);
++            Capture.ClientOutput(span, output);
++            return output;
+         }
+         catch (HttpRequestException)
+         {
+--- a/TravelOta.csproj
++++ b/TravelOta.csproj
+@@ -4,4 +4,9 @@
+     <ImplicitUsings>enable</ImplicitUsings>
+     <Nullable>enable</Nullable>
+   </PropertyGroup>
++  <ItemGroup>
++    <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
++    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
++    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
++  </ItemGroup>
+ </Project>

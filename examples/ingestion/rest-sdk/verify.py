@@ -26,6 +26,8 @@ def check_sdk_spans(journey, spans, traces):
         for span in traces.get(step.trace_id, ()):
             if span.get("service_name") != REST_SERVICE:
                 continue
+            if any(key.startswith("gen_ai.") for key in (span.get("attributes") or {})):
+                errors.append(f"{step.name} span {span['span_id']}: unexpected GenAI attributes on REST")
             if span.get("session_id") != journey.session_id:
                 errors.append(f"{step.name} span {span['span_id']}: unmatched REST session ID")
             request = _body(span, "request")
@@ -46,7 +48,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--blackbox-image", required=True)
     parser.add_argument("--demo-image", required=True)
+    parser.add_argument("--dotnet-auto", type=Path, help="Extracted official .NET automatic instrumentation directory")
     args = parser.parse_args()
+    dotnet_home = args.dotnet_auto.resolve() if args.dotnet_auto else None
+    if dotnet_home and not (dotnet_home / "instrument.sh").is_file():
+        parser.error("--dotnet-auto must contain the official instrument.sh")
     image_id = _docker("image", "inspect", "--format", "{{.Id}}", args.demo_image).stdout.strip()
     with ExitStack() as cleanup:
         stack = start_local_blackbox_stack(storage_mode="sqlite-isolated", image=args.blackbox_image)
@@ -55,13 +61,24 @@ def main() -> int:
         cleanup.callback(_docker, "rm", "-fv", demo, check=False, timeout=60)
         exporter = {
             "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+            "OTEL_EXPORTER_OTLP_ENDPOINT": stack.obi_traces_endpoint.removesuffix("/v1/traces"),
             "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": stack.obi_traces_endpoint,
             "OTEL_EXPORTER_OTLP_HEADERS": f"Authorization=Bearer%20{stack.agent_api_key}",
         }
+        container_options = []
+        command = []
+        if dotnet_home:
+            exporter.update({
+                "OTEL_DOTNET_AUTO_HOME": "/opt/dotnet-auto",
+                "OTEL_DOTNET_AUTO_TRACES_ADDITIONAL_SOURCES": "travel-ota.dotnet.http",
+                "OTEL_DOTNET_AUTO_TRACES_HTTPCLIENT_INSTRUMENTATION_ENABLED": "false",
+            })
+            container_options = ["-v", f"{dotnet_home}:/opt/dotnet-auto:ro", "--entrypoint", "/bin/bash"]
+            command = ["-c", "source /opt/dotnet-auto/instrument.sh && exec /entrypoint.sh"]
         _start_container(
             demo, "--network", stack.network, "-p", "127.0.0.1::8080",
             *[arg for key in exporter for arg in ("-e", key)],
-            args.demo_image, env={**os.environ, **exporter}, timeout=120,
+            *container_options, args.demo_image, *command, env={**os.environ, **exporter}, timeout=120,
         )
         demo_url = _published_url(demo, 8080)
         wait_for_http_ready(demo_url)

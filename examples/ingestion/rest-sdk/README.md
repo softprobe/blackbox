@@ -2,6 +2,8 @@
 
 Run the demo-ota v3.0.0 classic browser journey with the C++, Go, or Rust REST backend. These examples build a separate SDK-instrumented image from the existing REST variant at demo-ota commit `32e0cea`. They use the same browser, business API, payment sandbox, and ticket notification service.
 
+The [ASP.NET Core example](../dotnet/README.md) uses the same verifier for the .NET SDK and the official automatic launcher.
+
 ## Go
 
 The Go example uses the OpenTelemetry SDK `1.48.0`, `otelhttp` `0.73.0`, and Go `1.26.12`. It reads the raw JSON at the HTTP boundary before mapping it into business structs. This preserves field names and fields the business handler doesn't use. [Go exporter guide](https://opentelemetry.io/docs/languages/go/exporters/).
