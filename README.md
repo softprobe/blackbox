@@ -45,6 +45,8 @@ The first start downloads DuckDB's HTTPFS and SQLite extensions over HTTPS. It n
 
 The [Blackbox CI workflow](https://github.com/softprobe/blackbox/actions/workflows/ci.yml) runs the same storage matrix on pushes to `feat/rc`. Open the run for the candidate commit to find the tested image and native archive when the checks pass.
 
+Pull request CI reuses Rust build outputs from successful runs of the same PR. Direct CI runs on `feat/rc` and `main` build Rust from scratch.
+
 | Catalog | Workspace storage |
 | --- | --- |
 | SQLite | Isolated |
