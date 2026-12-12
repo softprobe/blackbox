@@ -20,6 +20,11 @@ processors:
     error_mode: propagate
     trace_statements:
       - context: span
+        error_mode: ignore
+        statements:
+          - 'set(span.cache["tags"], ParseJSON(span.attributes["sp_tags_json"])) where IsString(span.attributes["sp_tags_json"]) and span.attributes["sp_tags_json"] != ""'
+          - 'set(span.attributes["sp.session.id"], span.cache["tags"]["sp.session.id"]) where span.attributes["sp.session.id"] == nil and IsString(span.cache["tags"]["sp.session.id"])'
+      - context: span
         statements:
           - 'set(span.cache["request"], ParseJSON(span.attributes["sp_target_request_json"]))'
           - 'set(span.cache["response"], ParseJSON(ParseJSON(span.attributes["sp_target_response_json"])["body"]))'
@@ -43,7 +48,7 @@ processors:
             where span.cache["response_body"] != nil
           - 'set(span.attributes["http.request.body"], span.cache["request_body"]) where span.cache["request_body"] != nil'
           - 'set(span.attributes["http.response.body"], span.cache["response_body"]) where span.cache["response_body"] != nil'
-          - 'keep_keys(span.attributes, ["http.request.method", "http.response.status_code", "http.request.body", "http.response.body", "url.path", "network.protocol.version"])'
+          - 'keep_keys(span.attributes, ["http.request.method", "http.response.status_code", "http.request.body", "http.response.body", "url.path", "network.protocol.version", "sp.session.id"])'
 
 exporters:
   otlp_http/blackbox:

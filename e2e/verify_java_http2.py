@@ -19,7 +19,7 @@ from local_stack import (
 )
 from runtime import CACHE_DIR, prepare_web_record_bundle, run_browser_journey, wait_for_http_ready
 from travel_evidence import ORDER_CREATE, span_path, verify_http2_order_create, verify_travel_session
-from travel_journey import BOOK, CLASSIC_OTA_IMAGE, SEARCH
+from travel_journey import BOOK, CLASSIC_OTA_IMAGE, REST_SERVICE, SEARCH
 from verify_session import check_committed_session
 
 COLLECTOR_IMAGE = (
@@ -90,10 +90,22 @@ def main() -> int:
             agent_api_key=stack.agent_api_key, web_record_bundle=bundle,
         )
         booking = next(step for step in journey.steps if step.route == BOOK)
+
         def verify_spans(spans, traces):
-            return verify_travel_session(journey, spans, traces) + verify_http2_order_create(
+            errors = verify_travel_session(journey, spans, traces) + verify_http2_order_create(
                 booking, traces.get(booking.trace_id, []),
             )
+            for step in journey.steps:
+                for span in traces.get(step.trace_id, []):
+                    if span.get("service_name") != REST_SERVICE:
+                        continue
+                    attrs = span.get("attributes") or {}
+                    span_id = span.get("span_id")
+                    if attrs.get("sp.session.id") != journey.session_id:
+                        errors.append(f"{step.name} Java span {span_id} is missing the browser session ID")
+                    if "sp_tags_json" in attrs:
+                        errors.append(f"{step.name} Java span {span_id} retained the raw Java tag envelope")
+            return errors
 
         with closing(TheLakeClient(stack.direct_thelake_url, "")) as client:
             checked = check_committed_session(
