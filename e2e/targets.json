@@ -3,9 +3,9 @@
     {
       "id": "demo-ota-local",
       "env": "local",
-      "stack": "vercel-ai-java",
+      "stack": "demo-ota-v3-classic-java",
       "status": "active",
-      "description": "Travel OTA, browser SDK, and OBI capture across the local storage matrix",
+      "description": "Travel OTA v3 classic search, booking, payment, issuance, and capture across the storage matrix",
       "runner": {
         "command": "uv",
         "script": "e2e/conftest.py",

@@ -14,24 +14,26 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from datetime import date, timedelta
 from functools import cache
-from typing import Mapping
+from typing import Any, Mapping
 
 import httpx
+
+from travel_journey import (
+    BODY_ROUTES,
+    BROWSER_SERVICE,
+    CLASSIC_OTA_IMAGE,
+    ISSUE,
+    PAYMENT_AUTH,
+    BrowserJourneyResult,
+    SearchUnavailable,
+    drive_classic_journey,
+)
 
 E2E_DIR = Path(__file__).resolve().parent
 COMPOSE_FILE = E2E_DIR / "capture-compose.yml"
 CACHE_DIR = E2E_DIR / ".cache"
 CAPTURE_ENVIRONMENT = "local"
-
-
-@dataclass(frozen=True)
-class BrowserJourneyResult:
-    """Result of executing the Travel OTA browser journey with @softprobe/web-record."""
-
-    session_id: str
-    trace_id: str | None
 
 
 @dataclass
@@ -154,6 +156,30 @@ def render_obi_yaml(*, traces_endpoint: str, agent_api_key: str) -> str:
         "            traces: true",
         "            metrics: false",
         "          buffer_size: 65536",
+        "          payload_extraction:",
+        "            enabled: [enrichment]",
+        "            enrichment:",
+        "              policy:",
+        "                default_action:",
+        "                  headers: exclude",
+        "                  body: exclude",
+        '                obfuscation_string: "[REDACTED]"',
+        "              rules:",
+        "              - action: obfuscate",
+        "                type: body",
+        "                scope: request",
+        "                match:",
+        "                  obfuscation_json_paths:",
+        "                    - $.paymentDetails.cardNumber",
+        "                    - $.paymentDetails.cvv",
+        "                  url_path_patterns: [/api/flights/payandissue]",
+        "                  methods: [POST]",
+        "              - action: include",
+        "                type: body",
+        "                scope: all",
+        "                match:",
+        f"                  url_path_patterns: {json.dumps([rule['path'] for rule in BODY_ROUTES] + [ISSUE, PAYMENT_AUTH, '/ndc/v21.3/**'])}",
+        "                  methods: [POST]",
         "        sql:",
         "          postgres:",
         "            buffer_size: 0",
@@ -250,6 +276,9 @@ def wait_for_obi_attach(
     obi_attached = False
     obi_logs = ""
     while time.monotonic() < deadline:
+        exited = _compose(project, "ps", "--status", "exited", "--services", "obi", env=env)
+        if "obi" in exited.splitlines():
+            raise RuntimeError("OBI exited before attaching to the Java process")
         obi_logs = _compose(project, "logs", "--no-color", "--tail=120", "obi", env=env, check=False)
         obi_attached = (
             "Launching p.Tracer" in obi_logs
@@ -281,6 +310,7 @@ def start_live_capture_runtime(
         "SP_OBI_BINARY": str(obi_binary),
         "SP_OBI_CONFIG": str(config_path),
         "TRAVEL_OTA_HOST_PORT": str(port),
+        "TRAVEL_OTA_IMAGE": CLASSIC_OTA_IMAGE,
     }
     handle = LiveCaptureHandle(
         compose_project=f"blackbox-capture-{uuid.uuid4().hex[:12]}",
@@ -337,8 +367,7 @@ def run_browser_journey(
     agent_api_key: str,
     web_record_bundle: Path,
 ) -> BrowserJourneyResult:
-    """Drive Travel OTA in Chromium with @softprobe/web-record injected."""
-    import re
+    """Drive the complete Travel OTA journey with the real browser recorder."""
     from playwright.sync_api import sync_playwright
 
     app_origin = demo_url.rstrip("/")
@@ -347,8 +376,10 @@ def run_browser_journey(
         "ingestionKey": agent_api_key,
         "otlp": {"tracesEndpoint": traces_endpoint, "protocol": "http/protobuf"},
         "environment": CAPTURE_ENVIRONMENT,
-        "serviceName": "travel-ota-web",
+        "serviceName": BROWSER_SERVICE,
         "maskAllInputs": True,
+        "captureSemanticActions": True,
+        "httpBodyCapture": {"routes": BODY_ROUTES},
     }
     init_script = (
         "(() => {"
@@ -358,93 +389,30 @@ def run_browser_journey(
         "})();"
     )
 
-    last_exc: Exception | None = None
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(**browser_launch_options())
         try:
             for attempt in range(3):
-                captured_trace_ids: list[str] = []
-                thelake_failures: list[str] = []
-                console_errors: list[str] = []
                 context = browser.new_context(permissions=["local-network-access"])
                 context.add_init_script(script=init_script)
                 page = context.new_page()
-                page.on(
-                    "console",
-                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
-                )
-                page.on(
-                    "response",
-                    lambda res: (
-                        thelake_failures.append(f"{res.status} {res.url}")
-                        if (
-                            "/v1/" in res.url
-                            or "/api/search" in res.url
-                            or "/api/traces/" in res.url
-                            or "/api/thelake" in res.url
-                        )
-                        and res.status >= 400
-                        else None
-                    ),
-                )
                 try:
-                    def on_request(req):
-                        if "/api/flights/search" in req.url and req.method == "POST":
-                            tp = req.headers.get("traceparent", "")
-                            parts = tp.split("-")
-                            if len(parts) >= 2 and len(parts[1]) == 32:
-                                captured_trace_ids.append(parts[1])
-
-                    page.on("request", on_request)
-
-                    page.goto(f"{app_origin}/index.html", wait_until="domcontentloaded", timeout=45_000)
-                    page.wait_for_function("() => Boolean(window.__softprobeSession?.sessionId)", timeout=30_000)
-                    session_id = str(page.evaluate("() => window.__softprobeSession.sessionId"))
-
-                    page.locator("#fromCity").select_option("LHR")
-                    page.locator("#toCity").select_option("CDG")
-                    dep_input = page.locator("#departureDate")
-                    if dep_input.count() > 0:
-                        dep_input.fill((date.today() + timedelta(days=30)).isoformat())
-                    with page.expect_response(
-                        lambda res: "/api/flights/search" in res.url and res.request.method == "POST",
-                        timeout=60_000,
-                    ) as search_res_info:
-                        page.get_by_role("button", name=re.compile("search", re.IGNORECASE)).click()
-                    search_res = search_res_info.value
-                    if not search_res.ok:
-                        err_body = search_res.text()[:300]
-                        err = RuntimeError(
-                            f"Travel OTA search failed: HTTP {search_res.status} ({err_body})"
-                        )
-                        if attempt < 2 and "Failed to get response from airline API" in err_body:
-                            last_exc = err
-                            continue
-                        raise err
-
-                    page.wait_for_url(re.compile(r"/list\.html"), timeout=30_000)
-                    page.wait_for_function("() => Boolean(window.__softprobeSession?.flush)", timeout=15_000)
-                    page.evaluate("() => window.__softprobeSession.flush()")
                     try:
-                        page.wait_for_function(
-                            "() => window.__softprobeCaptureStatus === 'uploaded'",
-                            timeout=45_000,
-                        )
-                    except Exception as exc:
-                        status_attr = page.evaluate(
-                            "() => window.__softprobeCaptureStatus"
-                        )
-                        raise RuntimeError(
-                            f"web-record upload did not reach 'uploaded' (status={status_attr!r}, "
-                            f"thelake_failures={thelake_failures}, console_errors={console_errors[:5]})"
-                        ) from exc
-                    return BrowserJourneyResult(
-                        session_id=session_id,
-                        trace_id=captured_trace_ids[0] if captured_trace_ids else None,
+                        result = drive_classic_journey(page, app_origin)
+                    except SearchUnavailable:
+                        if attempt == 2:
+                            raise
+                        continue
+                    # Booking and payment are never retried. Keep the browser open
+                    # until its final page sends the recording and request payloads.
+                    page.evaluate("() => window.__softprobeSession.flush()")
+                    page.wait_for_function(
+                        "() => window.__softprobeCaptureStatus === 'uploaded'",
+                        timeout=45_000,
                     )
+                    return result
                 finally:
                     context.close()
         finally:
             browser.close()
-    assert last_exc is not None
-    raise last_exc
+    raise AssertionError("Travel OTA retry loop exhausted")

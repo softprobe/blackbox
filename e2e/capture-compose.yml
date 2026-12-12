@@ -1,12 +1,11 @@
 services:
   travel-ota:
-    image: docker.io/softprobe/demo-ota:v1.3.1
+    image: ${TRAVEL_OTA_IMAGE:?Travel OTA image digest is required}
     environment:
-      TRAVEL_AGENT_PORT: "${TRAVEL_OTA_HOST_PORT:?Travel OTA port is required}"
       OTEL_SERVICE_NAME: travel-ota
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=local
     ports:
-      - "127.0.0.1:${TRAVEL_OTA_HOST_PORT}:${TRAVEL_OTA_HOST_PORT}"
+      - "127.0.0.1:${TRAVEL_OTA_HOST_PORT:?Travel OTA port is required}:8080"
 
   obi:
     image: alpine:3.21
