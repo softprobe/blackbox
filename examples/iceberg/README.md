@@ -210,4 +210,19 @@ uv run --no-project --with 'duckdb==2.0.1' --with boto3 --with httpx \
 
 The two readers matched the ordered session rows and payloads. The Hive Iceberg `files` metadata matched all six original data paths in the source snapshot, including both files that contain the session.
 
+## Read scalar session data with DataFusion
+
+Python DataFusion 54.0.0 and PyIceberg 0.12.0 use the pyiceberg-core 0.11.0 Iceberg table provider. The recipe loads an existing unpartitioned v2 Iceberg snapshot into a local temporary metadata document. The metadata projection keeps the original manifests and data files. Give the process read-only S3 access through the AWS credential chain and use the same DuckDB setup file from step 4.
+
+```sh
+uv run --no-project --with 'datafusion==54.0.0' --with 'pyiceberg[pyarrow]==0.12.0' \
+  --with 'pyiceberg-core==0.11.0' --with 'duckdb==2.0.1' --with boto3 --with httpx \
+  python examples/iceberg/verify-datafusion.py \
+  --schema ducklake_rc_fixture --snapshot-id 57 --session-id 12345678-1234-1234-1234-123456789abc \
+  --metadata-uri s3://warehouse/traces/metadata/unpartitioned/v1.metadata.json \
+  --duckdb-setup /path/to/duckdb-read.sql
+```
+
+For S3-compatible storage add `--s3-endpoint` with the warehouse endpoint. The verifier compares ordered scalar results, including HTTP request and response strings, to direct DuckDB. It validates the Iceberg scan plan against the original snapshot file list. The provider uses the DataFusion 54 ABI. Use direct DuckDB for the full schema, nanosecond timestamp filters and unflushed DuckLake rows.
+
 Both patches apply to the pinned revision under the [DuckIceLake MIT license](LICENSE-DUCKICELAKE).
