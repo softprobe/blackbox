@@ -1,0 +1,25 @@
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        cors:
+          allowed_origins: ["http://127.0.0.1:*"]
+          allowed_headers: [Authorization, Content-Type]
+exporters:
+  otlp_http/blackbox:
+    endpoint: ${env:OTEL_EXPORTER_OTLP_ENDPOINT}
+    headers:
+      Authorization: Bearer ${env:INGESTION_KEY}
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [otlp_http/blackbox]
+    logs:
+      receivers: [otlp]
+      exporters: [otlp_http/blackbox]

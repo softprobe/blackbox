@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-VALID_ENVS = frozenset({"local"})
+VALID_ENVS = frozenset({"local", "staging"})
 VALID_STATUSES = frozenset({"active", "disabled"})
 VALID_STORAGE_MODES = frozenset(
     {"all", "sqlite-isolated", "postgres-isolated", "postgres-shared"}
