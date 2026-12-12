@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from math import ceil, floor
 
 import pytest
 
@@ -163,10 +164,13 @@ def test_mcp_queries_match_ingested_session(
     assert "get_session_semantic_actions" in prompt_text
     assert sid in prompt_text
 
+    # Tempo accepts whole seconds. Keep the final partial second in the query.
+    start = floor(datetime.fromisoformat(captured_session.from_iso).timestamp())
+    end = ceil(datetime.fromisoformat(captured_session.to_iso).timestamp())
     trace_search = mcp_client.call_tool("search_traces", {
         "query": f'{{ resource.service.name = "{REST_SERVICE}" }}',
-        "from_time": captured_session.from_iso,
-        "to_time": captured_session.to_iso,
+        "start": str(start),
+        "end": str(end),
         "limit": 20,
     })
     returned = {trace.get("traceID") for trace in (trace_search or {}).get("traces") or []}
