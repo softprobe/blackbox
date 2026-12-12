@@ -119,7 +119,12 @@ uv run --no-project --with-requirements e2e/requirements.txt python e2e/verify_s
 ```
 
 Use `langgraph-py` or `google-adk-py` for the corresponding image. Pass the image and digest with `--image` to identify the artifact in the JSON result. Add
-`--expect-reasoning` when the model exposes reasoning for the run. The verifier
+`--expect-reasoning` when the model exposes reasoning for the run. For a Vercel
+AI provider that returns visible reasoning, use `--expect-reasoning-span` to
+require a committed `vercel-ai.generation.reasoning` child for each recorded
+assistant reasoning part under its generating model span in the same trace and
+session. The legacy joined reasoning attribute requires one child. Omit
+the reasoning flags when the provider returns no visible reasoning. The verifier
 queries committed spans and replay and requires causal browser, agent, and REST
 paths, tool inputs and outputs, model messages, and business payloads. Each
 successful approval or payment needs an agent HTTP server span with the browser's

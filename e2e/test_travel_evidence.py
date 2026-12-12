@@ -223,6 +223,66 @@ def test_agent_session_verifies_messages_tool_results_and_issuance(instrumentati
         "expect_reasoning": not native_openinference,
     }
     assert verify_agent_session(spans, traces, **kwargs) == []
+
+    if not native_openinference:
+        def verify_dedicated_reasoning():
+            committed = [span for trace in traces.values() for span in trace]
+            return verify_agent_session(committed, traces, **kwargs, expect_reasoning_span=True)
+
+        assert "Missing committed Vercel reasoning span" in verify_dedicated_reasoning()
+        reasoning = _span("messages", "summary", "travel-agent", "vercel-ai.generation.reasoning", "INTERNAL",
+                          parent="generation")
+        reasoning["attributes"].update({"sp.observation.type": "reasoning", "sp.output": '{"text":"Fare comparison"}'})
+        traces["messages"].append(reasoning)
+        assert verify_dedicated_reasoning() == []
+
+        traces["messages"].append({**reasoning, "span_id": "duplicate-summary"})
+        assert any("unexpected or repeated reasoning output" in error for error in verify_dedicated_reasoning())
+        traces["messages"].pop()
+
+        model_attrs = generation["attributes"]
+        original_messages = model_attrs["gen_ai.output.messages"]
+        messages = json.loads(original_messages)
+        messages[0]["parts"].extend([
+            {"type": "reasoning", "content": "Checked availability"},
+            {"type": "reasoning", "content": " "},
+            {"type": "reasoning", "encrypted": "opaque"},
+        ])
+        model_attrs["gen_ai.output.messages"] = json.dumps(messages)
+        model_attrs["ai.response.reasoning"] = "Duplicate legacy representation"
+        second = {**reasoning, "span_id": "second-summary", "attributes": {
+            **reasoning["attributes"], "sp.output": '{"text":"Checked availability"}',
+        }}
+        traces["messages"].append(second)
+        assert verify_dedicated_reasoning() == []
+        second["attributes"]["sp.output"] = '{"text":"Unrecorded summary"}'
+        errors = verify_dedicated_reasoning()
+        assert any("unexpected or repeated reasoning output" in error for error in errors)
+        assert all("Unrecorded summary" not in error for error in errors)
+        traces["messages"].pop()
+        assert any("missing reasoning children" in error for error in verify_dedicated_reasoning())
+
+        model_attrs["gen_ai.output.messages"] = '[{"role":"assistant","parts":[{"type":"text","content":"Offer found"}]}]'
+        model_attrs["ai.response.reasoning"] = "Fare comparison"
+        assert verify_dedicated_reasoning() == []
+        model_attrs["gen_ai.output.messages"] = original_messages
+        del model_attrs["ai.response.reasoning"]
+
+        reasoning["parent_span_id"] = "missing-generation"
+        assert any("no generating model parent" in error for error in verify_dedicated_reasoning())
+        reasoning["parent_span_id"] = "agent"
+        assert any("no generating model parent" in error for error in verify_dedicated_reasoning())
+        reasoning["parent_span_id"] = "generation"
+        reasoning["trace_id"] = "pay"
+        assert any("no generating model parent" in error for error in verify_dedicated_reasoning())
+        reasoning["trace_id"] = "messages"
+        reasoning["attributes"]["session.id"] = "other-session"
+        assert any("no generating model parent" in error for error in verify_dedicated_reasoning())
+        reasoning["attributes"]["session.id"] = "session-1"
+        reasoning["attributes"]["sp.output"] = '{"text":" "}'
+        assert any("no nonempty text" in error for error in verify_dedicated_reasoning())
+        traces["messages"].remove(reasoning)
+
     duplicate = _span("pay", "duplicate", "travel-agent", "POST /api/sessions/{sid}/pay", "SERVER", parent="web")
     traces["pay"].append(duplicate)
     assert any("Expected one agent pay SERVER span, found 2" in error
