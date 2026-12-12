@@ -16,11 +16,13 @@ See the [Blackbox documentation](https://docs.softprobe.ai/en/blackbox/) for set
 
 ## Observability from first principles
 
-A gigabyte of S3 Standard storage costs about two cents a month. Why throw away the details you could learn from?
+**Capture the whole session. Query on demand.** Blackbox keeps the full record in low-cost object storage. Looking up a session by ID and time range keeps the read focused as your archive grows.
+
+S3 Standard storage costs 2.3¢ per GB-month for the first 50 TB in US East (N. Virginia). [Amazon S3 pricing](https://aws.amazon.com/s3/pricing/)
 
 **What a gigabyte buys.** [TheLake](https://github.com/softprobe/thelake) is the open-source data lake that stores Blackbox sessions. In its December 8, 2026 benchmark, 32 writers stored 29,175,360 full-payload spans in 196.37 GB of compressed Parquet on Google Cloud Storage. At 160 spans per session, that’s about 1.1 MB per benchmark session. At the same density, 50 sessions would take about 54 MB. One gigabyte is more than 10 times that footprint. [TheLake benchmark and workload](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#1-sustained-full-payload-ingestion--single-session-read-1w-to-32w)
 
-The reference rate is 2.3¢ per GB-month for the first 50 TB in US East (N. Virginia). Use your actual retained bytes and estimate requests, transfer, ingestion, and query compute separately. [Amazon S3 pricing](https://aws.amazon.com/s3/pricing/) · [AWS pricing calculator assumptions](https://aws.amazon.com/calculator/calculator-assumptions/)
+**What a lookup reads.** In the same benchmark, a session lookup skipped more than 99% of Parquet files and returned all 160 spans in 396 ms at warm p50. [TheLake session-read benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#1-sustained-full-payload-ingestion--single-session-read-1w-to-32w)
 
 ## Query your sessions
 
