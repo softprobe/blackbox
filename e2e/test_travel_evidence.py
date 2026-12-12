@@ -175,9 +175,13 @@ def test_agent_session_verifies_messages_tool_results_and_issuance():
         traces["messages"].append(span)
     notification = _span(
         "pay", "issue", REST_SERVICE, f"POST {ISSUE}", "CLIENT", parent="rest",
-        request={"bookingId": "booking-1", "event": "TICKET_ISSUED"},
+        request={"bookingId": "booking-1", "event": "TICKET_ISSUED"}, response={"delivered": True},
     )
-    traces["pay"].append(notification)
+    authorization = _span(
+        "pay", "authorize", REST_SERVICE, f"POST {PAYMENT_AUTH}", "CLIENT", parent="rest",
+        request={"bookingId": "booking-1"}, response={"authorized": True},
+    )
+    traces["pay"].extend((notification, authorization))
     spans = [span for trace in traces.values() for span in trace]
     kwargs = {
         "session_id": "session-1",
@@ -201,6 +205,7 @@ def test_agent_session_verifies_messages_tool_results_and_issuance():
     traces["messages"][3]["attributes"]["gen_ai.operation.name"] = "chat"
     generation["attributes"].pop("gen_ai.output.messages")
     del notification["attributes"]["http.request.body.content"]
+    del authorization["attributes"]["http.response.body.content"]
     errors = verify_agent_session(spans, traces, **kwargs)
     assert any("AI API or instrumentation on REST span" in error for error in errors)
     assert any("Agent approve span agent must connect" in error for error in errors)
@@ -208,5 +213,6 @@ def test_agent_session_verifies_messages_tool_results_and_issuance():
     assert any("Agent approve span agent is missing the verified booking outcome" in error for error in errors)
     assert any("Agent pay span agent has no REST order verification descendant" in error for error in errors)
     assert any("incomplete input/output" in error for error in errors)
-    assert any("missing" in error.lower() and "TICKET_ISSUED" in error for error in errors)
+    assert any("TICKET_ISSUED evidence" in error for error in errors)
+    assert any(PAYMENT_AUTH in error and "response body" in error for error in errors)
     assert any("reasoning but none was captured" in error for error in errors)
