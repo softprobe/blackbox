@@ -20,7 +20,7 @@ def identifier(value: str) -> str:
 def utc_nanoseconds(value: str, *, allow_naive: bool = False) -> int:
     parts = re.fullmatch(
         r"([0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2})"
-        r"(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:[0-9]{2})?",
+        r"(?:[.,]([0-9]{1,9}))?(Z|[+-][0-9]{2}(?::?[0-9]{2})?)?",
         value,
     )
     if not parts or (not parts[3] and not allow_naive):
