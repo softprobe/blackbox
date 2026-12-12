@@ -51,6 +51,17 @@ jobs:
         env:
           BLACKBOX_IMAGE: softprobe/blackbox:sha-${{ github.sha }}
         run: make e2e
+      - name: Verify the Go and Rust SDK travel examples
+        env:
+          BLACKBOX_IMAGE: softprobe/blackbox:sha-${{ github.sha }}
+        run: |
+          for flavor in go rust; do
+            demo_image="demo-ota:classic-$flavor-sdk"
+            examples/ingestion/rest-sdk/build.sh "$flavor" "$demo_image"
+            CI=true uv run --no-project --with-requirements e2e/requirements.txt \
+              python examples/ingestion/rest-sdk/verify.py \
+                --blackbox-image "$BLACKBOX_IMAGE" --demo-image "$demo_image"
+          done
       - name: Export the tested Blackbox image
         if: github.event_name != 'pull_request'
         working-directory: dist/blackbox
