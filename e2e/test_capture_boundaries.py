@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import re
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import httpx
 import pytest
 
-from clients import AuthSession
+from clients import AuthSession, TheLakeClient, extract_spans_payload
 from conftest import BlackboxEnv
 from runtime import LiveCaptureHandle
 
@@ -135,6 +139,53 @@ def test_valid_agent_key_is_ingest_only(
         assert list_agents.status_code in (401, 403), (
             f"Expected 401/403 when Workspace Ingestion Key calls /api/agents, got {list_agents.status_code}"
         )
+
+
+def test_otlp_json_preserves_pi_array_attributes(
+    blackbox_env: BlackboxEnv,
+    auth_session: AuthSession,
+    thelake_client: TheLakeClient,
+) -> None:
+    payload = deepcopy(_MINIMAL_OTLP_TRACES_PAYLOAD)
+    span = payload["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    now = datetime.now(timezone.utc)
+    now_nanos = int(now.timestamp() * 1_000_000_000)
+    session_id = str(uuid4())
+    trace_id = uuid4().hex
+    span_id = uuid4().hex[:16]
+    span.update(
+        traceId=trace_id, spanId=span_id, name="pi.generation",
+        startTimeUnixNano=str(now_nanos), endTimeUnixNano=str(now_nanos + 1_000_000),
+        attributes=[
+            {"key": "sp.session.id", "value": {"stringValue": session_id}},
+            {"key": "gen_ai.response.finish_reasons",
+             "value": {"arrayValue": {"values": [{"stringValue": "toolUse"}]}}},
+            {"key": "sp.tool.call_names",
+             "value": {"arrayValue": {"values": [{"stringValue": "travel_search"}]}}},
+        ],
+    )
+    with httpx.Client(timeout=15.0) as client:
+        ingested = client.post(
+            blackbox_env.traces_endpoint,
+            headers={"Authorization": f"Bearer {auth_session.agent_api_key}"},
+            json=payload,
+        )
+        assert ingested.status_code == 200, ingested.text[:200]
+
+    window = {
+        "from_iso": (now - timedelta(seconds=5)).isoformat(),
+        "to_iso": (now + timedelta(seconds=5)).isoformat(),
+    }
+    thelake_client.poll_session_spans(session_id, **window)
+    stored = extract_spans_payload(thelake_client.get_trace_details(trace_id, **window))
+    assert len(stored) == 1 and stored[0]["span_id"] == span_id
+    attributes = stored[0]["attributes"]
+    for key, expected in (
+        ("gen_ai.response.finish_reasons", ["toolUse"]),
+        ("sp.tool.call_names", ["travel_search"]),
+    ):
+        value = attributes[key]
+        assert (json.loads(value) if isinstance(value, str) else value) == expected
 
 
 def test_grafana_tempo_connection_check(blackbox_env: BlackboxEnv) -> None:

@@ -1509,7 +1509,7 @@ fn decode_otlp_logs_value(mut root: Value) -> serde_json::Result<ExportLogsServi
                                 }) {
                                     lr_obj.remove("body");
                                 } else if let Some(b) = lr_obj.get_mut("body") {
-                                    normalize_json_any_val(b, false);
+                                    normalize_json_any_val(b);
                                 }
                                 if let Some(attrs) = lr_obj.get_mut("attributes") {
                                     normalize_json_kvs(attrs);
@@ -1645,62 +1645,136 @@ fn normalize_json_kvs(attrs: &mut Value) {
         let Some(obj) = item.as_object_mut() else {
             continue;
         };
-        let empty = match obj.get("value") {
-            None | Some(Value::Null) => true,
-            Some(Value::Object(m)) => m.is_empty(),
-            _ => false,
-        };
-        if empty {
-            obj.insert("value".to_string(), json!({"stringValue": ""}));
-            continue;
-        }
-        if let Some(v) = obj.get_mut("value") {
-            normalize_json_any_val(v, false);
-        }
+        let value = obj.entry("value").or_insert(Value::Null);
+        normalize_json_any_val(value);
     }
 }
 
-fn normalize_json_any_val(val: &mut Value, derived: bool) {
+fn normalize_json_any_val(val: &mut Value) {
+    if let Some(inner) = val
+        .as_object_mut()
+        .filter(|map| map.len() == 1)
+        .and_then(|map| map.remove("value"))
+    {
+        *val = inner;
+    }
+    if val.is_null() || val.as_object().is_some_and(serde_json::Map::is_empty) {
+        *val = json!({"stringValue": ""});
+        return;
+    }
     let Some(map) = val.as_object_mut() else {
         return;
     };
-    if map.is_empty() {
-        return;
-    }
-    if let Some(int_v) = map.get_mut("intValue") {
-        if derived {
-            if let Some(s) = int_v.as_str().and_then(|s| s.parse::<i64>().ok()) {
-                *int_v = Value::Number(s.into());
+    if let Some(bytes_value) = map.get_mut("bytesValue") {
+        let bytes = match bytes_value {
+            Value::String(raw) => {
+                let encoded = raw.trim();
+                STANDARD
+                    .decode(encoded)
+                    .or_else(|_| STANDARD_NO_PAD.decode(encoded))
+                    .or_else(|_| URL_SAFE.decode(encoded))
+                    .or_else(|_| URL_SAFE_NO_PAD.decode(encoded))
+                    .ok()
             }
-        } else if let Some(n) = int_v.as_i64() {
-            *int_v = Value::String(n.to_string());
-        } else if let Some(u) = int_v.as_u64() {
-            *int_v = Value::String(u.to_string());
+            Value::Array(raw) => raw
+                .iter()
+                .map(|value| value.as_u64().and_then(|byte| u8::try_from(byte).ok()))
+                .collect(),
+            _ => None,
+        };
+        if let Some(bytes) = bytes {
+            *bytes_value = Value::String(STANDARD.encode(bytes));
         }
     }
-    if let Some(bv) = map.get_mut("bytesValue") {
-        if let Some(s) = bv.as_str() {
-            if let Ok(bytes) = STANDARD
-                .decode(s.trim())
-                .or_else(|_| STANDARD_NO_PAD.decode(s.trim()))
-                .or_else(|_| URL_SAFE.decode(s.trim()))
-                .or_else(|_| URL_SAFE_NO_PAD.decode(s.trim()))
-            {
-                *bv = Value::Array(bytes.into_iter().map(Value::from).collect());
-            }
-        }
-    }
-    if let Some(arr) = map
+    if let Some(items) = map
         .get_mut("arrayValue")
-        .and_then(|a| a.get_mut("values"))
+        .and_then(|array| array.get_mut("values"))
         .and_then(Value::as_array_mut)
     {
-        for el in arr {
-            normalize_json_any_val(el, true);
-            if el.as_object().is_some_and(|m| !m.contains_key("value")) {
-                let inner = std::mem::replace(el, Value::Null);
-                *el = json!({"value": inner});
-            }
+        for item in items {
+            normalize_json_any_val(item);
         }
+    }
+    if let Some(items) = map
+        .get_mut("kvlistValue")
+        .and_then(|list| list.get_mut("values"))
+    {
+        normalize_json_kvs(items);
+    }
+}
+
+#[cfg(test)]
+mod otlp_json_tests {
+    use super::*;
+
+    #[test]
+    fn pi_tool_and_finish_reasons_survive_the_http_json_bridge() {
+        let body = json!({
+            "resourceSpans": [{"scopeSpans": [{"spans": [{
+                "traceId": "1202030405060708090a0b0c0d0e0f10",
+                "spanId": "1202030405060708",
+                "name": "pi.generation",
+                "attributes": [
+                    {"key": "gen_ai.response.finish_reasons",
+                     "value": {"arrayValue": {"values": [{"stringValue": "toolUse"}]}}},
+                    {"key": "sp.tool.call_names",
+                     "value": {"arrayValue": {"values": [{"value": {"stringValue": "travel_search"}}]}}}
+                ]
+            }]}]}]
+        });
+
+        let decoded = decode_otlp_traces_json(body.to_string().as_bytes()).unwrap();
+        let attributes = &decoded.resource_spans[0].scope_spans[0].spans[0].attributes;
+        for (attribute, expected) in attributes.iter().zip(["toolUse", "travel_search"]) {
+            let Some(any_value::Value::ArrayValue(array)) = attribute
+                .value
+                .as_ref()
+                .and_then(|value| value.value.as_ref())
+            else {
+                panic!("Expected {} to be an array", attribute.key);
+            };
+            assert_eq!(
+                array.values[0].value,
+                Some(any_value::Value::StringValue(expected.into()))
+            );
+        }
+        assert_eq!(attributes.len(), 2);
+    }
+
+    #[test]
+    fn structured_log_body_keeps_base64_and_legacy_byte_arrays() {
+        let body = json!({
+            "resourceLogs": [{"scopeLogs": [{"logRecords": [{
+                "body": {"kvlistValue": {"values": [{"key": "telemetry", "value": {
+                    "arrayValue": {"values": [{"bytesValue": "AAEC"}, {"bytesValue": [3, 4]}]}
+                }}]}}
+            }]}]}]
+        });
+
+        let decoded = decode_otlp_logs_value(body).unwrap();
+        let record = &decoded.resource_logs[0].scope_logs[0].log_records[0];
+        let Some(any_value::Value::KvlistValue(fields)) =
+            record.body.as_ref().and_then(|body| body.value.as_ref())
+        else {
+            panic!("Expected a structured log body");
+        };
+        let Some(any_value::Value::ArrayValue(array)) = fields.values[0]
+            .value
+            .as_ref()
+            .and_then(|value| value.value.as_ref())
+        else {
+            panic!("Expected the log body field to be an array");
+        };
+        assert_eq!(
+            array
+                .values
+                .iter()
+                .map(|item| item.value.clone())
+                .collect::<Vec<_>>(),
+            [
+                Some(any_value::Value::BytesValue(vec![0, 1, 2])),
+                Some(any_value::Value::BytesValue(vec![3, 4]))
+            ]
+        );
     }
 }
