@@ -57,7 +57,16 @@ browser telemetry, and looks for a linked sandbox authorization and a
 business journey, including health checks, status polls, and ingest traffic,
 fail the evidence check.
 
-## Verify a captured agent flavor
+## Verify a captured session
+
+The verification command waits for the same committed span, payload, and replay checks used by the automated classic capture test. To repeat the classic verification while the captured session is still available, use its JSON result from `e2e/.cache/session-verification/`. The result carries the synthetic journey expectations recorded by the browser driver.
+
+```sh
+uv run --no-project --with-requirements e2e/requirements.txt python e2e/verify_session.py \
+  --url "$QUERY_URL" --flavor classic --journey-file "$JOURNEY_RESULT"
+```
+
+### Verify an agent flavor
 
 Launch the [v3.0.0 agent image recipe](https://github.com/softprobe/demo-ota/releases/tag/v3.0.0)
 with its model provider and a Blackbox overlay that captures approval and payment. Drive search,
@@ -74,7 +83,7 @@ uv run --no-project --with-requirements e2e/requirements.txt python e2e/verify_s
   --confirmation "$CONFIRMATION" --from-airport LHR --to-airport CDG
 ```
 
-Use `langgraph-py` or `google-adk-py` for the corresponding image. Add
+Use `langgraph-py` or `google-adk-py` for the corresponding image. Pass the image and digest with `--image` to identify the artifact in the JSON result. Add
 `--expect-reasoning` when the model exposes reasoning for the run. The verifier
 queries committed spans and replay and requires causal browser, agent, and REST
 paths, tool inputs and outputs, model messages, and business payloads. Each
