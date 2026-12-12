@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+
+exec php -S "127.0.0.1:${SERVER_PORT:-8081}" /opt/blackbox-php/capture.php
