@@ -20,7 +20,7 @@ from functools import cache
 from typing import Any, Literal, Mapping
 
 import httpx
-from playwright.sync_api import BrowserContext, Route
+from playwright.sync_api import BrowserContext, Response, Route
 
 from travel_journey import (
     BODY_ROUTES,
@@ -264,9 +264,9 @@ def prepare_web_record_bundle(cache_dir: Path) -> Path:
     return prepare_web_record_assets(cache_dir).module
 
 
-def wait_for_http_ready(url: str, *, timeout_s: float = 150.0) -> None:
-    """Poll until the demo HTTP server responds with HTTP 200 on /index.html."""
-    target_url = f"{url.rstrip('/')}/index.html"
+def wait_for_http_ready(url: str, *, path: str = "/index.html", timeout_s: float = 150.0) -> None:
+    """Poll until the HTTP readiness endpoint responds with HTTP 200."""
+    target_url = f"{url.rstrip('/')}{path}"
     deadline = time.monotonic() + timeout_s
     last_error: str | None = None
     with httpx.Client(timeout=5.0) as client:
@@ -444,6 +444,7 @@ def run_browser_journey(
     agent_api_key: str,
     web_record_bundle: Path,
     html_assets: WebRecordAssets | None = None,
+    export_statuses: list[int] | None = None,
     exercise_otlp_retry: bool = False,
 ) -> BrowserJourneyResult:
     """Drive the complete Travel OTA journey with the real browser recorder."""
@@ -483,6 +484,14 @@ def run_browser_journey(
                 else:
                     _install_html_recorder(context, app_origin, html_assets, record_options)
                 page = context.new_page()
+                if export_statuses is not None:
+                    export_statuses.clear()
+
+                    def collect_status(response: Response) -> None:
+                        if response.url == traces_endpoint and response.request.method == "POST":
+                            export_statuses.append(response.status)
+
+                    page.on("response", collect_status)
                 try:
                     try:
                         result = drive_classic_journey(page, app_origin)

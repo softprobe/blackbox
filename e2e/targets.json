@@ -36,6 +36,44 @@
         "graph-geometry",
         "mcp-query"
       ]
+    },
+    {
+      "id": "demo-ota-managed-staging",
+      "env": "staging",
+      "stack": "demo-ota-v3-classic-managed",
+      "status": "active",
+      "description": "Published classic Travel OTA session via direct and Collector OTLP to Managed Cloud staging",
+      "runner": {
+        "command": "uv",
+        "script": "e2e/verify_managed_session.py",
+        "args": [
+          "run",
+          "--no-project",
+          "--with-requirements",
+          "e2e/requirements.txt",
+          "python",
+          "e2e/verify_managed_session.py",
+          "--url",
+          "https://explorer-staging.softprobe.ai/api/thelake"
+        ]
+      },
+      "preflight": {
+        "commands": [
+          "uv",
+          "docker",
+          "node",
+          "npm",
+          "git",
+          "tar"
+        ]
+      },
+      "invariants": [
+        "otlp-acknowledgement",
+        "session-correlation",
+        "travel-payloads",
+        "payload-redaction",
+        "browser-replay"
+      ]
     }
   ]
 }

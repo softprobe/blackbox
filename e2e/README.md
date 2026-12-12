@@ -39,7 +39,7 @@ uv run --no-project --with-requirements e2e/requirements.txt python -m pytest e2
 node --test e2e/web-record-package.test.mjs
 ```
 
-The live run pulls public Docker images when missing and downloads the official OBI v1.0.0 binary from GitHub. The release candidate builds `@softprobe/web-record` and `@softprobe/tracing` from the [pinned public SDK commit](https://github.com/softprobe/softprobe-js/commit/3d8058a571d316f6a08fa49ba73a5ce9f04e5182) to exercise the fast-navigation fix. Set `WEB_RECORD_VERSION` to test an npm release or `WEB_RECORD_TARBALL_DIR` to test local package tarballs. Node dependencies and capture caches are local to `e2e/`. Startup failures leave redacted Docker diagnostics under `e2e/.cache/diagnostics/`.
+The live run pulls public Docker images when missing and downloads the official OBI v1.0.0 binary from GitHub. The release candidate builds `@softprobe/web-record` and `@softprobe/tracing` from the [pinned public SDK commit](https://github.com/softprobe/softprobe-js/commit/115f4c4762b9da2a8e41e0b07b51c8c52844b0a2) to exercise the fast-navigation fix. Set `WEB_RECORD_VERSION` to test an npm release or `WEB_RECORD_TARBALL_DIR` to test local package tarballs. Node dependencies and capture caches are local to `e2e/`. Startup failures leave redacted Docker diagnostics under `e2e/.cache/diagnostics/`.
 
 The automated fixture is the digest-pinned
 `docker.io/softprobe/demo-ota:v3.0.0-classic` image. The browser test runs the
@@ -67,6 +67,17 @@ browser telemetry, and looks for a linked sandbox authorization and a
 `TICKET_ISSUED` notification for the same booking. HTTP traces unrelated to the
 business journey, including health checks, status polls, and ingest traffic,
 fail the evidence check.
+
+## Verify a Managed Cloud session
+
+Provide a test workspace's `INGESTION_KEY` and a separate authenticated `BLACKBOX_API_KEY` for queries. Use the [documented OTLP base URL](https://docs.softprobe.ai/en/blackbox/configuration#send-telemetry) through its owning deployment. The command below uses the staging deployment. It drives new synthetic classic trips directly to the staging endpoint and via an OpenTelemetry Collector. Both paths verify committed business payloads, correlation, masked browser actions and replay.
+
+```sh
+CI=true python3 e2e/verify_target.py --target demo-ota-managed-staging --dry-run --json
+CI=true python3 e2e/verify_target.py --target demo-ota-managed-staging
+```
+
+Each trip prints its session ID, UTC bounds, browser acknowledgement statuses and the shared verifier's evidence errors. Use `--transport direct` or `--transport collector` with `e2e/verify_managed_session.py` to repeat one path.
 
 ## Verify a captured session
 
