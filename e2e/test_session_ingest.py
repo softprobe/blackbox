@@ -30,8 +30,8 @@ def test_session_ingest_correlates_spans_in_thelake(
         thelake_client, sid, journey.from_iso, journey.to_iso,
         partial(check_classic_spans, journey),
     )
-    if browser_setup == "module" and journey.otlp_search_export_statuses != (200, 200):
-        checked.errors.append("Blackbox did not accept both copies of the browser search packet")
+    if browser_setup == "module" and journey.otlp_order_export_statuses != (200, 200):
+        checked.errors.append("Blackbox did not accept both copies of the browser order lookup packet")
     report = json.dumps({
         "image": CLASSIC_OTA_IMAGE,
         "flavor": "classic",

@@ -27,8 +27,8 @@ from travel_journey import (
     BROWSER_SERVICE,
     CLASSIC_OTA_IMAGE,
     ISSUE,
+    ORDER,
     PAYMENT_AUTH,
-    SEARCH,
     BrowserJourneyResult,
     SearchUnavailable,
     drive_classic_journey,
@@ -403,10 +403,10 @@ def _install_html_recorder(
     context.route(re.compile(rf"^{re.escape(app_origin)}/[^/]+\.html(?:\?.*)?$"), inject_script)
 
 
-def _drop_search_export_acknowledgement(
+def _drop_order_export_acknowledgement(
     context: BrowserContext, endpoint: str,
 ) -> list[int]:
-    search_path = SEARCH.encode()
+    order_path = ORDER.encode()
     accepted: list[int] = []
     first_payload_hash: bytes | None = None
 
@@ -416,7 +416,7 @@ def _drop_search_export_acknowledgement(
             route.continue_()
             return
         packet = route.request.post_data_buffer or b""
-        if search_path not in packet or b"softprobe.http.body.capture" not in packet:
+        if order_path not in packet or b"softprobe.http.body.capture" not in packet:
             route.continue_()
             return
         fingerprint = sha256(packet).digest()
@@ -474,7 +474,7 @@ def run_browser_journey(
             for attempt in range(3):
                 context = browser.new_context(permissions=["local-network-access"])
                 accepted_exports = (
-                    _drop_search_export_acknowledgement(context, traces_endpoint)
+                    _drop_order_export_acknowledgement(context, traces_endpoint)
                     if exercise_otlp_retry
                     else []
                 )
@@ -497,7 +497,7 @@ def run_browser_journey(
                         "() => window.__softprobeSession?.uploadStatus === 'uploaded'",
                         timeout=45_000,
                     )
-                    return replace(result, otlp_search_export_statuses=tuple(accepted_exports))
+                    return replace(result, otlp_order_export_statuses=tuple(accepted_exports))
                 finally:
                     context.close()
         finally:
