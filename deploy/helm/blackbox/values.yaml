@@ -1,0 +1,50 @@
+image:
+  repository: softprobe/blackbox
+  # Set to the tag of a Blackbox image available to the cluster.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+topology: all
+
+catalog:
+  type: sqlite
+  workspaceScope: isolated
+  # PostgreSQL only. The Secret must have a dsn key.
+  existingSecret: ""
+  metadataSchema: telemetry
+
+storage:
+  type: filesystem
+  bucket: ""
+  prefix: ""
+  region: us-east-1
+  endpoint: ""
+  existingSecret: ""
+
+persistence:
+  existingClaim: ""
+  # Empty uses the default storage class.
+  storageClassName: ""
+  accessMode: ReadWriteOnce
+  size: 10Gi
+
+auth:
+  mode: local
+  existingSecret: ""
+
+roles:
+  all:
+    replicas: 1
+    resources: {}
+  query:
+    replicas: 1
+    resources: {}
+  ingest:
+    replicas: 1
+    resources: {}
+  maintenance:
+    replicas: 1
+    resources: {}
+  session-summary:
+    replicas: 1
+    resources: {}

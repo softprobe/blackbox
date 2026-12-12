@@ -1,0 +1,183 @@
+{{- $roles := list "all" -}}
+{{- if eq .Values.topology "split" -}}
+  {{- $roles = list "query" "ingest" "maintenance" "session-summary" -}}
+{{- end -}}
+{{- $root := . -}}
+{{- $base := include "blackbox.name" . -}}
+{{- $volume := include "blackbox.needsVolume" . -}}
+{{- $postgres := eq .Values.catalog.type "postgres" -}}
+{{- range $role := $roles }}
+  {{- $workload := index $root.Values.roles $role }}
+  {{- if gt (int $workload.replicas) 0 }}
+    {{- $name := ternary $base (printf "%s-%s" $base $role) (eq $role "all") }}
+    {{- $labels := include "blackbox.selector" (dict "root" $root "role" $role) }}
+    {{- $ui := has $role (list "all" "query") }}
+    {{- $runtimeRoles := ternary "query,admin,mcp,ui" $role (eq $role "query") }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  replicas: {{ $workload.replicas }}
+  {{- if and $volume (ne $root.Values.persistence.accessMode "ReadWriteMany") }}
+  strategy:
+    type: Recreate
+  {{- else if not $postgres }}
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $root.Template.BasePath "/configmap.yaml") $root | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: blackbox
+          image: {{ printf "%s:%s" $root.Values.image.repository $root.Values.image.tag | quote }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          {{- if $postgres }}
+          command: ["/bin/sh", "-eu", "-c"]
+          args:
+            - |
+              test -s /etc/blackbox/catalog/dsn
+              umask 077
+              cat /etc/blackbox/config/blackbox.yaml > "$CONFIG_FILE"
+              printf '%s\n' '  metadata_path: |-' >> "$CONFIG_FILE"
+              sed 's/^/    /' /etc/blackbox/catalog/dsn >> "$CONFIG_FILE"
+              exec /app/bin/blackbox serve --roles "$1"
+            - blackbox
+            - {{ $runtimeRoles | quote }}
+          {{- else }}
+          command: ["/app/bin/blackbox"]
+          args: ["serve", "--roles", {{ $runtimeRoles | quote }}]
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8090
+          {{- with $root.Values.auth.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ . | quote }}
+          {{- end }}
+          env:
+            - name: CONFIG_FILE
+              value: {{ ternary "/tmp/blackbox.yaml" "/etc/blackbox/config/blackbox.yaml" $postgres }}
+            - name: AUTH_MODE
+              value: {{ $root.Values.auth.mode | quote }}
+            - name: SOFTPROBE_LISTEN_ADDR
+              value: {{ ternary "off" "0.0.0.0:8090" $ui | quote }}
+            - name: SOFTPROBE_BLACKBOX_UI_LISTEN_ADDR
+              value: {{ ternary "0.0.0.0:8090" "off" $ui | quote }}
+            - name: SOFTPROBE_THELAKE_LISTEN_ADDR
+              value: "off"
+            - name: SOFTPROBE_GRPC_DISABLE
+              value: "1"
+          {{- with $root.Values.storage.existingSecret }}
+            {{- $secret := . }}
+            {{- $storage := $root.Values.storage.type }}
+            {{- $keys := list }}
+            {{- if eq $storage "gcs" }}
+              {{- $keys = list "GCS_HMAC_ACCESS_KEY_ID" "GCS_HMAC_SECRET" }}
+            {{- else if ne $storage "filesystem" }}
+              {{- $keys = list "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_SESSION_TOKEN" }}
+            {{- end }}
+            {{- range $key := $keys }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret | quote }}
+                  key: {{ $key }}
+                  {{- if eq $key "AWS_SESSION_TOKEN" }}
+                  optional: true
+                  {{- end }}
+            {{- end }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/blackbox/config
+              readOnly: true
+            {{- if $postgres }}
+            - name: catalog
+              mountPath: /etc/blackbox/catalog
+              readOnly: true
+            {{- end }}
+            {{- if $volume }}
+            - name: data
+              mountPath: /var/lib/blackbox
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /ready
+              port: http
+            failureThreshold: 30
+            periodSeconds: 5
+            timeoutSeconds: 35
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            timeoutSeconds: 35
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            timeoutSeconds: 5
+          {{- with $workload.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $base }}-config
+        {{- if $postgres }}
+        - name: catalog
+          secret:
+            secretName: {{ $root.Values.catalog.existingSecret | quote }}
+            items:
+              - key: dsn
+                path: dsn
+        {{- end }}
+        {{- if $volume }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-data" $base) $root.Values.persistence.existingClaim | quote }}
+        {{- end }}
+    {{- if or $ui (eq $role "ingest") }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  selector:
+    {{- $labels | nindent 4 }}
+  ports:
+    - name: http
+      port: 8090
+      targetPort: http
+    {{- end }}
+  {{- end }}
+{{- end }}
