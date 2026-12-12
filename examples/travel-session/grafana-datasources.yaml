@@ -1,0 +1,12 @@
+apiVersion: 1
+datasources:
+  - name: Blackbox Tempo
+    uid: blackbox-tempo
+    type: tempo
+    access: proxy
+    url: ${BLACKBOX_QUERY_URL}
+  - name: Blackbox Loki
+    uid: blackbox-loki
+    type: loki
+    access: proxy
+    url: ${BLACKBOX_QUERY_URL}

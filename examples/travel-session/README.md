@@ -27,11 +27,34 @@ For an authenticated server, use the correct query URL and a [workspace query cr
 
 Compare the returned span IDs and request and response payloads with **Graph** in Explorer. Open `POST /api/flights/payandissue` and use its trace ID to find the correlated issuance notification when outbound capture recorded it.
 
-## MCP and Grafana
+## MCP
 
 Connect [Blackbox MCP](https://docs.softprobe.ai/en/blackbox/query/mcp), then ask the agent to open this session and find the search, booking and pay-and-issue spans. Give it the session ID and UTC window. Ask it to report the trace and span IDs and the captured result for each step.
 
-In [Grafana with the Blackbox Tempo data source](https://docs.softprobe.ai/en/blackbox/query/grafana), use the same UTC window and open the pay-and-issue trace ID directly. To find the demo backend by service, use TraceQL `{ resource.service.name = "travel-ota" }`. If you also collected the demo's application logs, search with LogQL `{service_name="travel-ota"}` and follow the trace ID on the relevant record.
+## Grafana
+
+Mount [grafana-datasources.yaml](grafana-datasources.yaml) at `/etc/grafana/provisioning/datasources/blackbox.yaml` in Grafana 12.3. Set `BLACKBOX_QUERY_URL` in Grafana’s environment to the Blackbox query URL reachable from its server, such as `http://blackbox:8090` on a shared Docker network. For an authenticated deployment, add a custom `Authorization: Bearer <WORKSPACE_API_KEY>` header to each data source. [Grafana guide](https://docs.softprobe.ai/en/blackbox/query/grafana)
+
+To collect the Java demo’s application logs, attach the OpenTelemetry Java agent v2.14.0 to the plain classic demo with `APP_JAVA_OPTS=-javaagent:/opt/javaagent.jar` and mount the JAR at that path. Set `OTEL_SERVICE_NAME=travel-ota`, `OTEL_EXPORTER_OTLP_ENDPOINT=http://blackbox:4318`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, `OTEL_LOGS_EXPORTER=otlp`, `OTEL_INSTRUMENTATION_LOGBACK_APPENDER_ENABLED=true`, and `OTEL_METRICS_EXPORTER=none`. Set `OTEL_TRACES_EXPORTER=otlp` when the Java agent supplies the backend spans. If you already capture those spans with another instrument, use its log integration or run this example in a fresh instance with the Java agent supplying both signals.
+
+Complete the booking and open Grafana Explore with the session’s UTC time window:
+
+1. In **Blackbox Tempo**, run TraceQL `{ resource.service.name = "travel-ota" }` and open the pay-and-issue trace.
+2. In **Blackbox Loki**, run LogQL `{service_name="travel-ota"} |= "processing payment"`. Compare the log’s trace and span IDs with the payment operation in Blackbox.
+
+For direct requests, set `FROM_SECONDS` and `TO_SECONDS` to the UTC window boundaries in Unix seconds and use the same query URL, adding an authorization header for a scoped deployment:
+
+```sh
+curl -fsS "$BLACKBOX_URL/api/echo"
+curl -fsS --get "$BLACKBOX_URL/api/search" \
+  --data-urlencode 'q={ resource.service.name = "travel-ota" }' \
+  --data-urlencode "start=$FROM_SECONDS" --data-urlencode "end=$TO_SECONDS"
+curl -fsS --get "$BLACKBOX_URL/loki/api/v1/query_range" \
+  --data-urlencode 'query={service_name="travel-ota"} |= "processing payment"' \
+  --data-urlencode "start=${FROM_SECONDS}000000000" --data-urlencode "end=${TO_SECONDS}000000000"
+```
+
+The Tempo connection test expects `echo`. The trace search should include the pay-and-issue trace ID and the log query should include the demo’s payment log in the same time window.
 
 ## Export the session from DuckLake
 

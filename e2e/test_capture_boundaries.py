@@ -137,6 +137,14 @@ def test_valid_agent_key_is_ingest_only(
         )
 
 
+def test_grafana_tempo_connection_check(blackbox_env: BlackboxEnv) -> None:
+    with httpx.Client(timeout=15.0) as client:
+        for base_url in {blackbox_env.explorer_url, blackbox_env.thelake_url}:
+            response = client.get(f"{base_url.rstrip('/')}/api/echo")
+            assert response.status_code == 200, response.text
+            assert response.text == "echo"
+
+
 def test_thelake_cors_preflight_allows_browser_origin(
     blackbox_env: BlackboxEnv,
 ) -> None:
