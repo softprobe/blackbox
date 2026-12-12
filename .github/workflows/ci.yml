@@ -3,7 +3,7 @@ name: Blackbox CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, feat/rc]
   schedule:
     - cron: '23 6 * * *'
   workflow_dispatch:
@@ -75,5 +75,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: blackbox-e2e-diagnostics
-          path: e2e/test-results
+          path: |
+            e2e/test-results
+            e2e/.cache/diagnostics/*.log
+          include-hidden-files: true
           if-no-files-found: ignore
