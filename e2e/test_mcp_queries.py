@@ -136,6 +136,32 @@ def test_mcp_queries_match_ingested_session(
         for s in searched_spans
     ), f"Expected the flight search server span in MCP search_spans for {target_trace_id}"
 
+    search_span = next(
+        span for span in thelake_spans
+        if span.get("trace_id") == target_trace_id
+        and span.get("service_name") == REST_SERVICE
+        and "/api/flights/search" in str(span.get("name") or "")
+        and span.get("status_code") in {"OK", "UNSET"}
+    )
+    filters = {
+        "from_time": captured_session.from_iso,
+        "to_time": captured_session.to_iso,
+        "session_id": sid,
+        "trace_id": target_trace_id,
+        "name": search_span["name"],
+        "service": REST_SERVICE,
+        "status": search_span["status_code"].lower(),
+    }
+    matches = mcp_client.call_tool("search_spans", filters)["items"]
+    assert any(span["span_id"] == search_span["span_id"] for span in matches)
+    for field, value in (
+        ("name", "no such span name"),
+        ("service", "no-such-service"),
+        ("status", "error"),
+    ):
+        result = mcp_client.call_tool("search_spans", {**filters, field: value})
+        assert result["items"] == [], f"search_spans ignored the {field} filter"
+
     trace_tags_payload = mcp_client.call_tool(
         "list_trace_tags", {"from_time": from_time, "to_time": to_time}
     )
