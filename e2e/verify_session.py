@@ -28,7 +28,12 @@ def main() -> int:
     try:
         window = {"from_iso": args.from_iso, "to_iso": args.to_iso}
         spans = client.search_session_spans(args.session_id, **window)
-        trace_ids = sorted({span["trace_id"] for span in spans if span.get("trace_id")})
+        # Replay batches can appear in span search with their own IDs. They
+        # are retrieved from the recording endpoint, not trace detail.
+        trace_ids = sorted({
+            span["trace_id"] for span in spans
+            if span.get("trace_id") and span.get("name") != "softprobe.web.recording"
+        })
         traces = {
             tid: extract_spans_payload(client.get_trace_details(tid, **window))
             for tid in trace_ids
