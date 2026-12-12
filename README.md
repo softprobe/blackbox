@@ -27,7 +27,9 @@ S3 Standard storage costs 2.3¢ per GB-month for the first 50 TB in US East (N. 
 
 ## Query your sessions
 
-Start in [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/query/explorer) to find sessions and run SQL. For traces and logs, use Grafana with TraceQL and LogQL. Query the DuckLake catalog directly from DuckDB or use a DuckLake connector for Spark, Trino, or DataFusion. For Iceberg engines, follow the [Iceberg catalog guide](https://docs.softprobe.ai/en/blackbox/query/iceberg) to query existing files in place. See [Query your sessions](https://docs.softprobe.ai/en/blackbox/#query-your-sessions) for engine-specific connection paths.
+Open [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/query/explorer) to find sessions and run SQL. Ask your coding agent to query sessions with [MCP](https://docs.softprobe.ai/en/blackbox/query/mcp), or connect scripts and internal tools with the [HTTP API](https://docs.softprobe.ai/en/blackbox/query/http-api).
+
+For traces and logs, use Grafana with TraceQL and LogQL. Query the DuckLake catalog directly from DuckDB or use a DuckLake connector for Spark, Trino, or DataFusion. For Iceberg engines, follow the [Iceberg catalog guide](https://docs.softprobe.ai/en/blackbox/query/iceberg) to query existing files in place. See [Query your sessions](https://docs.softprobe.ai/en/blackbox/#query-your-sessions) for engine-specific connection paths.
 
 Already instrumented? [Send OTLP directly](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-directly) or [forward with a Collector](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-with-collector).
 
