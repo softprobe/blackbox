@@ -1,0 +1,232 @@
+--- a/services/travel-ota-go/go.mod
++++ b/services/travel-ota-go/go.mod
+@@ -1,3 +1,35 @@
+ module example.com/travel-ota-go
+
+-go 1.23
++go 1.26.0
++
++toolchain go1.26.12
++
++require (
++	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
++	go.opentelemetry.io/otel v1.48.0
++	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.48.0
++	go.opentelemetry.io/otel/sdk v1.48.0
++	go.opentelemetry.io/otel/trace v1.48.0
++)
++
++require (
++	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
++	github.com/cespare/xxhash/v2 v2.3.0 // indirect
++	github.com/felixge/httpsnoop v1.1.0 // indirect
++	github.com/go-logr/logr v1.4.4 // indirect
++	github.com/go-logr/stdr v1.2.2 // indirect
++	github.com/google/uuid v1.6.0 // indirect
++	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
++	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
++	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0 // indirect
++	go.opentelemetry.io/otel/log v1.48.0 // indirect
++	go.opentelemetry.io/otel/metric v1.48.0 // indirect
++	go.opentelemetry.io/proto/otlp v1.11.0 // indirect
++	golang.org/x/net v0.63.0 // indirect
++	golang.org/x/sys v0.50.0 // indirect
++	golang.org/x/text v0.44.0 // indirect
++	google.golang.org/genproto/googleapis/api v0.0.0-20261202194610-22e8acf14972 // indirect
++	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972 // indirect
++	google.golang.org/grpc v1.85.0 // indirect
++	google.golang.org/protobuf v1.36.12 // indirect
++)
+--- /dev/null
++++ b/services/travel-ota-go/go.sum
+@@ -0,0 +1,63 @@
++github.com/cenkalti/backoff/v7 v7.0.3 h1:oJlXCmDgfNcGYViwioz1cZ1kHebejP4OLfJ/gqMQVWA=
++github.com/cenkalti/backoff/v7 v7.0.3/go.mod h1:qcKBGwsu4hpxHtQ8tWYsQ+ifzx2+sS+Xx/3jfe30lI8=
++github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
++github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
++github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeORc=
++github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
++github.com/go-logr/logr v1.2.2/go.mod h1:jdQByPbusPIv2/zmleS9BjJVeZ6kBagPoEUsqbVz/1A=
++github.com/go-logr/logr v1.4.4 h1:tG4xh9yMsRCAiodLVTxyrkzSZ9+o0L1Kg/+cPVcbP/8=
++github.com/go-logr/logr v1.4.4/go.mod h1:9T104GzyrTigFIr8wt5mBrctHMim0Nb2HLGrmQ40KvY=
++github.com/go-logr/stdr v1.2.2 h1:hSWxHoqTgW2S2qGc0LTAI563KZ5YKYRhT3MFKZMbjag=
++github.com/go-logr/stdr v1.2.2/go.mod h1:mMo/vtBO5dYbehREoey6XUKy/eSumjCCveDpRre4VKE=
++github.com/golang/protobuf v1.5.4 h1:i7eJL8qZTpSEXOPTxNKhASYpMn+8e5Q6AdndVa1dWek=
++github.com/golang/protobuf v1.5.4/go.mod h1:lnTiLA8Wa4RWRcIUkrtSVa5nRhsEGBg48fD6rSs7xps=
++github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
++github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
++github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
++github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
++github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 h1:vzlTzzi4tHLa/JQdIE5LeXw6SEX5EVVhq/VPqKHnKOk=
++github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0/go.mod h1:FHXQZnW5pA0txiMr3jApv9uNJzZ+7mYZd+u+PPenCFU=
++github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
++github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
++go.opentelemetry.io/auto/sdk v1.2.2 h1:ErNn7NW2t1F9CFBLb9iyPMyLRbcEd07l5m/StCe9AEE=
++go.opentelemetry.io/auto/sdk v1.2.2/go.mod h1:Ca3X8ec6gdTYjAirla//dnp05ECtQPfN4Ut74OJLVsQ=
++go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0 h1:WE8m2HQ/GJ4YrD6Czhz2SD8mk+pw3MDW6auqxuWZKb0=
++go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0/go.mod h1:2YNorYTbKlfeMUPprpE1dtb9A2xcxD52UebsYJRVY1w=
++go.opentelemetry.io/otel v1.48.0 h1:+B+p9J2Mt8jNFzbQddQzBt5dcwIzjYZVeRE1pPaTI6Y=
++go.opentelemetry.io/otel v1.48.0/go.mod h1:eZOWPvdtyhR+5xJ4z53+JXD94Kb6ulSVbRYF5s3Ez9s=
++go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0 h1:CuXLX0J8TrokZ6C1XmBYlJgQzVl2GTtMcY5jE23t/hg=
++go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0/go.mod h1:OyW2/YjD4TPITIypYuWhLzJ7ko8A9NBPWfxUp36FPr8=
++go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.48.0 h1:VU+LgQ5ZCS4JUr8xFjkSDRHVGgtbP8uKDG1XiQvwFFg=
++go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.48.0/go.mod h1:/XhwmD+kqbGuJZrNYKdkuP6ysLv9FBVfps7XEb4hPCc=
++go.opentelemetry.io/otel/log v1.48.0 h1:End7kfHjTOT7m2aQxasIeXyk03VkGja8OLy/z11DzOw=
++go.opentelemetry.io/otel/log v1.48.0/go.mod h1:J2AqJn5ckRJ/7/gAyI1tvhuy/kjMuKrbnDZ7mkkHPE8=
++go.opentelemetry.io/otel/metric v1.48.0 h1:cnE2xH39/AzZLwuCs5Z8f0y92kdskuAz25cSU+tCXiA=
++go.opentelemetry.io/otel/metric v1.48.0/go.mod h1:sgzQ/mqhJzbrA2xUtO3Bh7bqoDwZxtuE1tXBJfS9Lhw=
++go.opentelemetry.io/otel/sdk v1.48.0 h1:qlsDCB0xHG2Fp0MRlPAIoK/I7aMKKJJJCbLfY7U7uQI=
++go.opentelemetry.io/otel/sdk v1.48.0/go.mod h1:FrKDqW0po4chr9XJ48sR8borRbMZ/ym10xrMWQETzFM=
++go.opentelemetry.io/otel/sdk/metric v1.48.0 h1:zu7cDV8E+M/ZMSHuG4xXp+mJerzJZ9Gvd9PVqzPPa4s=
++go.opentelemetry.io/otel/sdk/metric v1.48.0/go.mod h1:QuH0bjjuGpdityXBrF3+JmVRvyvKRJeCk3NxBgiQzCo=
++go.opentelemetry.io/otel/trace v1.48.0 h1:iHfNaHEbGEuR+KbEI9A53POz65oqZN4Et+QcRma2iGk=
++go.opentelemetry.io/otel/trace v1.48.0/go.mod h1:bwi5DwkYvU0t4AhGnAkfZ4YJDQosiB0zKnba7+bxvTU=
++go.opentelemetry.io/proto/otlp v1.11.0 h1:5rrYs0Ykyj50sdU/JU0x8etU+LubXWb+gED6TbEdMIk=
++go.opentelemetry.io/proto/otlp v1.11.0/go.mod h1:SmVizdCOAm3XBtG1g1NnOdhW6jtddT72hLMhv8VwA8E=
++go.uber.org/goleak v1.3.0 h1:2K3zAYmnTNqV73imy9J1T3WC+gmCePx2hEGkimedGto=
++go.uber.org/goleak v1.3.0/go.mod h1:CoHD4mav9JJNrW/WLlf7HGZPjdw8EucARQHekz1X6bE=
++go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
++go.yaml.in/yaml/v3 v3.0.6/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
++golang.org/x/net v0.63.0 h1:HCoTmNh9EpD1PpK8gBNFY4gcTY4N+KQEO8ylfIKqFJ0=
++golang.org/x/net v0.63.0/go.mod h1:15JLg3IX1bLjHK264EZQEbIpTiR/KVLuo9CTRWd0pig=
++golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
++golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
++golang.org/x/text v0.44.0 h1:YItdp/mQNGnsmrgpcdA5yQ3bnRxCfo/Tj/iByGW9GGo=
++golang.org/x/text v0.44.0/go.mod h1:S4FR1waQ9LbjQTls97SyRjDaUUVkaM+cXwwuG/G+MwY=
++gonum.org/v1/gonum v0.17.0 h1:VbpOemQlsSMrYmn7T2OUvQ4dqxQXU+ouZFQsZOx50z4=
++gonum.org/v1/gonum v0.17.0/go.mod h1:El3tOrEuMpv2UdMrbNlKEh9vd86bmQ6vqIcDwxEOc1E=
++google.golang.org/genproto/googleapis/api v0.0.0-20261202194610-22e8acf14972 h1:gCcQH4NWwNzKNSZECKA7HFLmPqPzLjpi1wdn/9jHybE=
++google.golang.org/genproto/googleapis/api v0.0.0-20261202194610-22e8acf14972/go.mod h1:T2EZt+uhefg9Jhmovc6NLhtwf6cJnFAk1UDcWG5zS9k=
++google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972 h1:+HvG6t+1Owr+0YLuHo6vnpgP1MvAqlpovMQ2QIMKNsg=
++google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972/go.mod h1:OaIUM3+LpYcK2GXM4FTmhWoIq371Owdr+Cc7/BsYHHc=
++google.golang.org/grpc v1.85.0 h1:BPBCfuVRQ1qvBhKDOq9uvQllMvO59rKsYhXpp7Dd8vw=
++google.golang.org/grpc v1.85.0/go.mod h1:0rQrOD58yjal/0EaVbGBANindixsCZNQPDV3VKtaKuQ=
++google.golang.org/protobuf v1.36.12 h1:pJOKDDOyeXErUroCihFAd5LQuwXBSpVnKGrj5o/fwxc=
++google.golang.org/protobuf v1.36.12/go.mod h1:HTf+CrKn2C3g5S8VImy6tdcUvCska2kB7j23XfzDpco=
+--- a/services/travel-ota-go/main.go
++++ b/services/travel-ota-go/main.go
+@@ -5,6 +5,11 @@
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"go.opentelemetry.io/otel"
++	"go.opentelemetry.io/otel/attribute"
++	"go.opentelemetry.io/otel/codes"
++	"go.opentelemetry.io/otel/propagation"
++	"go.opentelemetry.io/otel/trace"
+ 	"io"
+ 	"log"
+ 	"net"
+@@ -37,10 +42,10 @@
+
+ func (ota *backend) routes() http.Handler {
+ 	mux := http.NewServeMux()
+-	mux.HandleFunc("POST /api/flights/search", serveJSON("Flight search failed", ota.search))
+-	mux.HandleFunc("POST /api/flights/book", serveJSON("Flight booking failed", ota.book))
+-	mux.HandleFunc("POST /api/flights/orders/query", serveJSON("Order query failed", ota.query))
+-	mux.HandleFunc("POST /api/flights/payandissue", serveJSON("", ota.pay))
++	mux.Handle("POST /api/flights/search", traceRoute("/api/flights/search", serveJSON("Flight search failed", ota.search)))
++	mux.Handle("POST /api/flights/book", traceRoute("/api/flights/book", serveJSON("Flight booking failed", ota.book)))
++	mux.Handle("POST /api/flights/orders/query", traceRoute("/api/flights/orders/query", serveJSON("Order query failed", ota.query)))
++	mux.Handle("POST /api/flights/payandissue", traceRoute("/api/flights/payandissue", serveJSON("", ota.pay)))
+ 	return mux
+ }
+
+@@ -48,19 +53,25 @@
+ 	return func(w http.ResponseWriter, r *http.Request) {
+ 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBytes))
+ 		var req Input
+-		if err := decoder.Decode(&req); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
++		var body json.RawMessage
++		if err := decoder.Decode(&body); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF ||
++			json.Unmarshal(body, &req) != nil {
+ 			http.Error(w, "Invalid JSON request", http.StatusBadRequest)
+ 			return
+ 		}
++		traceBody(r.Context(), "http.request.body", body)
+ 		result, err := operation(r.Context(), req)
+ 		if err != nil {
+ 			if message == "" {
+ 				w.WriteHeader(http.StatusBadRequest)
+ 				return
+ 			}
+-			writeJSON(w, http.StatusBadRequest, object{"error": message, "message": err.Error(), "timestamp": time.Now().Format(time.RFC3339)})
++			body := object{"error": message, "message": err.Error(), "timestamp": time.Now().Format(time.RFC3339)}
++			traceBody(r.Context(), "http.response.body", body)
++			writeJSON(w, http.StatusBadRequest, body)
+ 			return
+ 		}
++		traceBody(r.Context(), "http.response.body", result)
+ 		writeJSON(w, http.StatusOK, result)
+ 	}
+ }
+@@ -74,6 +85,11 @@
+ }
+
+ func (ota *backend) post(ctx context.Context, baseURL, path string, payload any, result any) error {
++	ctx, span := otel.Tracer("demo-ota-go").Start(ctx, "POST "+path, trace.WithSpanKind(trace.SpanKindClient),
++		trace.WithAttributes(attribute.String("url.path", path), attribute.String("http.request.method", "POST")))
++	defer span.End()
++	setSessionID(ctx)
++	traceBody(ctx, "http.request.body", payload)
+ 	var body strings.Builder
+ 	if err := json.NewEncoder(&body).Encode(payload); err != nil {
+ 		return err
+@@ -83,17 +99,26 @@
+ 		return err
+ 	}
+ 	req.Header.Set("Content-Type", "application/json")
++	propagation.TraceContext{}.Inject(ctx, propagation.HeaderCarrier(req.Header))
+ 	resp, err := ota.client.Do(req)
+ 	if err != nil {
++		span.SetStatus(codes.Error, "request unavailable")
+ 		return fmt.Errorf("%s unavailable: %w", path, err)
+ 	}
+ 	defer resp.Body.Close()
++	span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
+ 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
++		span.SetStatus(codes.Error, resp.Status)
+ 		return fmt.Errorf("%s returned HTTP %d", path, resp.StatusCode)
+ 	}
+-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBytes)).Decode(result); err != nil {
++	var responseBody json.RawMessage
++	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBytes)).Decode(&responseBody); err != nil {
+ 		return fmt.Errorf("%s returned invalid JSON: %w", path, err)
+ 	}
++	if err := json.Unmarshal(responseBody, result); err != nil {
++		return fmt.Errorf("%s returned invalid JSON: %w", path, err)
++	}
++	traceBody(ctx, "http.response.body", responseBody)
+ 	return nil
+ }
+
+@@ -118,6 +143,18 @@
+ }
+
+ func main() {
++	provider, err := startTelemetry(context.Background())
++	if err != nil {
++		log.Fatal(err)
++	}
++	defer func() {
++		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++		defer cancel()
++		if err := provider.Shutdown(ctx); err != nil {
++			log.Print("stop telemetry: ", err)
++		}
++	}()
++
+ 	taxPercent := 8
+ 	if strings.EqualFold(strings.TrimSpace(os.Getenv("TENANT_SALES_REGION")), "EU") {
+ 		taxPercent = 20
+--- a/docker/Dockerfile.classic-go
++++ b/docker/Dockerfile.classic-go
+@@ -1,7 +1,7 @@
+ FROM golang:1.23-bookworm AS go-build
+ WORKDIR /src/travel-ota
+ COPY services/travel-ota-go ./
+-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/travel-ota .
++RUN GOTOOLCHAIN=go1.26.12 CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/travel-ota .
+ WORKDIR /src/ota-sandbox
+ COPY services/ota-sandbox ./
+ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ota-sandbox .
