@@ -69,4 +69,23 @@ The script uses the DuckLake snapshot reported by the bridge. Use `--snapshot-id
 
 Use this example with Parquet-backed snapshots and Iceberg format v2. DuckLake can store small inserts and deletes in PostgreSQL until maintenance flushes them. Flush inlined changes before running the Iceberg read. The bridge returns HTTP 503 when the latest table snapshot needs row-level DuckLake visibility. Use DuckDB with the source catalog to query inlined rows and historical snapshots that need row-level visibility. Keep the selected source snapshot available until both reads finish.
 
-The patch applies to the pinned revision under the [DuckIceLake MIT license](LICENSE-DUCKICELAKE).
+## Read session payloads with StarRocks
+
+StarRocks 4.2.0 reads the scalar span and HTTP payload columns when the Iceberg catalog omits the demo table's time partition transforms. The engine cannot select or filter the `timestamp_ns` column. Use the direct DuckLake query for nanosecond time filters.
+
+Start a separate DuckIceLake reader with the pinned compatibility patch from step 1 and the [StarRocks patch](duckicelake-starrocks.patch). Apply the second patch with `git apply /path/to/blackbox/examples/iceberg/duckicelake-starrocks.patch`. The reader writes its Iceberg metadata under `metadata/unpartitioned/` and uses the existing DuckLake snapshot and Parquet paths. Give the service write access to its metadata prefix and the client read access to both that prefix and the original DuckLake files. Configure the name mapping as in step 3 and use a read-only namespace scope in the [StarRocks connection example](https://docs.softprobe.ai/en/blackbox/query/starrocks).
+
+Compare the Parquet-backed snapshot shown by the StarRocks Iceberg metadata with direct DuckLake. Use the DuckDB setup file from step 4 and the session ID from your run.
+
+```sh
+uv run --no-project --with 'duckdb==2.0.1' --with httpx --with pymysql \
+  python examples/iceberg/verify-starrocks.py \
+  --starrocks-host 127.0.0.1 --starrocks-port 9030 --starrocks-user reader \
+  --iceberg-catalog blackbox_iceberg --schema ducklake_rc_fixture \
+  --duckdb-setup /path/to/duckdb-read.sql --snapshot-id 57 \
+  --session-id 12345678-1234-1234-1234-123456789abc
+```
+
+The verifier pins both queries to the same snapshot and compares span IDs, services, HTTP paths, statuses, bodies and the original Parquet path for each span. The StarRocks reader relies on column and file statistics in place of the partition transforms.
+
+Both patches apply to the pinned revision under the [DuckIceLake MIT license](LICENSE-DUCKICELAKE).
