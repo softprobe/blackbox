@@ -18,7 +18,7 @@ pytestmark = pytest.mark.e2e
 def _open_session_in_explorer(
     blackbox_env: BlackboxEnv,
     session_id: str,
-    trace_id: str | None,
+    trace_ids: tuple[str, ...],
 ) -> None:
     """Drive Explorer UI with Playwright to verify Trajectory, Trace, and E2E Graph."""
     page_errors: list[str] = []
@@ -101,20 +101,21 @@ def _open_session_in_explorer(
                 "() => document.querySelectorAll('.react-flow__edge-path').length >= 2",
                 timeout=30_000,
             )
-            if trace_id:
-                span_node = graph_root.locator(f'[data-node-kind="span"][data-trace-id="{trace_id}"]').first
-                span_node.wait_for(state="visible", timeout=20_000)
-                assert_graph_edge_geometry(graph_root, min_edges=2)
-                span_node.click()
-                evidence = page.locator(".step-evidence")
-                evidence.wait_for(state="visible", timeout=15_000)
-                page.locator(".code-card").first.wait_for(state="visible", timeout=15_000)
-                drawer_text = evidence.inner_text()
-                assert "LHR" in drawer_text or "CDG" in drawer_text or "flights" in drawer_text, (
-                    f"Expected captured HTTP payload in Span Detail drawer, got: {drawer_text[:200]!r}"
-                )
-            else:
-                assert_graph_edge_geometry(graph_root, min_edges=2)
+            for trace_id in trace_ids:
+                graph_root.locator(
+                    f'[data-node-kind="span"][data-trace-id="{trace_id}"]'
+                ).first.wait_for(state="visible", timeout=20_000)
+            assert_graph_edge_geometry(graph_root, min_edges=2)
+            graph_root.locator(
+                f'[data-node-kind="span"][data-trace-id="{trace_ids[0]}"]'
+            ).first.click()
+            evidence = page.locator(".step-evidence")
+            evidence.wait_for(state="visible", timeout=15_000)
+            page.locator(".code-card").first.wait_for(state="visible", timeout=15_000)
+            drawer_text = evidence.inner_text()
+            assert "LHR" in drawer_text or "CDG" in drawer_text or "flights" in drawer_text, (
+                "Expected captured search HTTP payload in Span Detail drawer"
+            )
 
             assert page_errors == [], f"Uncaught Explorer page errors: {page_errors}"
             assert server_errors == [], f"Explorer 5xx responses: {server_errors}"
@@ -140,4 +141,4 @@ def test_explorer_session_graph_geometry(
     )
     assert spans, f"Expected ingested spans for session {sid}"
 
-    _open_session_in_explorer(blackbox_env, sid, captured_session.trace_id)
+    _open_session_in_explorer(blackbox_env, sid, tuple(step.trace_id for step in captured_session.steps))

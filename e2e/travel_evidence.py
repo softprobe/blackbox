@@ -1,0 +1,351 @@
+"""Verify the complete demo-ota journey against the committed session spans."""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from typing import Any
+from urllib.parse import urlsplit
+
+from invariants import _status_of, verify_capture_session_spans
+from travel_journey import (
+    BOOK, BROWSER_SERVICE, ISSUE, ORDER, PAY, PAYMENT_AUTH, REST_SERVICE, SEARCH,
+    BrowserJourneyResult,
+)
+
+NOISE_PATHS = {
+    "/favicon.ico",
+    "/health",
+    "/healthz",
+    "/readyz",
+    "/metrics",
+    "/agent/api/status",
+    "/v1/traces",
+    "/v1/logs",
+}
+
+
+def span_path(span: Mapping[str, Any]) -> str:
+    attrs = span.get("attributes") or {}
+    for value in (
+        attrs.get("url.path"),
+        attrs.get("http.target"),
+        attrs.get("url.full"),
+        attrs.get("http.url"),
+        attrs.get("http.route"),
+        span.get("name"),
+    ):
+        if isinstance(value, str):
+            path = urlsplit(value.split()[-1]).path if value.split() else ""
+            if path.startswith("/"):
+                return path
+    return ""
+
+
+def _body(span: Mapping[str, Any], direction: str) -> Any:
+    attrs = span.get("attributes") or {}
+    content = attrs.get(f"http.{direction}.body.content") or attrs.get(f"http.{direction}.body")
+    if isinstance(content, str):
+        try:
+            return json.loads(content)
+        except ValueError:
+            return None
+    return content
+
+
+def _contains_fields(value: Any, expected: Mapping[str, Any]) -> bool:
+    return isinstance(value, dict) and all(
+        key in value
+        and (
+            _contains_fields(value[key], field)
+            if isinstance(field, dict)
+            else value[key] == field
+        )
+        for key, field in expected.items()
+    )
+
+
+def _contains_object(value: Any, expected: Mapping[str, Any]) -> bool:
+    if isinstance(value, dict):
+        return _contains_fields(value, expected) or any(
+            _contains_object(child, expected) for child in value.values()
+        )
+    if isinstance(value, list):
+        return any(_contains_object(child, expected) for child in value)
+    return False
+
+
+def _check_payload(
+    span: Mapping[str, Any],
+    step_name: str,
+    request: Mapping[str, Any],
+    response: Mapping[str, Any],
+) -> list[str]:
+    return [
+        f"{step_name}: {span.get('span_id')} missing or mismatched {direction} body fields {', '.join(expected)}"
+        for direction, expected in (("request", request), ("response", response))
+        if not _contains_object(_body(span, direction), expected)
+    ]
+
+
+def _is_descendant(span: Mapping[str, Any], ancestor_id: str, by_id: Mapping[str, Any]) -> bool:
+    seen = set()
+    parent = span.get("parent_span_id")
+    while parent and parent not in seen:
+        if parent == ancestor_id:
+            return True
+        seen.add(parent)
+        parent = by_id.get(parent, {}).get("parent_span_id")
+    return False
+
+
+def verify_travel_session(
+    journey: BrowserJourneyResult,
+    session_spans: Sequence[Mapping[str, Any]],
+    traces: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> list[str]:
+    """Compare persisted evidence to the browser's actual actions and HTTP outcomes."""
+    errors = verify_capture_session_spans(session_spans, journey.session_id)
+    if tuple(step.route for step in journey.steps) != (SEARCH, BOOK, PAY, ORDER):
+        errors.append("Expected search, booking, pay-and-issue and order lookup in order")
+    if len({step.trace_id for step in journey.steps}) != len(journey.steps):
+        errors.append("Business HTTP actions did not create distinct traces")
+    session_trace_ids = {item.get("trace_id") for item in session_spans}
+    for span in session_spans:
+        if span.get("span_kind") in {"CLIENT", "SERVER"} and (
+            (path := span_path(span)) in NOISE_PATHS or path.startswith("/static/")
+        ):
+            errors.append(f"Unexpected background HTTP span {span.get('span_id')} on {path}")
+
+    for step in journey.steps:
+        prefix = f"{step.name} trace={step.trace_id}"
+        if step.trace_id not in session_trace_ids:
+            errors.append(f"{prefix}: browser trace missing from session {journey.session_id}")
+        trace = traces.get(step.trace_id, ())
+        by_id = {span.get("span_id"): span for span in trace}
+        duplicates = [span_id for span_id, count in Counter(s.get("span_id") for s in trace).items() if count > 1]
+        if duplicates:
+            errors.append(f"{prefix}: duplicate span IDs {duplicates}")
+
+        browser = by_id.get(step.browser_span_id)
+        if browser is None or browser.get("service_name") != BROWSER_SERVICE or browser.get("span_kind") != "CLIENT":
+            errors.append(f"{prefix}: missing browser CLIENT span {step.browser_span_id}")
+            continue
+        if _status_of(browser) != step.status:
+            errors.append(f"{prefix}: browser CLIENT status differs from HTTP {step.status}")
+
+        payloads = [
+            span for span in trace
+            if span.get("name") == "softprobe.http.body.capture"
+            and span.get("parent_span_id") == step.browser_span_id
+        ]
+        if len(payloads) != 1:
+            errors.append(f"{prefix}: expected one browser body span; found {len(payloads)}")
+        else:
+            browser_request = step.request_fields
+            if step.route == PAY:
+                browser_request = {
+                    **browser_request,
+                    "paymentDetails": {"cardNumber": "[REDACTED]", "cvv": "[REDACTED]"},
+                }
+            errors.extend(_check_payload(payloads[0], prefix, browser_request, step.response_fields))
+
+        backend_spans = [
+            span for span in trace
+            if span.get("service_name") == REST_SERVICE
+            and span.get("span_kind") == "SERVER"
+            and span_path(span) == step.route
+        ]
+        if len(backend_spans) != 1:
+            errors.append(f"{prefix}: expected one REST SERVER span; found {len(backend_spans)}")
+            continue
+        server = backend_spans[0]
+        server_id = server.get("span_id")
+        if _status_of(server) != step.status:
+            errors.append(f"{prefix}: REST SERVER status differs from HTTP {step.status}")
+        if not _is_descendant(server, step.browser_span_id, by_id):
+            errors.append(f"{prefix}: REST SERVER span {server_id} is outside the browser call")
+        errors.extend(_check_payload(server, prefix, step.request_fields, step.response_fields))
+
+        if step.route == PAY:
+            for route in (PAYMENT_AUTH, ISSUE):
+                downstream = [
+                    span for span in trace
+                    if span.get("service_name") == REST_SERVICE
+                    and span.get("span_kind") == "CLIENT"
+                    and span_path(span) == route
+                    and _is_descendant(span, server_id, by_id)
+                ]
+                if len(downstream) != 1:
+                    errors.append(f"{prefix}: expected one {route} client span; found {len(downstream)}")
+                    continue
+                span = downstream[0]
+                attrs = _body(span, "request")
+                if not _contains_fields(attrs, {"bookingId": step.request_fields["bookingId"]}):
+                    errors.append(f"{prefix}: {route} is missing the booked trip in its request body")
+                if not (200 <= (_status_of(span) or 0) < 300):
+                    errors.append(f"{prefix}: {route} did not record a successful status")
+                if _body(span, "response") is None and _status_of(span) != 204:
+                    errors.append(f"{prefix}: {route} did not capture a response body")
+                if route == ISSUE and (not isinstance(attrs, dict) or "TICKET_ISSUED" not in attrs.values()):
+                    errors.append(f"{prefix}: {route} has no TICKET_ISSUED evidence")
+    return errors
+
+
+def _has_content(attrs: Mapping[str, Any], *keys: str) -> bool:
+    for key in keys:
+        value = attrs.get(key)
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                value = value.strip()
+        if value:
+            return True
+    return False
+
+
+def _reasoning_in(value: Any) -> bool:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return False
+    if isinstance(value, dict):
+        if value.get("type") in ("reasoning", "thinking") and any(
+            value.get(key) for key in ("text", "content", "summary")
+        ):
+            return True
+        return any(_reasoning_in(child) for child in value.values())
+    if isinstance(value, list):
+        return any(_reasoning_in(child) for child in value)
+    return False
+
+
+def verify_agent_session(
+    session_spans: Sequence[Mapping[str, Any]],
+    traces: Mapping[str, Sequence[Mapping[str, Any]]],
+    *,
+    session_id: str,
+    booking_id: str,
+    confirmation: str,
+    from_airport: str,
+    to_airport: str,
+    expect_reasoning: bool = False,
+) -> list[str]:
+    """Apply the same stored-evidence checks to a published demo-ota AI flavor."""
+    errors = verify_capture_session_spans(session_spans, session_id)
+    if not session_spans:
+        return errors
+
+    agent_service = "travel-agent"
+    chat_service = "travel-web"
+    stages: set[str] = set()
+    tools: set[str] = set()
+    generations = 0
+    reasoning = False
+    issued = False
+    expected_fields = {
+        SEARCH: ({"fromCity": from_airport, "toCity": to_airport}, {}),
+        BOOK: ({}, {"bookingId": booking_id, "confirmationNumber": confirmation}),
+        ORDER: ({"confirmationNumber": confirmation}, {"confirmationNumber": confirmation}),
+        PAY: ({"bookingId": booking_id}, {"bookingId": booking_id, "status": "SUCCESS"}),
+    }
+    for trace_id, trace in traces.items():
+        by_id = {span.get("span_id"): span for span in trace}
+        if len(by_id) != len(trace):
+            errors.append(f"Trace {trace_id} has duplicate span IDs")
+        browser_calls = {
+            span.get("span_id"): span
+            for span in trace
+            if span.get("service_name") == chat_service
+            and span.get("span_kind") == "CLIENT"
+            and span_path(span).startswith("/agent/api/sessions/")
+        }
+        agent_ids = {
+            span.get("span_id")
+            for span in trace if span.get("service_name") == agent_service
+        }
+        for span in trace:
+            path = span_path(span)
+            attrs = span.get("attributes") or {}
+            service = span.get("service_name")
+            span_id = span.get("span_id")
+            if span.get("span_kind") in {"CLIENT", "SERVER"} and (
+                path in NOISE_PATHS or path.startswith("/static/")
+            ):
+                errors.append(f"Unexpected background HTTP span {span_id} on {path}")
+            if service == REST_SERVICE:
+                if path.startswith("/agent/api/") or any(key.startswith("gen_ai.") for key in attrs):
+                    errors.append(f"AI API or instrumentation on REST span {span_id}")
+                if path in expected_fields and span.get("span_kind") == "SERVER":
+                    stages.add(path)
+                    for ancestor in (browser_calls, agent_ids):
+                        if not any(_is_descendant(span, ancestor_id, by_id) for ancestor_id in ancestor):
+                            errors.append(f"REST span {span_id} on {path} is missing a browser or agent ancestor")
+                            break
+                    for browser_id in browser_calls:
+                        if _is_descendant(span, browser_id, by_id) and not any(
+                            child.get("name") == "softprobe.http.body.capture"
+                            and child.get("parent_span_id") == browser_id
+                            and _body(child, "request") is not None
+                            and _body(child, "response") is not None
+                            for child in trace
+                        ):
+                            errors.append(f"Browser call {browser_id} has incomplete HTTP payload evidence")
+                    errors.extend(_check_payload(span, path, *expected_fields[path]))
+                if path == ISSUE and span.get("span_kind") == "CLIENT":
+                    payload = _body(span, "request")
+                    paid_call = any(
+                        span_path(parent) == PAY and _is_descendant(span, parent_id, by_id)
+                        for parent_id, parent in by_id.items()
+                    )
+                    issued |= (
+                        _contains_fields(payload, {"bookingId": booking_id})
+                        and "TICKET_ISSUED" in payload.values()
+                        and 200 <= (_status_of(span) or 0) < 300
+                        and paid_call
+                    )
+            if service != agent_service:
+                continue
+
+            span_type = str(span.get("span_type") or attrs.get("sp.observation.type") or "").lower()
+            tool_name = attrs.get("gen_ai.tool.name") or attrs.get("sp.tool.name") or attrs.get("ai.toolCall.name")
+            if isinstance(tool_name, str):
+                tools.add(tool_name)
+                if not (
+                    _has_content(attrs, "sp.input", "gen_ai.tool.call.arguments", "ai.toolCall.args", "input.value")
+                    and _has_content(attrs, "sp.output", "gen_ai.tool.call.result", "ai.toolCall.result", "output.value")
+                ):
+                    errors.append(f"Tool span {span_id} has incomplete input/output evidence")
+            elif span_type == "generation" or attrs.get("gen_ai.operation.name") in {"chat", "generate_content", "text_completion"}:
+                generations += 1
+                if not (
+                    _has_content(attrs, "sp.input", "gen_ai.input.messages", "ai.prompt", "ai.prompt.messages", "llm.input_messages.0.message.content")
+                    and _has_content(attrs, "sp.output", "gen_ai.output.messages", "ai.response.text", "ai.response.toolCalls", "llm.output_messages.0.message.content")
+                ):
+                    errors.append(f"Generation span {span_id} has incomplete input/output evidence")
+
+            name = str(span.get("name") or "").lower()
+            recorded_reasoning = _reasoning_in(attrs.get("gen_ai.output.messages")) or _has_content(
+                attrs, "ai.response.reasoning", "gen_ai.completion.0.reasoning_content"
+            )
+            if name.endswith((".reasoning", ".thinking")) or span_type == "reasoning":
+                if not (_has_content(attrs, "sp.output", "output.value") or recorded_reasoning):
+                    errors.append(f"Reasoning span {span_id} has no captured output")
+                else:
+                    reasoning = True
+            reasoning |= recorded_reasoning
+
+    errors.extend(f"Missing REST stage {path}" for path in expected_fields if path not in stages)
+    if not issued:
+        errors.append("Missing successful TICKET_ISSUED notification on the pay-and-issue trace")
+    if not generations:
+        errors.append("Missing agent generation spans")
+    for required in ("travel_search", "travel_prepare"):
+        if required not in tools:
+            errors.append(f"Missing agent tool {required}")
+    if expect_reasoning and not reasoning:
+        errors.append("Provider emitted reasoning but none was captured")
+    return errors

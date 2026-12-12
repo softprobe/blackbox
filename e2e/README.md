@@ -1,6 +1,6 @@
 # Blackbox capture E2E
 
-This suite verifies browser SDK and OpenTelemetry eBPF Instrumentation (OBI) capture from the published Travel OTA demo. It checks correlated traces, HTTP payloads and browser recordings in TheLake, session queries through MCP, and the rendered Explorer graph. It also checks that stored traces survive a server restart and ingestion resumes with the persisted PostgreSQL key or the reissued SQLite local key.
+This suite verifies browser SDK and OpenTelemetry eBPF Instrumentation (OBI) capture from the published Travel OTA demo. It checks the complete flight search, booking, payment, issuance, and order lookup in one persisted session. It verifies correlated traces and HTTP payloads in TheLake, browser replay, session queries through MCP, and the rendered Explorer graph. It also checks that stored traces survive a server restart and ingestion resumes with the persisted PostgreSQL key or the reissued SQLite local key.
 
 | Mode | DuckLake catalog | Workspace storage |
 | --- | --- | --- |
@@ -41,4 +41,40 @@ node --test e2e/web-record-package.test.mjs
 
 The live run pulls public Docker images when missing, downloads the official OBI v1.0.0 binary from GitHub, and installs `@softprobe/web-record` from npm. Set `WEB_RECORD_VERSION` to use a specific published version or `WEB_RECORD_TARBALL_DIR` to point to locally packed SDK release artifacts. Node dependencies and capture caches are local to `e2e/`. Startup failures leave redacted Docker diagnostics under `e2e/.cache/diagnostics/`.
 
-The fixture is `docker.io/softprobe/demo-ota:v1.3.1`. Playwright injects the SDK into its own browser context and drives a synthetic flight search through the app's default public NDC demo service. The app image, files, network destinations, and served responses are unchanged. The browser injection exercises SDK capture in the fixture session.
+The automated fixture is the digest-pinned
+`docker.io/softprobe/demo-ota:v3.0.0-classic` image. Playwright injects the SDK in
+its own browser context and uses only synthetic traveler and payment values.
+The app uses its default public NDC demo service. The browser injection
+exercises SDK capture while the app image and responses are unchanged.
+
+The session test reports the demo image, UTC bounds, session ID, and trace IDs
+for search, booking, payment, and order lookup in `e2e/.cache/session-verification/`. It compares browser and REST
+payloads to the fields observed in the actual demo, verifies payment masking in
+browser telemetry, and looks for a linked sandbox authorization and a
+`TICKET_ISSUED` notification for the same booking. HTTP traces unrelated to the
+business journey, including health checks, status polls, and ingest traffic,
+fail the evidence check.
+
+## Verify a captured agent flavor
+
+Launch the [published v3.0.0 agent image recipe](https://github.com/softprobe/demo-ota/releases/tag/v3.0.0)
+with its model provider and Blackbox instrumentation configured. Drive search,
+offer selection, booking approval, and pay-and-issue in the browser. Use the
+session ID and booking outcomes observed in the app or Explorer. Supply the
+query base URL for the same workspace and the UTC window for that session. For
+an authenticated deployment, the command reads a query credential from
+`BLACKBOX_API_KEY`.
+
+```sh
+uv run --no-project --with-requirements e2e/requirements.txt python e2e/verify_session.py \
+  --url "$QUERY_URL" --flavor vercel-ai --session-id "$SESSION_ID" \
+  --from "$START_UTC" --to "$END_UTC" --booking-id "$BOOKING_ID" \
+  --confirmation "$CONFIRMATION" --from-airport LHR --to-airport CDG
+```
+
+Use `langgraph-py` or `google-adk-py` for the corresponding image. Add
+`--expect-reasoning` when the model exposes reasoning for the run. The verifier
+queries committed spans and replay and requires causal browser, agent, and REST
+paths, tool inputs and outputs, model messages, and business payloads. This
+command verifies an existing session. The automated local target drives the
+classic flavor.
