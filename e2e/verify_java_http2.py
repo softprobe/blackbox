@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 import time
 from contextlib import ExitStack, closing
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 
-from clients import TheLakeClient
+from clients import TheLakeClient, extract_spans_payload
 from local_stack import (
     STORAGE_MODES, _docker, _published_url, _require_running, _start_container, _wait_for_http,
     ensure_blackbox_image, start_local_blackbox_stack,
@@ -27,6 +29,78 @@ COLLECTOR_IMAGE = (
     "@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0"
 )
 COLLECTOR_CONFIG = Path(__file__).resolve().parents[1] / "examples/ingestion/java-http2/collector.yaml"
+
+
+def verify_collector_parents(endpoint: str, client: TheLakeClient) -> None:
+    trace_id = uuid4().hex
+    session_id = f"collector-{trace_id}"
+    old_parent = uuid4().hex[:16]
+    upstream = uuid4().hex[:16]
+    other_parent = uuid4().hex[:16]
+    zero_parent = "0" * 16
+    cases = [
+        ("same trace", "softprobe-agent", 2, "Servlet", trace_id, upstream, upstream, upstream),
+        ("different trace", "softprobe-agent", 2, "Servlet", uuid4().hex, upstream, upstream, old_parent),
+        ("different parent", "softprobe-agent", 2, "Servlet", trace_id, upstream, other_parent, old_parent),
+        ("zero parent", "softprobe-agent", 2, "Servlet", trace_id, zero_parent, zero_parent, old_parent),
+        ("client kind", "softprobe-agent", 3, "Servlet", trace_id, upstream, upstream, old_parent),
+        ("client category", "softprobe-agent", 2, "HttpClient", trace_id, upstream, upstream, old_parent),
+        ("foreign scope", "other", 2, "Servlet", trace_id, upstream, upstream, old_parent),
+    ]
+    now = time.time_ns()
+    scopes = []
+    expected = {}
+    for label, scope, kind, category, wire_trace, wire_parent, tagged_parent, expected_parent in cases:
+        span_id = uuid4().hex[:16]
+        expected[span_id] = (label, expected_parent)
+        request = {
+            "attributes": {
+                "HttpMethod": "POST",
+                "Headers": {
+                    "traceparent": f"00-{wire_trace}-{wire_parent}-01",
+                    "baggage": "private=fixture-only",
+                },
+            },
+            "body": base64.b64encode(b'{"cardNumber":"fixture-card"}').decode(),
+        }
+        attrs = {
+            "sp_category_type": category,
+            "sp_tags_json": json.dumps({"sp.session.id": session_id, "sp.upstream.span_id": tagged_parent}),
+            "sp_target_request_json": json.dumps(request),
+            "sp_target_response_json": json.dumps({"body": json.dumps({
+                "statusLine": "HTTP/2 200", "body": '{"status":"SUCCESS"}',
+            })}),
+        }
+        scopes.append({
+            "scope": {"name": scope},
+            "spans": [{
+                "traceId": trace_id, "spanId": span_id, "parentSpanId": old_parent,
+                "name": SEARCH, "kind": kind,
+                "startTimeUnixNano": str(now), "endTimeUnixNano": str(now + 1),
+                "attributes": [{"key": key, "value": {"stringValue": value}} for key, value in attrs.items()],
+            }],
+        })
+    response = httpx.post(f"{endpoint}/v1/traces", json={"resourceSpans": [{
+        "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "collector-verification"}}]},
+        "scopeSpans": scopes,
+    }]}, timeout=10)
+    response.raise_for_status()
+
+    client.poll_session_spans(
+        session_id, predicate=lambda spans: expected.keys() <= {span["span_id"] for span in spans},
+    )
+    committed = extract_spans_payload(client.get_trace_details(trace_id))
+    assert len(committed) == len(cases), f"Expected one committed span per Collector case, got {len(committed)}"
+    for span in committed:
+        label, parent = expected[span["span_id"]]
+        assert span["parent_span_id"] == parent, f"{label} emitted unexpected parent {span['parent_span_id']}"
+        attrs = span["attributes"]
+        assert json.loads(attrs["http.request.body"]) == {"cardNumber": "[REDACTED]"}, label
+        assert json.loads(attrs["http.response.body"]) == {"status": "SUCCESS"}, label
+        assert not attrs.keys() & {
+            "sp_tags_json", "sp.upstream.span_id", "sp_target_request_json", "sp_target_response_json", "baggage",
+        }, label
+        assert "fixture-only" not in json.dumps(attrs), label
 
 
 def wait_for_java_capture(app: str, container: str) -> None:
@@ -59,7 +133,7 @@ def main() -> int:
         collector = f"{stack.network}-collector"
         cleanup.callback(_docker, "rm", "-fv", collector, check=False, timeout=30)
         _start_container(
-            collector, "--network", stack.network, "-p", "127.0.0.1::13133",
+            collector, "--network", stack.network, "-p", "127.0.0.1::13133", "-p", "127.0.0.1::4318",
             "-v", f"{COLLECTOR_CONFIG}:/etc/collector.yaml:ro",
             "-e", "INGESTION_KEY", "-e", "BLACKBOX_TRACES_ENDPOINT",
             COLLECTOR_IMAGE, "--config=/etc/collector.yaml",
@@ -68,6 +142,8 @@ def main() -> int:
             timeout=120,
         )
         _wait_for_http(_published_url(collector, 13133), container=collector, timeout=90)
+        with closing(TheLakeClient(stack.direct_thelake_url, "")) as client:
+            verify_collector_parents(_published_url(collector, 4318), client)
 
         demo = f"{stack.network}-java-agent"
         cleanup.callback(_docker, "rm", "-fv", demo, check=False, timeout=30)

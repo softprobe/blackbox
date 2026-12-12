@@ -24,6 +24,20 @@ processors:
         statements:
           - 'set(span.cache["tags"], ParseJSON(span.attributes["sp_tags_json"])) where IsString(span.attributes["sp_tags_json"]) and span.attributes["sp_tags_json"] != ""'
           - 'set(span.attributes["sp.session.id"], span.cache["tags"]["sp.session.id"]) where span.attributes["sp.session.id"] == nil and IsString(span.cache["tags"]["sp.session.id"])'
+          - >-
+            set(span.cache["traceparent"], ParseJSON(span.attributes["sp_target_request_json"])["attributes"]["Headers"]["traceparent"])
+            where scope.name == "softprobe-agent" and span.kind == SPAN_KIND_SERVER
+            and span.attributes["sp_category_type"] == "Servlet" and IsString(span.cache["tags"]["sp.upstream.span_id"])
+          - >-
+            set(span.cache["upstream"], ExtractPatterns(span.cache["traceparent"], "^00-(?P<trace_id>[0-9a-f]{32})-(?P<parent_id>[0-9a-f]{16})-[0-9a-f]{2}$"))
+            where IsString(span.cache["traceparent"])
+          - >-
+            set(span.parent_span_id, SpanID(span.cache["upstream"]["parent_id"]))
+            where IsString(span.cache["upstream"]["trace_id"]) and not IsEmpty(span.trace_id) and not IsEmpty(span.span_id)
+            and span.trace_id == TraceID(span.cache["upstream"]["trace_id"])
+            and span.cache["upstream"]["parent_id"] == span.cache["tags"]["sp.upstream.span_id"]
+            and span.cache["upstream"]["parent_id"] != "0000000000000000"
+            and span.span_id != SpanID(span.cache["upstream"]["parent_id"])
       - context: span
         statements:
           - 'set(span.cache["request"], ParseJSON(span.attributes["sp_target_request_json"]))'
