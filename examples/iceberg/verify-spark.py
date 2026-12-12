@@ -1,115 +1,46 @@
 """Compare Spark and DuckDB on the original Parquet files of one scalar Iceberg snapshot."""
 
 import argparse
-from contextlib import closing
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-from threading import Thread
-from urllib.parse import urlsplit
 
-import boto3
 import duckdb
 from pyspark.sql import SparkSession, functions as F
 
+from scalar_catalog import FIELDS, scalar_metadata, serve_scalar_catalog
 from verify import identifier
 
 
-FIELDS = (
-    "trace_id", "span_id", "session_id", "service_name", "http_request_path",
-    "http_response_status_code", "http_request_body", "http_response_body",
-)
-
-
-def scalar_metadata(uri: str, endpoint: str | None, region: str, snapshot: int) -> dict:
-    location = urlsplit(uri)
-    if location.scheme != "s3" or not location.netloc or not location.path.strip("/"):
-        raise ValueError("Expected the URI of an existing Iceberg metadata object in S3")
-    storage = boto3.client("s3", region_name=region, endpoint_url=endpoint)
-    with closing(storage.get_object(Bucket=location.netloc, Key=location.path.lstrip("/"))["Body"]) as document:
-        metadata = json.load(document)
-    if metadata.get("format-version") != 2 or metadata.get("current-snapshot-id") != snapshot:
-        raise ValueError(f"Expected an Iceberg v2 metadata object at DuckLake snapshot {snapshot}")
-    if any(spec["fields"] for spec in metadata["partition-specs"]):
-        raise ValueError("Use the unpartitioned Iceberg metadata published over this DuckLake snapshot")
-
-    for schema in metadata["schemas"]:
-        schema["fields"] = [field for field in schema["fields"] if field["name"] in FIELDS]
-        ids = {field["id"] for field in schema["fields"]}
-        if "identifier-field-ids" in schema:
-            schema["identifier-field-ids"] = [field_id for field_id in schema["identifier-field-ids"] if field_id in ids]
-    current_schema = next(schema for schema in metadata["schemas"] if schema["schema-id"] == metadata["current-schema-id"])
-    if {field["name"] for field in current_schema["fields"]} != set(FIELDS):
-        raise ValueError("The existing Iceberg schema does not contain the full scalar session projection")
-
-    metadata["sort-orders"] = [{"order-id": 0, "fields": []}]
-    metadata["default-sort-order-id"] = 0
-    metadata.setdefault("properties", {})["read.parquet.vectorization.enabled"] = "false"
-    return metadata
-
-
 def read_spark(args: argparse.Namespace, metadata: dict, region: str) -> list[tuple]:
-    table = f"/v1/namespaces/{args.schema}/tables/traces"
-
-    class Catalog(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            path = urlsplit(self.path).path
-            if path == "/v1/config":
-                body = {"defaults": {}, "overrides": {}}
-            elif path == table:
-                body = {"metadata-location": args.metadata_uri, "metadata": metadata, "config": {}}
-            else:
-                self.send_error(404)
-                return
-            payload = json.dumps(body).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-
-        def do_POST(self) -> None:
-            if urlsplit(self.path).path == f"{table}/metrics":
-                self.send_response(204)
-                self.end_headers()
-            else:
-                self.send_error(405)
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Catalog) as catalog:
-        worker = Thread(target=catalog.serve_forever, daemon=True)
-        worker.start()
+    with serve_scalar_catalog(args.schema, args.metadata_uri, metadata) as catalog_url:
+        builder = (
+            SparkSession.builder.master("local[2]")
+            .appName("Blackbox DuckLake scalar verification")
+            .config("spark.jars", args.jars)
+            .config("spark.ui.enabled", "false")
+            .config("spark.driver.bindAddress", "127.0.0.1")
+            .config("spark.sql.catalog.scalars", "org.apache.iceberg.spark.SparkCatalog")
+            .config("spark.sql.catalog.scalars.type", "rest")
+            .config("spark.sql.catalog.scalars.uri", catalog_url)
+            .config("spark.sql.catalog.scalars.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
+            .config("spark.sql.catalog.scalars.client.region", region)
+        )
+        if args.s3_endpoint:
+            builder = (builder.config("spark.sql.catalog.scalars.s3.endpoint", args.s3_endpoint)
+                       .config("spark.sql.catalog.scalars.s3.path-style-access", "true"))
+        spark = builder.getOrCreate()
         try:
-            builder = (
-                SparkSession.builder.master("local[2]")
-                .appName("Blackbox DuckLake scalar verification")
-                .config("spark.jars", args.jars)
-                .config("spark.ui.enabled", "false")
-                .config("spark.driver.bindAddress", "127.0.0.1")
-                .config("spark.sql.catalog.scalars", "org.apache.iceberg.spark.SparkCatalog")
-                .config("spark.sql.catalog.scalars.type", "rest")
-                .config("spark.sql.catalog.scalars.uri", f"http://127.0.0.1:{catalog.server_port}")
-                .config("spark.sql.catalog.scalars.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
-                .config("spark.sql.catalog.scalars.client.region", region)
+            rows = (
+                spark.read.table(f"scalars.{args.schema}.traces")
+                .where(F.col("session_id") == args.session_id)
+                .select(*FIELDS, "_file")
+                .orderBy("trace_id", "span_id")
+                .collect()
             )
-            if args.s3_endpoint:
-                builder = (builder.config("spark.sql.catalog.scalars.s3.endpoint", args.s3_endpoint)
-                           .config("spark.sql.catalog.scalars.s3.path-style-access", "true"))
-            spark = builder.getOrCreate()
-            try:
-                rows = (
-                    spark.read.table(f"scalars.{args.schema}.traces")
-                    .where(F.col("session_id") == args.session_id)
-                    .select(*FIELDS, "_file")
-                    .orderBy("trace_id", "span_id")
-                    .collect()
-                )
-                return [tuple(row) for row in rows]
-            finally:
-                spark.stop()
+            return [tuple(row) for row in rows]
         finally:
-            catalog.shutdown()
-            worker.join()
+            spark.stop()
 
 
 def main() -> None:
