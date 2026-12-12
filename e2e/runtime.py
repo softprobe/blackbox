@@ -13,11 +13,13 @@ import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
+from html import escape
 from pathlib import Path
 from functools import cache
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 
 import httpx
+from playwright.sync_api import BrowserContext, Route
 
 from travel_journey import (
     BODY_ROUTES,
@@ -34,6 +36,15 @@ E2E_DIR = Path(__file__).resolve().parent
 COMPOSE_FILE = E2E_DIR / "capture-compose.yml"
 CACHE_DIR = E2E_DIR / ".cache"
 CAPTURE_ENVIRONMENT = "local"
+BrowserSetup = Literal["module", "html"]
+
+
+@dataclass(frozen=True)
+class WebRecordAssets:
+    module: Path
+    html: Path
+    version: str
+    source: str = "npm"
 
 
 @dataclass
@@ -43,7 +54,7 @@ class LiveCaptureHandle:
     compose_project: str
     compose_env: Mapping[str, str] = field(repr=False)
     temp_dir: Path
-    web_record_bundle: Path
+    web_record_assets: WebRecordAssets
     agent_api_key: str = field(repr=False)
     demo_url: str = ""
 
@@ -223,13 +234,13 @@ def prepare_obi_binary(cache_dir: Path) -> Path:
 
 
 @cache
-def prepare_web_record_bundle(cache_dir: Path) -> Path:
-    """Build the browser SDK bundle once per run."""
+def prepare_web_record_assets(cache_dir: Path) -> WebRecordAssets:
+    """Prepare both browser entry points from the same SDK installation."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     script = (
         "import { prepareWebRecordBundle } from './web-record-package.mjs';"
         f"const res = await prepareWebRecordBundle({{ tempDir: {json.dumps(str(cache_dir))} }});"
-        "console.log(res.bundlePath);"
+        "console.log(JSON.stringify(res));"
     )
     proc = subprocess.run(
         ["node", "--input-type=module", "-e", script],
@@ -241,10 +252,14 @@ def prepare_web_record_bundle(cache_dir: Path) -> Path:
     )
     if proc.returncode != 0:
         raise RuntimeError(f"Browser SDK bundle build failed: {(proc.stderr or proc.stdout).strip()}")
-    bundle_path = Path(proc.stdout.strip().splitlines()[-1])
-    if not bundle_path.is_file():
-        raise FileNotFoundError(f"Prepared web-record bundle not found at {bundle_path}")
-    return bundle_path
+    result = json.loads(proc.stdout.strip().splitlines()[-1])
+    return WebRecordAssets(
+        Path(result["bundlePath"]), Path(result["browserPath"]), result["packageVersion"], result["source"],
+    )
+
+
+def prepare_web_record_bundle(cache_dir: Path) -> Path:
+    return prepare_web_record_assets(cache_dir).module
 
 
 def wait_for_http_ready(url: str, *, timeout_s: float = 150.0) -> None:
@@ -297,7 +312,7 @@ def start_live_capture_runtime(
     agent_api_key: str,
 ) -> LiveCaptureHandle:
     """Start the published Travel OTA image and OBI on the stack's Docker network."""
-    web_record_bundle = prepare_web_record_bundle(CACHE_DIR / "web-record")
+    web_record_assets = prepare_web_record_assets(CACHE_DIR / "web-record")
     obi_binary = prepare_obi_binary(CACHE_DIR / "obi")
     runs_root = CACHE_DIR / "runs"
     runs_root.mkdir(parents=True, exist_ok=True)
@@ -316,7 +331,7 @@ def start_live_capture_runtime(
         compose_project=f"blackbox-capture-{uuid.uuid4().hex[:12]}",
         compose_env=compose_env,
         temp_dir=temp_dir,
-        web_record_bundle=web_record_bundle,
+        web_record_assets=web_record_assets,
         agent_api_key=agent_api_key,
     )
     try:
@@ -360,18 +375,44 @@ def browser_launch_options(environ: Mapping[str, str] | None = None) -> dict[str
     return {"headless": headless, "slow_mo": 0 if headless else 250}
 
 
+def _install_html_recorder(
+    context: BrowserContext, app_origin: str, assets: WebRecordAssets, options: dict[str, Any],
+) -> None:
+    bundle_url = f"https://unpkg.com/@softprobe/web-record@{assets.version}/dist/browser.js"
+    tag = f'<script src="{bundle_url}" data-softprobe-options="{escape(json.dumps(options))}" defer></script>'
+
+    def serve_package(route: Route) -> None:
+        route.fulfill(path=assets.html, content_type="application/javascript")
+
+    def inject_script(route: Route) -> None:
+        if not route.request.is_navigation_request() or route.request.frame.parent_frame is not None:
+            route.fallback()
+            return
+        response = route.fetch()
+        if not response.ok:
+            route.fulfill(response=response)
+            return
+        document = response.text()
+        if "<head>" not in document:
+            raise RuntimeError("The classic demo page lacks the HTML head for the recorder")
+        route.fulfill(response=response, body=document.replace("<head>", f"<head>\n{tag}", 1))
+
+    context.route(bundle_url, serve_package)
+    context.route(re.compile(rf"^{re.escape(app_origin)}/[^/]+\.html(?:\?.*)?$"), inject_script)
+
+
 def run_browser_journey(
     demo_url: str,
     *,
     traces_endpoint: str,
     agent_api_key: str,
     web_record_bundle: Path,
+    html_assets: WebRecordAssets | None = None,
 ) -> BrowserJourneyResult:
     """Drive the complete Travel OTA journey with the real browser recorder."""
     from playwright.sync_api import sync_playwright
 
     app_origin = demo_url.rstrip("/")
-    web_record_js = web_record_bundle.read_text(encoding="utf-8")
     record_options = {
         "ingestionKey": agent_api_key,
         "otlp": {"tracesEndpoint": traces_endpoint, "protocol": "http/protobuf"},
@@ -381,20 +422,24 @@ def run_browser_journey(
         "captureSemanticActions": True,
         "httpBodyCapture": {"routes": BODY_ROUTES},
     }
-    init_script = (
-        "(() => {"
-        f"if (location.origin !== {json.dumps(app_origin)} || window.top !== window) return;"
-        f"const softprobeOptions = {json.dumps(record_options)};"
-        f"{web_record_js}\n"
-        "})();"
-    )
+    if html_assets is None:
+        init_script = (
+            "(() => {"
+            f"if (location.origin !== {json.dumps(app_origin)} || window.top !== window) return;"
+            f"const softprobeOptions = {json.dumps(record_options)};"
+            f"{web_record_bundle.read_text(encoding='utf-8')}\n"
+            "})();"
+        )
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(**browser_launch_options())
         try:
             for attempt in range(3):
                 context = browser.new_context(permissions=["local-network-access"])
-                context.add_init_script(script=init_script)
+                if html_assets is None:
+                    context.add_init_script(script=init_script)
+                else:
+                    _install_html_recorder(context, app_origin, html_assets, record_options)
                 page = context.new_page()
                 try:
                     try:
@@ -407,7 +452,7 @@ def run_browser_journey(
                     # until its final page sends the recording and request payloads.
                     page.evaluate("() => window.__softprobeSession.flush()")
                     page.wait_for_function(
-                        "() => window.__softprobeCaptureStatus === 'uploaded'",
+                        "() => window.__softprobeSession?.uploadStatus === 'uploaded'",
                         timeout=45_000,
                     )
                     return result

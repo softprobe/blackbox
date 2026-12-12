@@ -20,7 +20,7 @@ Set `BLACKBOX_IMAGE` to use an existing local image or pull a registry image. Th
 
 ## Run the suite
 
-Install Python 3.10+, `uv`, Node.js 18+, npm, and Docker with Compose on a Linux Docker host with eBPF support. The Docker daemon needs to support privileged OBI with the demo's PID and network namespaces. Install Playwright Chromium and its system libraries before the live run.
+Install Python 3.10+, `uv`, Node.js 22+, npm, Git, and Docker with Compose on a Linux Docker host with eBPF support. The Docker daemon needs to support privileged OBI with the demo's PID and network namespaces. Install Playwright Chromium and its system libraries before the live run.
 
 ```sh
 PLAYWRIGHT_BROWSERS_PATH="$PWD/e2e/.cache/playwright" \
@@ -39,15 +39,17 @@ uv run --no-project --with-requirements e2e/requirements.txt python -m pytest e2
 node --test e2e/web-record-package.test.mjs
 ```
 
-The live run pulls public Docker images when missing, downloads the official OBI v1.0.0 binary from GitHub, and installs `@softprobe/web-record` from npm. Set `WEB_RECORD_VERSION` to use a specific published version or `WEB_RECORD_TARBALL_DIR` to point to locally packed SDK release artifacts. Node dependencies and capture caches are local to `e2e/`. Startup failures leave redacted Docker diagnostics under `e2e/.cache/diagnostics/`.
+The live run pulls public Docker images when missing and downloads the official OBI v1.0.0 binary from GitHub. The release candidate builds `@softprobe/web-record` and `@softprobe/tracing` from the [pinned public SDK commit](https://github.com/softprobe/softprobe-js/commit/04feaa7a6b8dd6b1bfa331b717a53af4aebc04c3) to exercise the fast-navigation fix. Set `WEB_RECORD_VERSION` to test an npm release or `WEB_RECORD_TARBALL_DIR` to test local package tarballs. Node dependencies and capture caches are local to `e2e/`. Startup failures leave redacted Docker diagnostics under `e2e/.cache/diagnostics/`.
 
 The automated fixture is the digest-pinned
-`docker.io/softprobe/demo-ota:v3.0.0-classic` image. Playwright injects the SDK in
-its own browser context and uses only synthetic traveler and payment values.
-The app uses its default public NDC demo service. The browser injection
-exercises SDK capture while the app image and responses are unchanged.
+`docker.io/softprobe/demo-ota:v3.0.0-classic` image. The browser test runs the
+trip with the documented module initialization and again with the HTML script
+and `data-softprobe-options`. Playwright adds the script to the test browser's
+documents and serves the npm package's UMD artifact at the versioned script
+URL. Both setups use synthetic traveler and payment values and the demo's
+default NDC service.
 
-The session test reports the demo image, UTC bounds, session ID, and trace IDs
+The session test reports the demo image, SDK source and version, browser setup, UTC bounds, session ID, and trace IDs
 for search, booking, payment, and order lookup in `e2e/.cache/session-verification/`. It compares browser and REST
 payloads to the fields observed in the actual demo, verifies payment masking in
 browser telemetry, and looks for a linked sandbox authorization and a

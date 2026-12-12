@@ -27,6 +27,7 @@
           "docker",
           "node",
           "npm",
+          "git",
           "tar"
         ]
       },

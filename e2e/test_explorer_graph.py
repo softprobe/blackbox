@@ -10,7 +10,7 @@ from playwright.sync_api import sync_playwright
 from clients import TheLakeClient
 from conftest import BlackboxEnv
 from invariants import assert_graph_edge_geometry
-from runtime import browser_launch_options
+from runtime import BrowserSetup, browser_launch_options
 
 pytestmark = pytest.mark.e2e
 
@@ -77,11 +77,8 @@ def _open_session_in_explorer(
             pane_count.wait_for(state="visible", timeout=15_000)
 
             replay_tab = page.get_by_role("tab", name="Replay")
-            if replay_tab.is_visible():
-                replay_tab.click()
-                page.get_by_text("page recording", exact=False).first.wait_for(
-                    state="visible", timeout=15_000
-                )
+            replay_tab.click()
+            page.locator(".rr-player iframe").first.wait_for(state="visible", timeout=30_000)
 
             graph_tab = page.get_by_role("tab", name="Graph")
             graph_tab.wait_for(state="visible", timeout=30_000)
@@ -127,13 +124,16 @@ def _open_session_in_explorer(
             browser.close()
 
 
+@pytest.mark.parametrize("browser_setup", ("module", "html"))
 def test_explorer_session_graph_geometry(
     blackbox_env: BlackboxEnv,
-    captured_session,
+    capture_classic_journey,
     thelake_client: TheLakeClient,
+    browser_setup: BrowserSetup,
 ) -> None:
-    """Verify Explorer renders Trajectory and non-zero E2E Graph edges for an ingested session."""
+    """Verify each browser setup renders replay, Trajectory, and Graph in Explorer."""
 
+    captured_session = capture_classic_journey(browser_setup)
     sid = captured_session.session_id
     spans = thelake_client.poll_session_spans(
         sid,
