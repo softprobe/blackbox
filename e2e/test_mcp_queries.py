@@ -119,17 +119,22 @@ def test_mcp_queries_match_ingested_session(
     search_spans_payload = mcp_client.call_tool(
         "search_spans",
         {
-            "from_time": from_time,
-            "to_time": to_time,
-            "name_contains": "flights/search",
+            "from_time": captured_session.from_iso,
+            "to_time": captured_session.to_iso,
+            "session_id": sid,
+            "trace_id": target_trace_id,
             "limit": 50,
         },
     )
     searched_spans = (search_spans_payload or {}).get("items") or (search_spans_payload or {}).get("spans") or []
-    assert any(
-        s.get("trace_id") == target_trace_id or s.get("session_id") == sid
+    assert searched_spans and all(
+        s.get("trace_id") == target_trace_id and s.get("session_id") == sid
         for s in searched_spans
-    ), f"Expected trace {target_trace_id} / session {sid} in MCP search_spans results"
+    ), f"Expected only trace {target_trace_id} from session {sid} in MCP search_spans results"
+    assert any(
+        "/api/flights/search" in str(s.get("name") or "")
+        for s in searched_spans
+    ), f"Expected the flight search server span in MCP search_spans for {target_trace_id}"
 
     trace_tags_payload = mcp_client.call_tool(
         "list_trace_tags", {"from_time": from_time, "to_time": to_time}

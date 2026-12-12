@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterator
+from functools import cache
+from typing import Callable, Iterator
 
 import pytest
 
@@ -14,7 +15,8 @@ from local_stack import (
     ensure_blackbox_image,
     start_local_blackbox_stack,
 )
-from runtime import LiveCaptureHandle, run_browser_journey, start_live_capture_runtime
+from runtime import BrowserSetup, LiveCaptureHandle, run_browser_journey, start_live_capture_runtime
+from travel_journey import BrowserJourneyResult
 
 
 @dataclass(frozen=True)
@@ -88,13 +90,27 @@ def live_capture_runtime(local_stack: LocalBlackboxStack) -> Iterator[LiveCaptur
 
 
 @pytest.fixture(scope="session")
-def captured_session(live_capture_runtime: LiveCaptureHandle, blackbox_env: BlackboxEnv):
-    return run_browser_journey(
-        live_capture_runtime.demo_url,
-        traces_endpoint=blackbox_env.traces_endpoint,
-        agent_api_key=live_capture_runtime.agent_api_key,
-        web_record_bundle=live_capture_runtime.web_record_bundle,
-    )
+def capture_classic_journey(
+    live_capture_runtime: LiveCaptureHandle,
+    blackbox_env: BlackboxEnv,
+) -> Callable[[BrowserSetup], BrowserJourneyResult]:
+    @cache
+    def capture(browser_setup: BrowserSetup) -> BrowserJourneyResult:
+        assets = live_capture_runtime.web_record_assets
+        return run_browser_journey(
+            live_capture_runtime.demo_url,
+            traces_endpoint=blackbox_env.traces_endpoint,
+            agent_api_key=live_capture_runtime.agent_api_key,
+            web_record_bundle=assets.module,
+            html_assets=assets if browser_setup == "html" else None,
+        )
+
+    return capture
+
+
+@pytest.fixture(scope="session")
+def captured_session(capture_classic_journey) -> BrowserJourneyResult:
+    return capture_classic_journey("module")
 
 
 @pytest.fixture(scope="session")

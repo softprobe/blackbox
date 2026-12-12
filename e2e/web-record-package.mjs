@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const npmCache = join(scriptDir, ".cache", "npm");
+const candidateRef = "3d8058a571d316f6a08fa49ba73a5ce9f04e5182";
 
 function runCommand(command, args, options = {}, description = command) {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -24,7 +25,8 @@ function runCommand(command, args, options = {}, description = command) {
 export function resolveWebRecordSource(env = process.env) {
   const tarballDir = env.WEB_RECORD_TARBALL_DIR?.trim();
   if (tarballDir) return { tarballDir: resolve(tarballDir) };
-  return { version: env.WEB_RECORD_VERSION?.trim() || "latest" };
+  const version = env.WEB_RECORD_VERSION?.trim();
+  return version ? { version } : { ref: candidateRef };
 }
 
 function installPackages(directory, args, env) {
@@ -66,6 +68,27 @@ async function installTarballWebRecord(directory, tarballDir, { env = process.en
   return entry;
 }
 
+async function installCandidateWebRecord(directory, ref, env) {
+  const source = join(directory, "source");
+  const tarballs = join(directory, "tarballs");
+  await mkdir(source);
+  await mkdir(tarballs);
+  const git = (args) => runCommand("git", args, { cwd: source, env }, "Checking out the browser SDK candidate");
+  await git(["init", "--quiet"]);
+  await git(["fetch", "--depth=1", "--no-tags", "https://github.com/softprobe/softprobe-js.git", ref]);
+  await git(["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+  const workspaces = ["-w", "@softprobe/tracing", "-w", "@softprobe/web-record"];
+  await installPackages(source, ["ci", ...workspaces, "--include-workspace-root"], env);
+  await runCommand("npm", ["run", "build", ...workspaces], { cwd: source, env }, "Building the browser SDK candidate");
+  await runCommand(
+    "npm",
+    ["pack", ...workspaces, "--ignore-scripts", "--pack-destination", tarballs],
+    { cwd: source, env },
+    "Packing the browser SDK candidate",
+  );
+  return installTarballWebRecord(join(directory, "installed"), tarballs, { env });
+}
+
 async function installPublishedWebRecord(directory, version, env) {
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, "package.json"), `${JSON.stringify({
@@ -93,15 +116,20 @@ async function ensureVite(env) {
 export async function prepareWebRecordBundle({
   tempDir,
   bundlePath = join(tempDir, "softprobe-web-record.js"),
+  browserPath = join(tempDir, "softprobe-web-record.umd.js"),
   env = process.env,
 }) {
-  const { tarballDir, version } = resolveWebRecordSource(env);
+  const { tarballDir, version, ref } = resolveWebRecordSource(env);
   await mkdir(tempDir, { recursive: true });
   const packageDir = await mkdtemp(join(tempDir, "sdk-"));
   try {
-    const recordEntry = tarballDir
-      ? await installTarballWebRecord(packageDir, tarballDir, { env })
-      : await installPublishedWebRecord(packageDir, version, env);
+    const recordEntry = ref
+      ? await installCandidateWebRecord(packageDir, ref, env)
+      : tarballDir
+        ? await installTarballWebRecord(packageDir, tarballDir, { env })
+        : await installPublishedWebRecord(packageDir, version, env);
+    const distDir = dirname(recordEntry);
+    const { version: packageVersion } = JSON.parse(await readFile(join(distDir, "../package.json"), "utf8"));
     const viteBin = await ensureVite(env);
     await mkdir(dirname(bundlePath), { recursive: true });
     await runCommand(
@@ -120,8 +148,10 @@ export async function prepareWebRecordBundle({
     if (!existsSync(bundlePath)) {
       throw new Error(`The browser bundle was not produced at ${bundlePath}.`);
     }
+    await copyFile(join(distDir, "browser.js"), browserPath);
+    const source = ref ? `softprobe/softprobe-js@${ref}` : tarballDir ? "local tarballs" : "npm";
+    return { bundlePath, browserPath, packageVersion, source };
   } finally {
     await rm(packageDir, { recursive: true, force: true });
   }
-  return { bundlePath };
 }
