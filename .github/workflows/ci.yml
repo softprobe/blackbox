@@ -90,3 +90,11 @@ jobs:
             e2e/.cache/diagnostics/*.log
           include-hidden-files: true
           if-no-files-found: ignore
+      - name: Upload session verification results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-ota-session-verification
+          path: e2e/.cache/session-verification/*.json
+          include-hidden-files: true
+          if-no-files-found: ignore
