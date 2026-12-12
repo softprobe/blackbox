@@ -5,7 +5,7 @@
 When a session goes wrong, start with what the user saw and follow the evidence to the exact call behind the problem.
 
 - **Inspect the full session in [Softprobe Explorer](https://explorer.softprobe.ai).** Replay the browser session, read model inputs and outputs, and trace tool calls into backend traces with full HTTP request and response bodies. Trajectory shows what happened in order. Session Graph shows how the calls connect.
-- **Work with your existing tools.** Send traces and logs from your OpenTelemetry setup over OTLP, directly or through a Collector. Query your DuckLake data in place with DuckDB or a compatible DuckLake client.
+- **Work with your existing tools.** Send OpenTelemetry traces and logs over OTLP, directly or through a Collector. Analyze data in open Parquet with DuckDB, Spark, Trino, ClickHouse, Databricks, Athena, BigQuery, and Snowflake.
 - **Keep the evidence that used to cost too much to store.** Teams sample traces and drop payloads to control storage costs, sometimes losing the exact details they need to debug. Blackbox uses [thelake](https://github.com/softprobe/thelake)’s compressed Parquet storage to make it affordable to retain full HTTP bodies, model messages, and tool results at scale.
 
 [Watch a flight search in Explorer](https://docs.softprobe.ai/en/blackbox/#watch-a-session-in-explorer) to see the browser replay, model and tool activity, and the airline's HTTP response in one session.
@@ -16,7 +16,8 @@ See the [Blackbox documentation](https://docs.softprobe.ai/en/blackbox/) for set
 
 - **Keep your OpenTelemetry setup.** [Send OTLP directly](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-directly) · [Forward with a Collector](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-with-collector)
 - **Keep using Grafana.** Explore Blackbox traces and logs with Grafana's Tempo and Loki data sources through the compatible query APIs. [Loki and Tempo compatibility](https://github.com/softprobe/thelake/tree/main/docs/compat)
-- **Use your analytics stack.** Query sessions directly in DuckDB with access to your DuckLake catalog and its storage. Community Trino connectors and an experimental PySpark reader can query compatible catalogs in place. Check your connector’s support for the catalog version, storage backend, and column types. [Query DuckLake with DuckDB](https://github.com/softprobe/thelake/blob/main/docs/how-to/adhoc-duckdb.md) · [Trino connectors](https://www.ducklake.select/docs/stable/#list-of-ducklake-clients) · [Experimental PySpark reader](https://github.com/pdet/ducklake-dataframe#pyspark-usage)
+- **Analyze open Parquet.** Popular Parquet readers include Spark, Trino, Presto, Flink, Hive, Impala, ClickHouse, StarRocks, Dremio, Databricks, Amazon Athena, BigQuery, Snowflake, DataFusion, and Polars.
+- **Connect to table snapshots.** Query snapshots directly in DuckDB through the DuckLake catalog. We can help connect your preferred engine to the catalog or publish hourly or nightly table snapshots to an Apache Iceberg catalog. [Query DuckLake with DuckDB](https://github.com/softprobe/thelake/blob/main/docs/how-to/adhoc-duckdb.md) · [Apache Iceberg engines](https://iceberg.apache.org/docs/latest/)
 
 ## Run locally
 
