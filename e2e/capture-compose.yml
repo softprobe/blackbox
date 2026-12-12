@@ -4,6 +4,7 @@ services:
     environment:
       OTEL_SERVICE_NAME: travel-ota
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=local
+      AIRLINE_NDC_BASE_URL: ${AIRLINE_NDC_BASE_URL:-}
     ports:
       - "127.0.0.1:${TRAVEL_OTA_HOST_PORT:?Travel OTA port is required}:8080"
 
