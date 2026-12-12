@@ -123,4 +123,21 @@ uv run --no-project --with 'duckdb==2.0.1' --with httpx --with pymysql \
 
 The verifier pins both queries to the same snapshot and compares span IDs, services, HTTP paths, statuses, bodies and the original Parquet path for each span. The StarRocks reader relies on column and file statistics in place of the partition transforms.
 
+## Read scalar session data with native Spark
+
+Spark 4.1.4 with Iceberg 1.12.0 reads the scalar span and HTTP body columns from the same unpartitioned Iceberg snapshot used for StarRocks. The verifier presents a read-only scalar schema to Spark on loopback and uses the Parquet row reader. Spark follows the existing manifest and original warehouse paths. The vectorized reader fails on the original files' shredded `VARIANT` columns even when they are omitted from the projected schema.
+
+Use the existing unpartitioned metadata JSON in S3 and the matching direct DuckDB setup. Give the Spark process read-only access to that metadata, its manifests and the original files. Download the `iceberg-spark-runtime-4.1_2.13-1.12.0.jar` and `iceberg-aws-bundle-1.12.0.jar` matching the verified versions.
+
+```sh
+uv run --no-project --with 'pyspark==4.1.4' --with 'duckdb==2.0.1' --with boto3 --with httpx \
+  python examples/iceberg/verify-spark.py \
+  --schema ducklake_rc_fixture --snapshot-id 57 --session-id 12345678-1234-1234-1234-123456789abc \
+  --metadata-uri s3://warehouse/traces/metadata/unpartitioned/v1.metadata.json \
+  --duckdb-setup /path/to/duckdb-read.sql \
+  --jars /path/to/iceberg-spark-runtime-4.1_2.13-1.12.0.jar,/path/to/iceberg-aws-bundle-1.12.0.jar
+```
+
+For S3-compatible storage add `--s3-endpoint` with the warehouse endpoint. The test compares ordered span IDs, HTTP bodies and each row's original Parquet path. Use the [Spark JDBC example](../travel-session/spark-jdbc/README.md) for nanosecond timestamp predicates and the full Blackbox schema.
+
 Both patches apply to the pinned revision under the [DuckIceLake MIT license](LICENSE-DUCKICELAKE).
