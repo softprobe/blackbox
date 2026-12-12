@@ -10,7 +10,7 @@ This suite verifies browser SDK and OpenTelemetry eBPF Instrumentation (OBI) cap
 
 All three modes use `AUTH_MODE=local` and local Parquet storage. The harness starts Blackbox and, for Postgres modes, a fresh Postgres container on a per-mode Docker network. It starts the demo and OBI on that network when capture tests need them. Browser-facing listeners are published on ephemeral loopback ports. The suite reveals a fresh workspace ingestion key from the disposable Blackbox instance and removes the stack and run data on exit.
 
-The SQLite lane verifies the local single-workspace contract and the on-disk catalog. The PostgreSQL lanes provision a second workspace through the storage control API. They check that workspace storage is physically separate or shared as configured, and that trace and session queries return only the caller's own spans even when both workspaces write the same identifiers.
+The SQLite lane verifies the local single-workspace contract and the on-disk catalog. The PostgreSQL lanes provision a second workspace through the storage control API. They check that workspace storage is physically separate or shared as configured, and that trace and session queries return only the caller's own spans even when both workspaces write the same identifiers. The PostgreSQL isolated lane uses the metadata schema `telemetry` to cover the same name appearing inside telemetry attribute keys.
 
 ## Build contract
 
