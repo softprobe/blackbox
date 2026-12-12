@@ -128,6 +128,10 @@ pub async fn create_unified_app_with_gateway(
     .await
 }
 
+async fn tempo_echo() -> &'static str {
+    "echo"
+}
+
 fn thelake_query_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/traces/search", post(traces::search_traces))
@@ -149,6 +153,7 @@ fn thelake_query_routes() -> Router<AppState> {
         .route("/v1/fields", get(fields::fields))
         .route("/v1/fields/{field}/values", get(fields::field_values))
         .route("/v1/query/sql", post(debug_sql::execute_sql))
+        .route("/api/echo", get(tempo_echo))
         .merge(tempo::tempo_routes())
         .merge(loki::loki_routes())
         .merge(stubs::compat_stub_routes())
@@ -269,13 +274,16 @@ async fn create_unified_app_with_extensions_inner(
         Arc::new(ExtensionSpanHook::new(extensions.clone(), assertion_secret));
 
     let thelake_roles = roles.to_thelake_roles();
-    let (thelake_router, thelake_state) = api::create_router_with_roles_and_hooks(
+    let (mut thelake_router, thelake_state) = api::create_router_with_roles_and_hooks(
         config.clone(),
         control_plane,
         &thelake_roles,
         vec![span_hook],
     )
     .await?;
+    if roles.has_query() {
+        thelake_router = thelake_router.route("/api/echo", get(tempo_echo));
+    }
 
     if auth_config.mode == ArexAuthMode::Local {
         thelake_state
