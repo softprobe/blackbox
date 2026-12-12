@@ -48,7 +48,7 @@ WHERE session_id = 'SESSION_ID'
 ORDER BY timestamp, trace_id, span_id;
 ```
 
-Use **Export CSV** or **Export JSONL** to save the query result. The two exports should return the same span IDs. Open the payment span in **Graph** to review payload details.
+Compare the returned span IDs with the session in Explorer. Open the payment span in **Graph** to review its payloads.
 
 For an authenticated server, use the correct query URL and a [workspace query credential](https://docs.softprobe.ai/en/blackbox/query/http-api#choose-your-query-url). A workspace ingestion key authorizes telemetry export.
 
@@ -85,65 +85,29 @@ curl -fsS --get "$BLACKBOX_URL/loki/api/v1/query_range" \
 
 The Tempo connection test expects `echo`. The trace search should include the pay-and-issue trace ID and the log query should include the demo’s payment log in the same time window.
 
-## Export the session from DuckLake
+## Query the source DuckLake table
 
-Run the exporter on the Blackbox host with Python 3.11+ and the DuckDB version compatible with the Blackbox release. This example uses the SQLite DuckLake catalog of a local `blackbox up` instance. The first invocation installs the DuckLake and SQLite extensions. `WORKSPACE_ID` is the workspace that owns the selected session.
+Use a DuckDB version compatible with the Blackbox release and attach the existing catalog read-only. This example connects to a local SQLite catalog:
 
-```sh
-python -m pip install 'duckdb==2.0.1'
-python examples/travel-session/export_session.py \
-  --catalog ~/.blackbox/catalog.sqlite \
-  --workspace-id "$WORKSPACE_ID" --session-id "$SESSION_ID" \
-  --from "$FROM_UTC" --to "$TO_UTC" \
-  --output travel-export
+```sql
+INSTALL ducklake;
+LOAD ducklake;
+INSTALL sqlite;
+LOAD sqlite;
+ATTACH 'ducklake:sqlite:/absolute/path/to/catalog.sqlite' AS blackbox (READ_ONLY);
+SHOW ALL TABLES;
 ```
 
-If the warehouse path is different on the host, pass the local mount as `--data-path`.
-
-Read `travel-export/snapshot.json` alongside `travel-export/travel-session.parquet`. The manifest records the exact workspace, UTC session window, DuckLake snapshot and observed span count. The exporter reads a single committed snapshot and copies only matching spans. It writes the already-captured payloads as stored. Restrict access to the output directory to people authorized to view the session.
-
-To reread a previous snapshot, supply its manifest's `snapshot_id` with `--snapshot-id` and use a new output directory. [DuckLake snapshot retention](https://ducklake.select/docs/stable/duckdb/usage/time_travel)
-
-### Spark SQL
-
-Make the exported file readable by your Spark driver and executors. Use Spark's Parquet reader with the path to the exported file:
+Use the schema shown for this workspace in the following query. Replace the session ID and UTC bounds with the values from Explorer. Include `workspace_id` in the filter for shared storage.
 
 ```sql
 SELECT trace_id, span_id, service_name, http_request_path, http_response_status_code,
        http_request_body, http_response_body
-FROM parquet.`/absolute/path/to/travel-session.parquet`
-ORDER BY start_ns, trace_id, span_id;
+FROM blackbox.main.traces
+WHERE session_id = 'SESSION_ID'
+  AND timestamp >= CAST('FROM_UTC' AS TIMESTAMPTZ)::TIMESTAMP_NS
+  AND timestamp < CAST('TO_UTC' AS TIMESTAMPTZ)::TIMESTAMP_NS
+ORDER BY timestamp, trace_id, span_id;
 ```
 
-### Trino with Hive
-
-Upload only the Parquet file to a dedicated directory that the Hive catalog can access. Replace the catalog, schema and location in this registration:
-
-```sql
-CREATE TABLE hive.telemetry.travel_session (
-    workspace_id varchar,
-    session_id varchar,
-    trace_id varchar,
-    span_id varchar,
-    parent_span_id varchar,
-    service_name varchar,
-    span_kind varchar,
-    start_ns bigint,
-    http_request_method varchar,
-    http_request_path varchar,
-    http_response_status_code integer,
-    http_request_body varchar,
-    http_response_body varchar,
-    attributes_json varchar
-)
-WITH (format = 'PARQUET', external_location = 's3://your-bucket/travel-export/');
-```
-
-```sql
-SELECT trace_id, span_id, service_name, http_request_path, http_response_status_code,
-       http_request_body, http_response_body
-FROM hive.telemetry.travel_session
-ORDER BY start_ns, trace_id, span_id;
-```
-
-Compare row counts, ordered trace and span IDs, REST paths, status codes, and exact captured bodies with DuckDB at the exported snapshot. Record time to the first complete matching result after each engine is ready. [Spark Parquet setup](https://spark.apache.org/docs/latest/sql-data-sources-parquet.html) · [Trino Hive setup](https://trino.io/docs/current/connector/hive.html)
+For PostgreSQL and object storage, follow the [DuckDB workspace catalog guide](https://docs.softprobe.ai/en/blackbox/query/duckdb#connect-to-a-postgresql-catalog). Use the same committed snapshot when comparing engines. A compatible native connector reads DuckLake directly. An [Iceberg catalog integration](https://docs.softprobe.ai/en/blackbox/query/iceberg) exposes metadata pointing to the original DuckLake files.
