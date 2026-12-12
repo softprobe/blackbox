@@ -1,12 +1,14 @@
 # Blackbox
 
-While you’re guessing why checkout failed, the next sale is already at risk. Blackbox lets you open the failed session and follow the customer’s click through the AI agent’s tool call to the full server response. See exactly where the checkout broke.
+Your business runs on software. How much of what happens inside it can you go back and see?
 
-**Full-fidelity, end-to-end session tracing for AI agents, web apps, and backend services.**
+**Blackbox is a full-fidelity, end-to-end session tracing tool for AI agents, web apps, and backend services.**
+
+It’s the flight recorder for your business. It keeps a record of what customers do, what models see and generate, which tools agents call, and what your services send back. Keep that record affordably at scale and learn which workflows succeed, where customers get stuck, and how your agents handle real requests.
 
 - **Inspect the full session in [Softprobe Explorer](https://explorer.softprobe.ai).** Replay the browser session, read model inputs and outputs, and trace tool calls into backend traces with full HTTP request and response bodies. Trajectory shows what happened in order. Session Graph shows how the calls connect.
 - **Work with your existing tools.** Send OpenTelemetry traces and logs over OTLP, directly or through a Collector. Query sessions in the built-in Explorer, explore traces and logs in Grafana with TraceQL and LogQL, or analyze open Parquet with DuckDB, Spark, Trino, ClickHouse, Databricks, Athena, BigQuery, and Snowflake.
-- **Keep the evidence that used to cost too much to store.** Teams sample traces and drop payloads to control storage costs. Blackbox uses [thelake](https://github.com/softprobe/thelake)’s compressed Parquet to make it practical to retain full HTTP bodies, model messages, and tool results at scale. When you self-host, you choose where the evidence lives.
+- **Keep the evidence that used to cost too much to store.** Teams sample traces and drop payloads to control storage costs. Blackbox uses compressed Parquet to make it practical to retain full HTTP bodies, model messages, and tool results at scale. When you self-host, you choose where the evidence lives.
 
 [Watch a flight search in Explorer](https://docs.softprobe.ai/en/blackbox/#watch-a-session-in-explorer) to see the browser replay, model and tool activity, and the airline's HTTP response in one session.
 
@@ -14,9 +16,9 @@ See the [Blackbox documentation](https://docs.softprobe.ai/en/blackbox/) for set
 
 ## Observability from first principles
 
-A gigabyte of S3 Standard storage costs about two cents a month. Why throw away the payload that could explain what went wrong?
+A gigabyte of S3 Standard storage costs about two cents a month. Why throw away the details you could learn from?
 
-**What a gigabyte buys.** In TheLake’s December 8, 2026 benchmark, 32 writers stored 29,175,360 full-payload spans in 196.37 GB of compressed Parquet on Google Cloud Storage. At 160 spans per session, that’s about 1.1 MB per benchmark session. At the same density, 50 sessions would take about 54 MB. One gigabyte is more than 10 times that footprint. [TheLake benchmark and workload](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#1-sustained-full-payload-ingestion--single-session-read-1w-to-32w)
+**What a gigabyte buys.** [TheLake](https://github.com/softprobe/thelake) is the open-source data lake that stores Blackbox sessions. In its December 8, 2026 benchmark, 32 writers stored 29,175,360 full-payload spans in 196.37 GB of compressed Parquet on Google Cloud Storage. At 160 spans per session, that’s about 1.1 MB per benchmark session. At the same density, 50 sessions would take about 54 MB. One gigabyte is more than 10 times that footprint. [TheLake benchmark and workload](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#1-sustained-full-payload-ingestion--single-session-read-1w-to-32w)
 
 The reference rate is 2.3¢ per GB-month for the first 50 TB in US East (N. Virginia). Use your actual retained bytes and estimate requests, transfer, ingestion, and query compute separately. [Amazon S3 pricing](https://aws.amazon.com/s3/pricing/) · [AWS pricing calculator assumptions](https://aws.amazon.com/calculator/calculator-assumptions/)
 
