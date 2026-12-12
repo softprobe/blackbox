@@ -34,3 +34,7 @@ The script prints the image ID, session ID, UTC bounds, and four business trace 
 Use synthetic booking data in these examples. The three SDK examples receive the browser's W3C trace context and session baggage and mask synthetic passport IDs, contact details, card numbers and CVVs before export. Apply your application's data handling policy to choose the fields it sends.
 
 For an existing Blackbox workspace, set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to its HTTP trace endpoint including `/v1/traces`, set `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, and pass its workspace ingestion key in `OTEL_EXPORTER_OTLP_HEADERS`. Configure browser capture for the same workspace. [Blackbox OTLP settings](https://docs.softprobe.ai/en/blackbox/instrumentation/#set-the-otlp-destination).
+
+## Run the Google ADK flavor
+
+Use the same SDK image as the [traditional backend for Google ADK](agent/README.md). The example starts the existing browser and Python agent separately and preserves the same REST contract.
