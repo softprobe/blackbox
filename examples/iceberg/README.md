@@ -69,6 +69,41 @@ The script uses the DuckLake snapshot reported by the bridge. Use `--snapshot-id
 
 Use this example with Parquet-backed snapshots and Iceberg format v2. DuckLake can store small inserts and deletes in PostgreSQL until maintenance flushes them. Flush inlined changes before running the Iceberg read. The patch publishes the sort direction and null ordering of a sorted DuckLake table using Iceberg's expected values. The bridge returns HTTP 503 when the latest table snapshot needs row-level DuckLake visibility. Use DuckDB with the source catalog to query inlined rows and historical snapshots that need row-level visibility. Keep the selected source snapshot available until both reads finish.
 
+## Read scalar session data with Impala
+
+Impala 4.5.3 can query the scalar span and HTTP body columns through an external HadoopTables entry. Use an isolated Impala and Hive Metastore setup with Hadoop S3 access to the existing unpartitioned Iceberg v2 snapshot. Configure `--iceberg_allow_datafiles_in_table_location_only=false` on the Impala coordinator and catalog service so they can follow the original data paths from the separate metadata root. Use read-only storage access for the verifier and daemons.
+
+Create a local metadata overlay with the existing Iceberg field IDs and manifest locations. Mount the generated directory read-only as `/tmp/impala-traces` in the coordinator, catalog service, and Hive Metastore. The overlay leaves the Parquet data and Iceberg manifests at their original locations.
+
+```sh
+metadata_root=$(mktemp -d)
+uv run --no-project --with boto3 --with 'duckdb==2.0.1' --with 'impyla==0.23.0' --with httpx \
+  python examples/iceberg/verify-impala.py project \
+  --metadata-uri s3://warehouse/traces/metadata/unpartitioned/v1.metadata.json \
+  --metadata-root "$metadata_root" --snapshot-id 57
+```
+
+Add `--s3-endpoint` for an S3-compatible service. Register the projected metadata in the isolated metastore using Impala SQL.
+
+```sql
+CREATE EXTERNAL TABLE default.scalar_traces
+STORED AS ICEBERG
+LOCATION 'file:///tmp/impala-traces'
+TBLPROPERTIES ('iceberg.catalog' = 'hadoop.tables', 'external.table.purge' = 'false');
+```
+
+Run the verifier from the Blackbox repository. It connects to the local HiveServer2 endpoint and compares the pinned Impala query and exact snapshot data paths to a read-only DuckDB attachment of the source.
+
+```sh
+uv run --no-project --with boto3 --with 'duckdb==2.0.1' --with 'impyla==0.23.0' --with httpx \
+  python examples/iceberg/verify-impala.py verify \
+  --impala-database default --impala-table scalar_traces \
+  --schema ducklake_rc_fixture --snapshot-id 57 --session-id 12345678-1234-1234-1234-123456789abc \
+  --duckdb-setup /path/to/duckdb-read.sql
+```
+
+The verifier covers trace and span IDs, services, HTTP paths and statuses, and request and response body text. Use a reader with full-schema support for `timestamp_ns` and VARIANT fields. [Impala Iceberg setup](https://impala.apache.org/docs/build/html/topics/impala_iceberg.html)
+
 ## Read session payloads with StarRocks
 
 StarRocks 4.2.0 reads the scalar span and HTTP payload columns when the Iceberg catalog omits the demo table's time partition transforms. The engine cannot select or filter the `timestamp_ns` column. Use the direct DuckLake query for nanosecond time filters.
