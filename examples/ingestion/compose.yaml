@@ -23,6 +23,7 @@ services:
     privileged: true
     environment:
       INGESTION_KEY: spk_local_example
+      AIRLINE_NDC_BASE_URL: ${AIRLINE_NDC_BASE_URL:-}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       SOFTPROBE_WEB_TRACES_ENDPOINT: ${DEMO_BROWSER_OTLP_URL:-http://127.0.0.1:14318/v1/traces}
     ports: ["127.0.0.1::8080"]

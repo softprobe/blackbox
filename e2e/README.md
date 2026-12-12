@@ -49,6 +49,14 @@ documents and serves the npm package's UMD artifact at the versioned script
 URL. Both setups use synthetic traveler and payment values and the demo's
 default NDC service.
 
+To rehearse an airline simulator change, start the [simulator at the release-candidate commit](https://github.com/softprobe/sp-airline-ndc/tree/a7a7e5169b0fb5ba65e7ef6b5fc13733642ad3a7) with its local state and wait for `GET /health` to return HTTP 200. Make it reachable from the demo container and set `AIRLINE_NDC_BASE_URL` to that address with the `/ndc/v21.3` suffix. The same demo image and capture checks then run against the candidate simulator.
+
+```sh
+AIRLINE_NDC_BASE_URL="$NDC_URL" CI=true \
+  uv run --no-project --with-requirements e2e/requirements.txt python -m pytest \
+  --storage-mode=sqlite-isolated e2e/test_session_ingest.py e2e/test_collector_grpc.py
+```
+
 The session test reports the demo image, SDK source and version, browser setup, UTC bounds, session ID, and trace IDs
 for search, booking, payment, and order lookup in `e2e/.cache/session-verification/`. It compares browser and REST
 payloads to the fields observed in the actual demo, verifies payment masking in
