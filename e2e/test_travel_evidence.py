@@ -4,10 +4,11 @@ import json
 
 import pytest
 
-from travel_evidence import verify_travel_session
+from travel_evidence import ORDER_CREATE, verify_http2_order_create, verify_travel_session
 from travel_journey import (
     BOOK,
     BROWSER_SERVICE,
+    DOCUMENT_NUMBER,
     ISSUE,
     ORDER,
     PAY,
@@ -73,6 +74,35 @@ def _errors(journey, traces):
 
 def test_complete_travel_session_passes():
     assert _errors(*evidence()) == []
+
+
+def test_order_create_requires_approved_bodies_on_one_linked_http2_span():
+    booking = JourneyStep(
+        "book", BOOK, "trace-book", "browser", 200,
+        {"flightId": "flight-123", "fareId": "fare-123"},
+        {"bookingId": "order-123", "confirmationNumber": "confirm-123"},
+    )
+    rest = _span("trace-book", "rest", REST_SERVICE, f"POST {BOOK}", "SERVER", parent="browser")
+    order = _span(
+        "trace-book", "order", REST_SERVICE, f"POST {ORDER_CREATE}", "CLIENT", parent="rest",
+        request={"IATA_OrderCreateRQ": {"Request": {
+            "OfferRefID": "flight-123", "OfferItemRefID": "fare-123", "documentNumber": "[REDACTED]",
+        }}},
+        response={"IATA_OrderViewRS": {"Response": {"Order": {
+            "OrderID": "order-123", "BookingRefID": "confirm-123", "documentNumber": "[REDACTED]",
+        }}}},
+    )
+    order["attributes"]["network.protocol.version"] = "2"
+    assert verify_http2_order_create(booking, [rest, order]) == []
+
+    order["attributes"]["sp_target_request_json"] = DOCUMENT_NUMBER
+    order["attributes"]["network.protocol.version"] = "1.1"
+    order["parent_span_id"] = "unrelated"
+    errors = verify_http2_order_create(booking, [rest, order])
+    assert any("expected a successful HTTP/2 response" in error for error in errors)
+    assert any("missing masking evidence" in error for error in errors)
+    assert any("outside the browser and REST booking branch" in error for error in errors)
+    assert all(DOCUMENT_NUMBER not in error for error in errors)
 
 
 def test_missing_rest_payload_and_detached_backend_fail():
