@@ -1,0 +1,87 @@
+# Blackbox on Kubernetes
+
+This chart runs the Blackbox server with the built-in Explorer and HTTP MCP. The default install runs one pod with a SQLite catalog and Parquet on a persistent volume. PostgreSQL supports one combined workload or independent reader, writer, maintenance and reducer Deployments.
+
+Use an image built from the Blackbox release source with `make image IMAGE=softprobe/blackbox:local` or load the tested image from [Blackbox CI](https://github.com/softprobe/blackbox/actions/workflows/ci.yml). Make that image available to the cluster before installing the chart. For kind, use `kind load docker-image softprobe/blackbox:local` after a local build.
+
+```sh
+helm upgrade --install blackbox deploy/helm/blackbox \
+  --namespace blackbox --create-namespace --wait \
+  --set-string image.tag=local
+kubectl -n blackbox port-forward svc/blackbox 8090:http
+```
+
+Open Explorer at `http://127.0.0.1:8090`, connect an MCP client to `http://127.0.0.1:8090/mcp`, and send OTLP/HTTP to `http://127.0.0.1:8090/v1/traces`. For stdio clients, run `blackbox --url http://127.0.0.1:8090 mcp`.
+
+## Catalog and roles
+
+For PostgreSQL, create a database and a Secret in the release namespace containing a `dsn` key. Use a libpq connection string such as `host=db.example.internal dbname=blackbox user=blackbox password=...` for a user that can create and migrate application schemas. The chart reads that key on startup. Configure a distinct database and warehouse prefix per release.
+
+```yaml
+image:
+  tag: local
+topology: split
+catalog:
+  type: postgres
+  existingSecret: blackbox-catalog
+  workspaceScope: isolated
+storage:
+  type: minio
+  bucket: telemetry
+  prefix: blackbox
+  endpoint: https://minio.example.internal
+  existingSecret: blackbox-object-store
+roles:
+  read:
+    replicas: 2
+  writer:
+    replicas: 4
+  maintenance:
+    replicas: 1
+  reducer:
+    replicas: 1
+```
+
+Save the example as `blackbox-values.yaml` and pass `-f blackbox-values.yaml` to `helm upgrade --install`. Port-forward `svc/blackbox-read` for Explorer, HTTP queries and MCP. Point exporters at `http://blackbox-writer.blackbox.svc:8090/v1/traces`, or at a private ingress to the writer Service.
+
+| Workload | Blackbox server roles | Endpoints |
+| --- | --- | --- |
+| `all` | `all` | Explorer, MCP, HTTP queries, workspace administration and OTLP/HTTP |
+| `read` | `query,admin,mcp,ui` | Explorer, MCP, HTTP queries and Explorer’s workspace administration APIs |
+| `writer` | `ingest` | OTLP/HTTP |
+| `maintenance` | `maintenance` | Pod health probes |
+| `reducer` | `session-summary` | Pod health probes |
+
+Set a split role’s replicas to zero to suspend its workload. To resize a workload, change its `roles.<role>.replicas` value and upgrade. Each role also accepts Kubernetes `resources`.
+
+PostgreSQL supports `workspaceScope: isolated` or `shared`. SQLite requires `isolated`, `topology: all` and one replica. With PostgreSQL and object storage, the `all` Deployment can also scale horizontally. Allow enough PostgreSQL connections for all replicas, including temporary replicas during rolling updates. Reducers use PostgreSQL claims to share pending work. Maintenance uses leases, with one active holder per job and warehouse scope. Commit pending telemetry before scaling writers down. A successful ingest response can precede the Parquet commit. Portable replay sessions in the server live in the process that created them.
+
+## Storage
+
+| `storage.type` | Required inputs |
+| --- | --- |
+| `filesystem` | A writable Kubernetes volume. The chart creates a PVC unless you set `persistence.existingClaim`. Multi-pod PostgreSQL with a filesystem requires a shared PVC mounted at the same location for every pod. Set `persistence.accessMode: ReadWriteMany` and use a claim or storage class that provides it. |
+| `s3` | `bucket`, `region`, and an `existingSecret` with `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and optionally `AWS_SESSION_TOKEN`. Use `endpoint` for an S3-compatible service or leave it empty for AWS. |
+| `gcs` | `bucket` and an `existingSecret` with `GCS_HMAC_ACCESS_KEY_ID` and `GCS_HMAC_SECRET`. |
+| `minio` | `bucket`, the full `endpoint` URL, and an `existingSecret` with the S3 keys above. |
+| `azure` | Azure Blob container name as `bucket`, the URL of an S3 gateway backed by that Azure Blob account as `endpoint`, and an `existingSecret` with the gateway’s S3 keys. Provision the gateway separately. |
+
+Precreate each bucket or container and optionally set `storage.prefix`. For MinIO or a gateway, use an `http://` or `https://` endpoint with no path. The chart sends path-style S3 requests to a configured endpoint. Azure Blob installations can use [rclone serve s3](https://rclone.org/commands/rclone_serve_s3/) backed by the [Azure Blob remote](https://rclone.org/azureblob/). The gateway holds Azure credentials and the Blackbox Secret holds its S3 credentials. The current image accesses Azure Blob through this gateway.
+
+SQLite always keeps its catalog on the PVC, including with object storage. The chart retains its managed PVC on uninstall. Back up the catalog and warehouse together before switching storage or catalog settings. PostgreSQL profiles may need network access to DuckDB’s extension repository on first start.
+
+## Access
+
+Services use ClusterIP. The default `auth.mode: local` gives anyone who can reach the Services access to its single workspace. For team access, configure `auth.mode: supabase`, supply the server’s Supabase environment variables through `auth.existingSecret`, and publish the read and ingestion endpoints over HTTPS. Use the same auth settings across every role and configure `EXPLORER_PUBLIC_URL` for the read endpoint. See [Self-host Blackbox](https://docs.softprobe.ai/en/blackbox/self-hosting).
+
+## Verify an installation
+
+Use a disposable release to run the smoke test. The test writes a uniquely identified span, reads its payload over HTTP and MCP, restarts the release workloads and reads the same span again. Use `--browser` to inspect the payload in Explorer and `--split` for separate reader and writer Services. Use `--install-only` for a telemetry round trip during installation verification.
+
+```sh
+uv run --no-project --with-requirements e2e/requirements.txt \
+  python e2e/verify_helm_install.py \
+  --context YOUR_CONTEXT --namespace blackbox --release blackbox --browser
+```
+
+Install Playwright Chromium before using `--browser`. After rotating a referenced Secret, restart the release Deployments to reload credentials.

@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "image": {
+      "type": "object",
+      "required": ["repository", "tag", "pullPolicy"],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string", "minLength": 1 },
+        "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] }
+      }
+    },
+    "topology": { "enum": ["all", "split"] },
+    "catalog": {
+      "type": "object",
+      "properties": {
+        "type": { "enum": ["sqlite", "postgres"] },
+        "workspaceScope": { "enum": ["isolated", "shared"] },
+        "existingSecret": { "type": "string" },
+        "metadataSchema": { "type": "string", "pattern": "^[a-z_][a-z0-9_]{0,62}$" }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "properties": {
+        "type": { "enum": ["filesystem", "s3", "gcs", "minio", "azure"] },
+        "bucket": { "type": "string", "pattern": "^[a-z0-9._-]*$" },
+        "prefix": { "type": "string" },
+        "region": { "type": "string", "minLength": 1 },
+        "endpoint": { "type": "string", "pattern": "^(https?://[^/ ?#]+/?)?$" },
+        "existingSecret": { "type": "string" }
+      }
+    },
+    "persistence": {
+      "type": "object",
+      "properties": {
+        "existingClaim": { "type": "string" },
+        "storageClassName": { "type": "string" },
+        "accessMode": { "enum": ["ReadWriteOnce", "ReadWriteOncePod", "ReadWriteMany"] },
+        "size": { "type": "string", "minLength": 1 }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "properties": {
+        "mode": { "enum": ["local", "supabase"] },
+        "existingSecret": { "type": "string" }
+      }
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "all": { "$ref": "#/definitions/role" },
+        "read": { "$ref": "#/definitions/role" },
+        "writer": { "$ref": "#/definitions/role" },
+        "maintenance": { "$ref": "#/definitions/role" },
+        "reducer": { "$ref": "#/definitions/role" }
+      }
+    }
+  },
+  "definitions": {
+    "role": {
+      "type": "object",
+      "required": ["replicas", "resources"],
+      "properties": {
+        "replicas": { "type": "integer", "minimum": 0 },
+        "resources": { "type": "object" }
+      }
+    }
+  }
+}

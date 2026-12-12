@@ -1,0 +1,40 @@
+{{- include "blackbox.validate" . -}}
+{{- $sqlite := eq .Values.catalog.type "sqlite" -}}
+{{- $storage := .Values.storage -}}
+{{- $path := "/var/lib/blackbox/warehouse/" -}}
+{{- if ne $storage.type "filesystem" -}}
+  {{- $scheme := ternary "gs" "s3" (eq $storage.type "gcs") -}}
+  {{- $path = printf "%s://%s/" $scheme $storage.bucket -}}
+  {{- with trimAll "/" $storage.prefix -}}
+    {{- $path = printf "%s%s/" $path . -}}
+  {{- end -}}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "blackbox.name" . }}-config
+data:
+  blackbox.yaml: |
+    server:
+      port: 8090
+    query:
+      max_connections: 4
+      cache_dir: null
+    object_store:
+      region: {{ $storage.region | quote }}
+      {{- with $storage.endpoint }}
+      endpoint: {{ trimSuffix "/" . | quote }}
+      {{- end }}
+    ducklake:
+      catalog_alias: softprobe
+      extension_path: /app/lib/ducklake.duckdb_extension
+      data_path: {{ $path | quote }}
+      data_inlining_row_limit: 0
+      workspace_scope_mode: {{ .Values.catalog.workspaceScope | quote }}
+      {{- if $sqlite }}
+      metadata_path: sqlite:/var/lib/blackbox/catalog.sqlite
+      metadata_schema: main
+      writer_pool_size: 1
+      {{- else }}
+      metadata_schema: {{ .Values.catalog.metadataSchema | quote }}
+      {{- end }}
