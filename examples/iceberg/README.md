@@ -69,6 +69,34 @@ The script uses the DuckLake snapshot reported by the bridge. Use `--snapshot-id
 
 Use this example with Parquet-backed snapshots and Iceberg format v2. DuckLake can store small inserts and deletes in PostgreSQL until maintenance flushes them. Flush inlined changes before running the Iceberg read. The patch publishes the sort direction and null ordering of a sorted DuckLake table using Iceberg's expected values. The bridge returns HTTP 503 when the latest table snapshot needs row-level DuckLake visibility. Use DuckDB with the source catalog to query inlined rows and historical snapshots that need row-level visibility. Keep the selected source snapshot available until both reads finish.
 
+## Read scalar session data with Presto
+
+Presto 0.300 reads the session, span IDs, HTTP statuses and bodies when the Iceberg REST catalog exposes the scalar schema. Use the existing unpartitioned Iceberg v2 metadata from the same DuckLake snapshot. The local REST projection inherits its manifests and references to the original files. Use DuckDB or Trino for nanosecond timestamp filters.
+
+Start the read-only catalog on the host where Presto runs. Give it read access to the existing S3 metadata. Copy the loopback URL the command prints into the Presto catalog configuration.
+
+```sh
+uv run --no-project --with 'duckdb==2.0.1' --with boto3 --with httpx \
+  python examples/iceberg/verify-presto.py serve \
+  --schema ducklake_rc_fixture --snapshot-id 57 \
+  --metadata-uri s3://warehouse/traces/metadata/unpartitioned/v1.metadata.json
+```
+
+For S3-compatible storage pass `--s3-endpoint` to the catalog. Configure `iceberg.rest.uri` in Presto with the printed URL and give the Presto server read access to the Iceberg manifests and DuckLake data paths. For S3-compatible storage configure `hive.s3.endpoint` and `hive.s3.path-style-access` in the [Presto Iceberg connector](https://prestodb.github.io/docs/current/connector/iceberg.html#rest-catalog).
+
+Run the verification against the Presto server and the direct DuckDB setup from step 4.
+
+```sh
+uv run --no-project --with 'duckdb==2.0.1' --with boto3 --with httpx \
+  python examples/iceberg/verify-presto.py verify \
+  --presto-url http://127.0.0.1:8080 --presto-user reader \
+  --schema ducklake_rc_fixture --snapshot-id 57 \
+  --session-id 12345678-1234-1234-1234-123456789abc \
+  --duckdb-setup /path/to/duckdb-read.sql
+```
+
+The verifier checks the snapshot ID, compares the ordered spans and HTTP fields, and matches Presto's `"$path"` on every row with the source file DuckDB returned. The Travel OTA session at snapshot 57 matched 71 spans, 14 HTTP body pairs and two original Parquet paths.
+
 ## Read scalar session data with Impala
 
 Impala 4.5.3 can query the scalar span and HTTP body columns through an external HadoopTables entry. Use an isolated Impala and Hive Metastore setup with Hadoop S3 access to the existing unpartitioned Iceberg v2 snapshot. Configure `--iceberg_allow_datafiles_in_table_location_only=false` on the Impala coordinator and catalog service so they can follow the original data paths from the separate metadata root. Use read-only storage access for the verifier and daemons.

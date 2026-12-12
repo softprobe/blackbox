@@ -37,7 +37,7 @@ def trino_timestamp(nanoseconds: int) -> str:
     return f"TIMESTAMP '{utc:%Y-%m-%d %H:%M:%S}.{fraction:09}'"
 
 
-def trino_query(client: httpx.Client, statement_url: str, sql: str) -> list[list]:
+def read_statement_rows(client: httpx.Client, statement_url: str, sql: str) -> list[list]:
     response = client.post(statement_url, content=sql)
     rows = []
     while True:
@@ -76,14 +76,14 @@ def main() -> None:
     with httpx.Client(headers={"X-Trino-User": args.trino_user}, timeout=30) as client:
         snapshot_id = args.snapshot_id
         if snapshot_id is None:
-            properties = trino_query(client, statement_url, f"""
+            properties = read_statement_rows(client, statement_url, f"""
                 SELECT value FROM {iceberg}."traces$properties"
                 WHERE key = 'ducklake.snapshot-id'
             """)
             if len(properties) != 1:
                 raise RuntimeError("The Iceberg catalog did not report a DuckLake snapshot ID")
             snapshot_id = int(properties[0][0])
-        iceberg_rows = trino_query(client, statement_url, f"""
+        iceberg_rows = read_statement_rows(client, statement_url, f"""
             SELECT trace_id, span_id, http_response_status_code,
                    http_request_body, http_response_body, "$path",
                    CAST("timestamp" AS varchar)
