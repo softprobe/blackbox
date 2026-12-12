@@ -133,7 +133,8 @@ def test_noisy_and_duplicate_spans_fail_without_logging_bodies():
     assert not any("FAKE-SENTINEL" in error for error in errors)
 
 
-def test_agent_session_verifies_messages_tool_results_and_issuance():
+@pytest.mark.parametrize("instrumentation", ("genai", "openinference"))
+def test_agent_session_verifies_messages_tool_results_and_issuance(instrumentation):
     from travel_evidence import verify_agent_session
 
     traces = {}
@@ -161,17 +162,32 @@ def test_agent_session_verifies_messages_tool_results_and_issuance():
                                request={"confirmationNumber": "abc"}, response={"confirmationNumber": "abc"}))
         traces[trace_id] = trace
     generation = _span("messages", "generation", "travel-agent", "chat", "INTERNAL", parent="agent")
-    generation["attributes"].update({
-        "gen_ai.operation.name": "chat",
-        "gen_ai.input.messages": '[{"role":"user","parts":[{"type":"text","content":"Search"}]}]',
-        "gen_ai.output.messages": '[{"role":"assistant","parts":[{"type":"reasoning","content":"Fare comparison"}]}]',
-    })
+    native_openinference = instrumentation == "openinference"
+    if native_openinference:
+        generation["span_type"] = "generation"
+        generation["attributes"].update({
+            "openinference.span.kind": "LLM",
+            "input.value": '{"messages":[{"role":"user","content":"Search"}]}',
+            "output.value": '{"generations":[[{"message":{"tool_calls":[{"name":"travel_search"}]}}]]}',
+        })
+    else:
+        generation["attributes"].update({
+            "gen_ai.operation.name": "chat",
+            "gen_ai.input.messages": '[{"role":"user","parts":[{"type":"text","content":"Search"}]}]',
+            "gen_ai.output.messages": '[{"role":"assistant","parts":[{"type":"reasoning","content":"Fare comparison"}]}]',
+        })
     traces["messages"].append(generation)
     for number, tool in enumerate(("travel_search", "travel_prepare")):
         span = _span("messages", f"tool-{number}", "travel-agent", tool, "INTERNAL", parent="agent")
-        span["attributes"].update({
-            "gen_ai.tool.name": tool, "sp.input": '{"query":"synthetic"}', "sp.output": '{"status":"ok"}',
-        })
+        if native_openinference:
+            span["attributes"].update({
+                "openinference.span.kind": "TOOL", "tool.name": tool,
+                "input.value": '{"query":"synthetic"}', "output.value": '{"status":"ok"}',
+            })
+        else:
+            span["attributes"].update({
+                "gen_ai.tool.name": tool, "sp.input": '{"query":"synthetic"}', "sp.output": '{"status":"ok"}',
+            })
         traces["messages"].append(span)
     notification = _span(
         "pay", "issue", REST_SERVICE, f"POST {ISSUE}", "CLIENT", parent="rest",
@@ -189,7 +205,7 @@ def test_agent_session_verifies_messages_tool_results_and_issuance():
         "confirmation": "abc",
         "from_airport": "LHR",
         "to_airport": "CDG",
-        "expect_reasoning": True,
+        "expect_reasoning": not native_openinference,
     }
     assert verify_agent_session(spans, traces, **kwargs) == []
     duplicate = _span("pay", "duplicate", "travel-agent", "POST /api/sessions/{sid}/pay", "SERVER", parent="web")
@@ -203,7 +219,7 @@ def test_agent_session_verifies_messages_tool_results_and_issuance():
     traces["approve"][3]["parent_span_id"] = "web"
     traces["pay"].pop(4)  # A successful payment must include its order verification.
     traces["messages"][3]["attributes"]["gen_ai.operation.name"] = "chat"
-    generation["attributes"].pop("gen_ai.output.messages")
+    generation["attributes"].pop("output.value" if native_openinference else "gen_ai.output.messages")
     del notification["attributes"]["http.request.body.content"]
     del authorization["attributes"]["http.response.body.content"]
     errors = verify_agent_session(spans, traces, **kwargs)
@@ -215,4 +231,5 @@ def test_agent_session_verifies_messages_tool_results_and_issuance():
     assert any("incomplete input/output" in error for error in errors)
     assert any("TICKET_ISSUED evidence" in error for error in errors)
     assert any(PAYMENT_AUTH in error and "response body" in error for error in errors)
-    assert any("reasoning but none was captured" in error for error in errors)
+    if not native_openinference:
+        assert any("reasoning but none was captured" in error for error in errors)

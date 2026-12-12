@@ -443,6 +443,9 @@ def verify_agent_session(
 
             span_type = str(span.get("span_type") or attrs.get("sp.observation.type") or "").lower()
             tool_name = attrs.get("gen_ai.tool.name") or attrs.get("sp.tool.name") or attrs.get("ai.toolCall.name")
+            openinference_kind = attrs.get("openinference.span.kind")
+            if not tool_name and openinference_kind == "TOOL":
+                tool_name = attrs.get("tool.name")
             if isinstance(tool_name, str):
                 tools.add(tool_name)
                 if not (
@@ -452,9 +455,12 @@ def verify_agent_session(
                     errors.append(f"Tool span {span_id} has incomplete input/output evidence")
             elif span_type == "generation" or attrs.get("gen_ai.operation.name") in {"chat", "generate_content", "text_completion"}:
                 generations += 1
+                native_messages = openinference_kind == "LLM" and _has_content(attrs, "input.value") and _has_content(attrs, "output.value")
                 if not (
-                    _has_content(attrs, "sp.input", "gen_ai.input.messages", "ai.prompt", "ai.prompt.messages", "llm.input_messages.0.message.content")
-                    and _has_content(attrs, "sp.output", "gen_ai.output.messages", "ai.response.text", "ai.response.toolCalls", "llm.output_messages.0.message.content")
+                    native_messages or (
+                        _has_content(attrs, "sp.input", "gen_ai.input.messages", "ai.prompt", "ai.prompt.messages", "llm.input_messages.0.message.content")
+                        and _has_content(attrs, "sp.output", "gen_ai.output.messages", "ai.response.text", "ai.response.toolCalls", "llm.output_messages.0.message.content")
+                    )
                 ):
                     errors.append(f"Generation span {span_id} has incomplete input/output evidence")
 
