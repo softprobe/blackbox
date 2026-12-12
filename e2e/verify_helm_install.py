@@ -124,13 +124,13 @@ def verify(kubectl: list[str], release: str, split: bool, browser: bool, restart
     session_id = f"helm-{trace_id}"
     payload = f"persisted-payload-{span_id}"
     evidence = (trace_id, span_id, session_id, payload)
-    read_service = f"{release}-read" if split else release
-    write_service = f"{release}-writer" if split else release
+    query_service = f"{release}-query" if split else release
+    ingest_service = f"{release}-ingest" if split else release
     telemetry = otlp_span(*evidence)
 
     with httpx.Client(timeout=20) as http, ExitStack() as ports:
-        reader = ports.enter_context(port_forward(kubectl, read_service))
-        writer = ports.enter_context(port_forward(kubectl, write_service)) if split else reader
+        reader = ports.enter_context(port_forward(kubectl, query_service))
+        writer = ports.enter_context(port_forward(kubectl, ingest_service)) if split else reader
         if split:
             assert http.post(f"{reader}/v1/traces", json=telemetry).status_code >= 400
             assert http.post(f"{writer}/mcp", json={}).status_code == 404
@@ -147,7 +147,7 @@ def verify(kubectl: list[str], release: str, split: bool, browser: bool, restart
         for deployment in deployments.splitlines():
             subprocess.run([*kubectl, "rollout", "restart", deployment], check=True)
             subprocess.run([*kubectl, "rollout", "status", deployment, "--timeout=3m"], check=True)
-        with httpx.Client(timeout=20) as http, port_forward(kubectl, read_service) as reader:
+        with httpx.Client(timeout=20) as http, port_forward(kubectl, query_service) as reader:
             verify_read(http, reader, *evidence)
             if browser:
                 verify_explorer(http, reader, session_id, payload)

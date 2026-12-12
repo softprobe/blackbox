@@ -36,15 +36,15 @@ roles:
   all:
     replicas: 1
     resources: {}
-  read:
+  query:
     replicas: 1
     resources: {}
-  writer:
+  ingest:
     replicas: 1
     resources: {}
   maintenance:
     replicas: 1
     resources: {}
-  reducer:
+  session-summary:
     replicas: 1
     resources: {}

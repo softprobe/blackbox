@@ -1,6 +1,6 @@
 # Blackbox on Kubernetes
 
-This chart runs the Blackbox server with the built-in Explorer and HTTP MCP. The default install runs one pod with a SQLite catalog and Parquet on a persistent volume. PostgreSQL supports one combined workload or independent reader, writer, maintenance and reducer Deployments.
+This chart runs the Blackbox server with the built-in Explorer and HTTP MCP. The default install runs one pod with a SQLite catalog and Parquet on a persistent volume. PostgreSQL supports one combined workload or independent query, ingest, maintenance, and session-summary Deployments.
 
 Use an image built from the Blackbox release source with `make image IMAGE=softprobe/blackbox:local` or load the tested image from [Blackbox CI](https://github.com/softprobe/blackbox/actions/workflows/ci.yml). Make that image available to the cluster before installing the chart. For kind, use `kind load docker-image softprobe/blackbox:local` after a local build.
 
@@ -32,29 +32,29 @@ storage:
   endpoint: https://minio.example.internal
   existingSecret: blackbox-object-store
 roles:
-  read:
+  query:
     replicas: 2
-  writer:
+  ingest:
     replicas: 4
   maintenance:
     replicas: 1
-  reducer:
+  session-summary:
     replicas: 1
 ```
 
-Save the example as `blackbox-values.yaml` and pass `-f blackbox-values.yaml` to `helm upgrade --install`. Port-forward `svc/blackbox-read` for Explorer, HTTP queries and MCP. Point exporters at `http://blackbox-writer.blackbox.svc:8090/v1/traces`, or at a private ingress to the writer Service.
+Save the example as `blackbox-values.yaml` and pass `-f blackbox-values.yaml` to `helm upgrade --install`. Port-forward `svc/blackbox-query` for Explorer, HTTP queries and MCP. Point exporters at `http://blackbox-ingest.blackbox.svc:8090/v1/traces`, or at a private ingress to the ingest Service.
 
 | Workload | Blackbox server roles | Endpoints |
 | --- | --- | --- |
 | `all` | `all` | Explorer, MCP, HTTP queries, workspace administration and OTLP/HTTP |
-| `read` | `query,admin,mcp,ui` | Explorer, MCP, HTTP queries and Explorer’s workspace administration APIs |
-| `writer` | `ingest` | OTLP/HTTP |
+| `query` | `query,admin,mcp,ui` | Explorer, MCP, HTTP queries and Explorer’s workspace administration APIs |
+| `ingest` | `ingest` | OTLP/HTTP |
 | `maintenance` | `maintenance` | Pod health probes |
-| `reducer` | `session-summary` | Pod health probes |
+| `session-summary` | `session-summary` | Pod health probes |
 
-Set a split role’s replicas to zero to suspend its workload. To resize a workload, change its `roles.<role>.replicas` value and upgrade. Each role also accepts Kubernetes `resources`.
+The `query` workload runs the Explorer UI, its query and administration APIs, and MCP on the same endpoint. Set a split workload’s replicas to zero to suspend it. To resize a workload, change its `roles.<role>.replicas` value and upgrade. Each workload also accepts Kubernetes `resources`.
 
-PostgreSQL supports `workspaceScope: isolated` or `shared`. SQLite requires `isolated`, `topology: all` and one replica. With PostgreSQL and object storage, the `all` Deployment can also scale horizontally. Allow enough PostgreSQL connections for all replicas, including temporary replicas during rolling updates. Reducers use PostgreSQL claims to share pending work. Maintenance uses leases, with one active holder per job and warehouse scope. Commit pending telemetry before scaling writers down. A successful ingest response can precede the Parquet commit. Portable replay sessions in the server live in the process that created them.
+PostgreSQL supports `workspaceScope: isolated` or `shared`. SQLite requires `isolated`, `topology: all` and one replica. With PostgreSQL and object storage, the `all` Deployment can also scale horizontally. Allow enough PostgreSQL connections for all replicas, including temporary replicas during rolling updates. Session-summary workers use PostgreSQL claims to share pending work. Maintenance uses leases, with one active holder per job and warehouse scope. Commit pending telemetry before scaling ingest down. A successful ingest response can precede the Parquet commit. Portable replay sessions in the server live in the process that created them.
 
 ## Storage
 
@@ -72,11 +72,11 @@ SQLite always keeps its catalog on the PVC, including with object storage. The c
 
 ## Access
 
-Services use ClusterIP. The default `auth.mode: local` gives anyone who can reach the Services access to its single workspace. For team access, configure `auth.mode: supabase`, supply the server’s Supabase environment variables through `auth.existingSecret`, and publish the read and ingestion endpoints over HTTPS. Use the same auth settings across every role and configure `EXPLORER_PUBLIC_URL` for the read endpoint. See [Self-host Blackbox](https://docs.softprobe.ai/en/blackbox/self-hosting).
+Services use ClusterIP. The default `auth.mode: local` gives anyone who can reach the Services access to its single workspace. For team access, configure `auth.mode: supabase`, supply the server’s Supabase environment variables through `auth.existingSecret`, and publish the query and ingest endpoints over HTTPS. Use the same auth settings across every role and configure `EXPLORER_PUBLIC_URL` for the query endpoint. See [Self-host Blackbox](https://docs.softprobe.ai/en/blackbox/self-hosting).
 
 ## Verify an installation
 
-Use a disposable release to run the smoke test. The test writes a uniquely identified span, reads its payload over HTTP and MCP, restarts the release workloads and reads the same span again. Use `--browser` to inspect the payload in Explorer and `--split` for separate reader and writer Services. Use `--install-only` for a telemetry round trip during installation verification.
+Use a disposable release to run the smoke test. The test writes a uniquely identified span, reads its payload over HTTP and MCP, restarts the release workloads and reads the same span again. Use `--browser` to inspect the payload in Explorer and `--split` for separate query and ingest Services. Use `--install-only` for a telemetry round trip during installation verification.
 
 ```sh
 uv run --no-project --with-requirements e2e/requirements.txt \

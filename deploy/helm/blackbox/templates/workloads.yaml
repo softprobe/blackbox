@@ -1,8 +1,7 @@
 {{- $roles := list "all" -}}
 {{- if eq .Values.topology "split" -}}
-  {{- $roles = list "read" "writer" "maintenance" "reducer" -}}
+  {{- $roles = list "query" "ingest" "maintenance" "session-summary" -}}
 {{- end -}}
-{{- $runtimeRoles := dict "all" "all" "read" "query,admin,mcp,ui" "writer" "ingest" "maintenance" "maintenance" "reducer" "session-summary" -}}
 {{- $root := . -}}
 {{- $base := include "blackbox.name" . -}}
 {{- $volume := include "blackbox.needsVolume" . -}}
@@ -12,7 +11,8 @@
   {{- if gt (int $workload.replicas) 0 }}
     {{- $name := ternary $base (printf "%s-%s" $base $role) (eq $role "all") }}
     {{- $labels := include "blackbox.selector" (dict "root" $root "role" $role) }}
-    {{- $ui := has $role (list "all" "read") }}
+    {{- $ui := has $role (list "all" "query") }}
+    {{- $runtimeRoles := ternary "query,admin,mcp,ui" $role (eq $role "query") }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -66,10 +66,10 @@ spec:
               sed 's/^/    /' /etc/blackbox/catalog/dsn >> "$CONFIG_FILE"
               exec /app/bin/blackbox serve --roles "$1"
             - blackbox
-            - {{ index $runtimeRoles $role | quote }}
+            - {{ $runtimeRoles | quote }}
           {{- else }}
           command: ["/app/bin/blackbox"]
-          args: ["serve", "--roles", {{ index $runtimeRoles $role | quote }}]
+          args: ["serve", "--roles", {{ $runtimeRoles | quote }}]
           {{- end }}
           ports:
             - name: http
@@ -163,7 +163,7 @@ spec:
           persistentVolumeClaim:
             claimName: {{ default (printf "%s-data" $base) $root.Values.persistence.existingClaim | quote }}
         {{- end }}
-    {{- if or $ui (eq $role "writer") }}
+    {{- if or $ui (eq $role "ingest") }}
 ---
 apiVersion: v1
 kind: Service

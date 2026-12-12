@@ -53,10 +53,10 @@
       "additionalProperties": false,
       "properties": {
         "all": { "$ref": "#/definitions/role" },
-        "read": { "$ref": "#/definitions/role" },
-        "writer": { "$ref": "#/definitions/role" },
+        "query": { "$ref": "#/definitions/role" },
+        "ingest": { "$ref": "#/definitions/role" },
         "maintenance": { "$ref": "#/definitions/role" },
-        "reducer": { "$ref": "#/definitions/role" }
+        "session-summary": { "$ref": "#/definitions/role" }
       }
     }
   },

@@ -28,7 +28,7 @@ true
 {{- end -}}
 {{- $replicas := int $roles.all.replicas -}}
 {{- if $split -}}
-  {{- $replicas = add $roles.read.replicas $roles.writer.replicas $roles.maintenance.replicas $roles.reducer.replicas -}}
+  {{- $replicas = add $roles.query.replicas $roles.ingest.replicas $roles.maintenance.replicas (index $roles "session-summary").replicas -}}
 {{- end -}}
 {{- if eq (int $replicas) 0 -}}
   {{- fail "enable at least one replica in the selected topology" -}}
