@@ -582,3 +582,17 @@ index daf3149..46d9eec 100644
 
      # Time-travel: if the caller asked for a specific snapshot via
      # ?snapshot-id=N, pin current-snapshot-id to that (it must be one we
+diff --git a/src/duckicelake/materialize.py b/src/duckicelake/materialize.py
+--- a/src/duckicelake/materialize.py
++++ b/src/duckicelake/materialize.py
+@@ -756,8 +756,8 @@
+             sort_fields.append({
+                 "transform": "identity",
+                 "source-id": source_id,
+-                "direction": direction,
+-                "null-order": null_order.replace("_", "-"),
++                "direction": direction.lower(),
++                "null-order": null_order.lower().replace("_", "-"),
+             })
+         metadata["sort-orders"] = [
+             {"order-id": 0, "fields": []},

@@ -67,7 +67,7 @@ uv run --no-project --with 'duckdb==2.0.1' --with httpx \
 
 The script uses the DuckLake snapshot reported by the bridge. Use `--snapshot-id` to compare a retained snapshot that the bridge published. Pass UTC timestamps with an explicit offset. Both engines apply a typed timestamp predicate with an inclusive start and an exclusive end, with up to nine fractional digits. The script compares ordered trace IDs, span IDs, exact nanosecond timestamps, HTTP statuses and captured HTTP bodies. For each span, Trino's `"$path"` must match the original source file returned by DuckDB at that snapshot.
 
-Use this example with Parquet-backed snapshots and Iceberg format v2. DuckLake can store small inserts and deletes in PostgreSQL until maintenance flushes them. Flush inlined changes before running the Iceberg read. The bridge returns HTTP 503 when the latest table snapshot needs row-level DuckLake visibility. Use DuckDB with the source catalog to query inlined rows and historical snapshots that need row-level visibility. Keep the selected source snapshot available until both reads finish.
+Use this example with Parquet-backed snapshots and Iceberg format v2. DuckLake can store small inserts and deletes in PostgreSQL until maintenance flushes them. Flush inlined changes before running the Iceberg read. The patch publishes the sort direction and null ordering of a sorted DuckLake table using Iceberg's expected values. The bridge returns HTTP 503 when the latest table snapshot needs row-level DuckLake visibility. Use DuckDB with the source catalog to query inlined rows and historical snapshots that need row-level visibility. Keep the selected source snapshot available until both reads finish.
 
 ## Read session payloads with StarRocks
 
