@@ -120,6 +120,7 @@ def wait_for_java_capture(app: str, container: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--storage-mode", choices=STORAGE_MODES, default="sqlite-isolated")
+    parser.add_argument("--demo-image", default=CLASSIC_OTA_IMAGE, help="Travel OTA classic JVM image")
     args = parser.parse_args()
     agent_jar = Path(os.environ.get("E2E_AGENT_JAR", "")).resolve()
     if not agent_jar.is_file():
@@ -151,7 +152,7 @@ def main() -> int:
             demo, "--network", stack.network, "-p", "127.0.0.1::8080",
             "-v", f"{agent_jar}:/opt/sp-agent.jar:ro",
             "-e", "JAVA_TOOL_OPTIONS", "-e", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
-            CLASSIC_OTA_IMAGE,
+            args.demo_image,
             env={**os.environ,
                  "JAVA_TOOL_OPTIONS": "-javaagent:/opt/sp-agent.jar=sp.disable.replay=true "
                      f"-Dsp.app.id=travel-ota -Dsp.api.url=http://{collector}:4318 -Dsp.log.console=true",
@@ -190,7 +191,7 @@ def main() -> int:
         booking_trace = checked.traces.get(booking.trace_id, [])
 
         report = json.dumps({
-            "image": CLASSIC_OTA_IMAGE, "collector_image": COLLECTOR_IMAGE,
+            "image": args.demo_image, "collector_image": COLLECTOR_IMAGE,
             "agent_jar_sha256": agent_sha256, "session_id": journey.session_id,
             "trace_ids": {step.name: step.trace_id for step in journey.steps},
             "order_create": [
