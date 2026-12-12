@@ -1,71 +1,53 @@
-"""E2E suite for Blackbox workload trigger and TheLake session span correlation."""
+"""Verify the live browser journey against committed Blackbox session evidence."""
 
 from __future__ import annotations
 
-import time
+import json
+from dataclasses import asdict
+from functools import partial
 
 import pytest
 
 from clients import TheLakeClient
-from runtime import CAPTURE_ENVIRONMENT
-from invariants import verify_capture_session_spans, verify_trace_detail_payload
+from runtime import CACHE_DIR, BrowserSetup, LiveCaptureHandle
+from travel_journey import CLASSIC_OTA_IMAGE
+from verify_session import check_classic_spans, check_committed_session
 
 pytestmark = pytest.mark.e2e
 
 
+@pytest.mark.parametrize("browser_setup", ("module", "html"))
 def test_session_ingest_correlates_spans_in_thelake(
-    captured_session,
+    capture_classic_journey,
+    live_capture_runtime: LiveCaptureHandle,
     thelake_client: TheLakeClient,
+    browser_setup: BrowserSetup,
+    storage_mode: str,
 ) -> None:
-    """Verify browser, OBI, HTTP body capture, and rrweb recording spans correlate in TheLake."""
-    sid = captured_session.session_id
-    spans = thelake_client.poll_session_spans(
-        sid,
-        predicate=lambda items: (
-            not verify_capture_session_spans(
-                items, sid, trace_id=captured_session.trace_id
-            )
-            and any(s.get("service_name") == "travel-ota" for s in items)
-        ),
+    journey = capture_classic_journey(browser_setup)
+    sid = journey.session_id
+    checked = check_committed_session(
+        thelake_client, sid, journey.from_iso, journey.to_iso,
+        partial(check_classic_spans, journey),
     )
-    errors = verify_capture_session_spans(
-        spans, sid, trace_id=captured_session.trace_id
-    )
-    assert errors == [], f"Session span invariant failures: {errors}"
-    has_recording = any(s.get("name") == "softprobe.web.recording" for s in spans)
-    if not has_recording:
-        recording = thelake_client.get_session_recording(sid)
-        has_recording = bool(recording.get("batches") or recording.get("events"))
-    assert has_recording, (
-        "Expected softprobe.web.recording span or recording payload for rrweb replay"
-    )
-
-    trace_ids = thelake_client.get_session_traces(sid)
-    assert trace_ids, f"Expected at least one trace_id for session {sid}"
-
-    target_trace = captured_session.trace_id or trace_ids[0]
-    detail_spans: list[dict] = []
-    detail_errors: list[str] = ["Trace detail not polled"]
-    deadline = time.monotonic() + 60.0
-    while True:
-        detail = thelake_client.get_trace_details(target_trace)
-        detail_spans = detail.get("spans") or []
-        detail_errors = verify_trace_detail_payload(detail_spans, sid)
-        if not detail_errors or time.monotonic() >= deadline:
-            break
-        time.sleep(0.75)
-
-    backend_spans = [
-        span for span in detail_spans
-        if span.get("service_name") == "travel-ota"
-    ]
-    assert backend_spans, "Expected persisted OBI spans with service.name=travel-ota"
-    assert all(
-        (span.get("resource_attributes") or {}).get("deployment.environment.name")
-        == CAPTURE_ENVIRONMENT
-        for span in backend_spans
-    ), (
-        "Expected persisted OBI spans to carry "
-        f"deployment.environment.name={CAPTURE_ENVIRONMENT}"
-    )
-    assert detail_errors == [], f"Trace detail invariant failures: {detail_errors}"
+    if browser_setup == "module" and journey.otlp_order_export_statuses != (200, 200):
+        checked.errors.append("Blackbox did not accept both copies of the browser order lookup packet")
+    report = json.dumps({
+        "image": CLASSIC_OTA_IMAGE,
+        "flavor": "classic",
+        "journey": asdict(journey),
+        "browser_setup": browser_setup,
+        "sdk_version": live_capture_runtime.web_record_assets.version,
+        "sdk_source": live_capture_runtime.web_record_assets.source,
+        "storage_mode": storage_mode,
+        "session_id": sid,
+        "from": journey.from_iso,
+        "to": journey.to_iso,
+        "trace_ids": {step.name: step.trace_id for step in journey.steps},
+        "errors": checked.errors,
+    })
+    reports = CACHE_DIR / "session-verification"
+    reports.mkdir(parents=True, exist_ok=True)
+    (reports / f"{sid}.json").write_text(report + "\n", encoding="utf-8")
+    print(report)
+    assert checked.errors == [], f"Session {sid} evidence failures:\n" + "\n".join(checked.errors)

@@ -4,8 +4,8 @@ import test from "node:test";
 
 import { resolveWebRecordSource } from "./web-record-package.mjs";
 
-test("defaults to the published browser SDK", () => {
-  assert.deepEqual(resolveWebRecordSource({}), { version: "latest" });
+test("defaults to an exact browser SDK candidate checkout", () => {
+  assert.match(resolveWebRecordSource({}).ref, /^[a-f0-9]{40}$/);
 });
 
 test("honors a published SDK version", () => {

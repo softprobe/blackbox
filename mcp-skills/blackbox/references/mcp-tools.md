@@ -28,6 +28,7 @@ All 25 tools exposed by `https://explorer.softprobe.ai/mcp` (`softprobe/explorer
 - `search_spans`
   - Required: `from_time` (ISO-8601 UTC), `to_time` (ISO-8601 UTC)
   - Optional: `session_id` (string), `trace_id` (string), `span_types` (comma-separated string), `model_name` (string), `user_id` (string), `limit` (integer), `cursor` (string)
+  - The Blackbox server's MCP endpoint also accepts `name` (exact stored span name), `service` (exact service name), and `status` (`unset`, `ok`, or `error`). Pass the same filters when following a cursor.
 - `get_span`
   - Required: `span_id` (string)
   - Optional: `from` (ISO-8601 UTC, defaults to 90-day lookback), `to` (ISO-8601 UTC, defaults to now), `session_id` (string)

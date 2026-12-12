@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+
+exec bundle exec rackup --server webrick --host 127.0.0.1 --port "${SERVER_PORT:-8081}" /opt/blackbox-ruby/config.ru

@@ -9,17 +9,11 @@ declare const softprobeOptions: WebRecordInitOptions;
 declare global {
   interface Window {
     __softprobeSession?: WebRecordController;
-    __softprobeCaptureStatus?: string;
   }
 }
 
 function start() {
-  window.__softprobeSession = RecordSdk.init({
-    ...softprobeOptions,
-    onUploadStatus(status) {
-      window.__softprobeCaptureStatus = status;
-    },
-  });
+  window.__softprobeSession = RecordSdk.init(softprobeOptions);
 }
 
 if (document.readyState === "loading") {

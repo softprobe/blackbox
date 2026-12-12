@@ -3,6 +3,16 @@ name: Blackbox release
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    branches: [feat/rc]
+    paths:
+      - .github/workflows/release.yml
+      - scripts/build-blackbox-bundle.sh
+      - scripts/duckdb-core-extensions.lock
+      - Cargo.lock
+      - Cargo.toml
+      - scripts/smoke-bundle.py
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,7 +27,7 @@ jobs:
             target: linux-amd64
           - runner: ubuntu-24.04-arm
             target: linux-arm64
-          - runner: macos-14
+          - runner: macos-15
             target: darwin-arm64
           - runner: macos-15-intel
             target: darwin-amd64
@@ -35,21 +45,46 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang mold cmake pkg-config protobuf-compiler libssl-dev patchelf
+      - name: Choose the archive version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            version="$GITHUB_REF_NAME"
+          else
+            version="vrc-${GITHUB_SHA:0:12}"
+          fi
+          echo "label=$version" >> "$GITHUB_OUTPUT"
       - name: Build native bundle
-        run: ./scripts/build-blackbox-bundle.sh --version "$GITHUB_REF_NAME"
+        env:
+          BUNDLE_VERSION: ${{ steps.version.outputs.label }}
+        run: ./scripts/build-blackbox-bundle.sh --version "$BUNDLE_VERSION"
       - name: Verify startup from the archive
         env:
+          BUNDLE_VERSION: ${{ steps.version.outputs.label }}
           BUNDLE_TARGET: ${{ matrix.target }}
-        run: python3 scripts/smoke-bundle.py "dist/blackbox/blackbox-${GITHUB_REF_NAME}-${BUNDLE_TARGET}.tar.gz"
+        shell: bash
+        run: |
+          archive="$PWD/dist/blackbox/blackbox-${BUNDLE_VERSION}-${BUNDLE_TARGET}.tar.gz"
+          smoke="$PWD/scripts/smoke-bundle.py"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo -n unshare --net -- bash -c '
+              ip link set lo up
+              exec runuser -u "$1" -- python3 "$2" "$3"
+            ' bash "$(id -un)" "$smoke" "$archive"
+          else
+            python3 "$smoke" "$archive"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: blackbox-${{ matrix.target }}
-          path: dist/blackbox/blackbox-${{ github.ref_name }}-${{ matrix.target }}.tar.gz*
+          path: dist/blackbox/blackbox-${{ steps.version.outputs.label }}-${{ matrix.target }}.tar.gz*
           compression-level: 0
           retention-days: 3
           if-no-files-found: error
 
   publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: bundle
     runs-on: ubuntu-24.04
     permissions:
@@ -63,4 +98,10 @@ jobs:
       - name: Publish native archives
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        shell: bash
+        run: |
+          release_flags=()
+          if [[ "$GITHUB_REF_NAME" =~ -rc\.[0-9]+$ ]]; then
+            release_flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${release_flags[@]}"

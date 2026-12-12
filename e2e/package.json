@@ -1,6 +1,15 @@
 {
   "private": true,
   "devDependencies": {
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/core": "3.1.2",
+    "@opentelemetry/exporter-trace-otlp-proto": "0.302.0",
+    "@opentelemetry/resources": "3.1.2",
+    "@opentelemetry/sdk-trace": "3.1.2",
+    "esbuild": "0.25.12",
     "vite": "^6.2.0"
+  },
+  "scripts": {
+    "build:otel-browser": "esbuild otel-browser-init.mjs --bundle --format=iife --outfile=.cache/otel-browser.js"
   }
 }

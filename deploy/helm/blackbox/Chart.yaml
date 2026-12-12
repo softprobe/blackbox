@@ -1,0 +1,6 @@
+apiVersion: v2
+name: blackbox
+description: Full-fidelity session tracing with Blackbox Explorer and MCP
+type: application
+version: 0.1.0
+home: https://github.com/softprobe/blackbox

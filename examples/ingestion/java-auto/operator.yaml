@@ -1,0 +1,93 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: blackbox
+spec:
+  selector:
+    matchLabels:
+      app: blackbox
+  template:
+    metadata:
+      labels:
+        app: blackbox
+    spec:
+      containers:
+        - name: blackbox
+          image: softprobe/blackbox:local
+          imagePullPolicy: Never
+          command: ["/app/bin/blackbox"]
+          args: ["up", "--host", "0.0.0.0", "--data-dir", "/tmp/blackbox"]
+          ports:
+            - name: query
+              containerPort: 8090
+            - name: otlp
+              containerPort: 4318
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: query
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: blackbox
+spec:
+  selector:
+    app: blackbox
+  ports:
+    - name: query
+      port: 8090
+      targetPort: query
+    - name: otlp
+      port: 4318
+      targetPort: otlp
+---
+apiVersion: opentelemetry.io/v1alpha1
+kind: Instrumentation
+metadata:
+  name: travel-java
+spec:
+  exporter:
+    endpoint: http://blackbox:4318
+  propagators: [tracecontext, baggage]
+  sampler:
+    type: always_on
+  java:
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-java:2.34.0
+    env:
+      - name: OTEL_SERVICE_NAME
+        value: travel-ota
+      - name: OTEL_EXPORTER_OTLP_PROTOCOL
+        value: http/protobuf
+      - name: OTEL_METRICS_EXPORTER
+        value: none
+      - name: OTEL_LOGS_EXPORTER
+        value: none
+      - name: OTEL_INSTRUMENTATION_HTTP_SERVER_CAPTURE_REQUEST_HEADERS
+        value: baggage
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: travel-ota
+spec:
+  selector:
+    matchLabels:
+      app: travel-ota
+  template:
+    metadata:
+      labels:
+        app: travel-ota
+      annotations:
+        instrumentation.opentelemetry.io/inject-java: "travel-java"
+    spec:
+      containers:
+        - name: travel-ota
+          image: docker.io/softprobe/demo-ota:v3.0.0-classic@sha256:46733240167ae65a1acde987367bbff0628876f378c127da1cbaa626783a6e4b
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http

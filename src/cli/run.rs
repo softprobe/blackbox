@@ -1,6 +1,8 @@
 use crate::cli::config::{default_data_dir, ClientTarget};
 use anyhow::{anyhow, bail, Context};
 use clap::{Args, ValueEnum};
+use flate2::read::GzDecoder;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -11,7 +13,9 @@ use tracing::{info, warn};
 
 const AGENT_JAR_URL_DEFAULT: &str =
     "https://install.softprobe.ai/artifacts/agent/latest/sp-agent.jar";
-const OBI_URL_BASE_DEFAULT: &str = "https://install.softprobe.ai/artifacts/obi/latest";
+const OBI_VERSION: &str = "1.0.0";
+const OBI_RELEASE_URL: &str =
+    "https://github.com/open-telemetry/opentelemetry-ebpf-instrumentation/releases/download";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum AgentMode {
@@ -22,7 +26,7 @@ pub enum AgentMode {
     Otel,
     /// Attach Softprobe Java Agent (sp-agent.jar) via -javaagent / JAVA_TOOL_OPTIONS
     Java,
-    /// Attach Softprobe OBI eBPF profiler sidecar on Linux
+    /// Attach OpenTelemetry eBPF Instrumentation (OBI) on Linux
     Obi,
 }
 
@@ -80,8 +84,9 @@ pub fn resolve_otlp_endpoint(
     target: &ClientTarget,
 ) -> anyhow::Result<String> {
     if let Some(raw) = trim_non_empty(explicit_otlp) {
-        let parsed = url::Url::parse(&raw)
-            .with_context(|| format!("invalid --otlp-endpoint '{raw}' (expected http/https URL)"))?;
+        let parsed = url::Url::parse(&raw).with_context(|| {
+            format!("invalid --otlp-endpoint '{raw}' (expected http/https URL)")
+        })?;
         anyhow::ensure!(
             matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some(),
             "invalid --otlp-endpoint '{raw}' (expected http/https URL with host)"
@@ -120,9 +125,9 @@ pub fn is_java_command(command: &[String]) -> bool {
     if is_direct_java_binary(first) {
         return true;
     }
-    command.windows(2).any(|w| {
-        w[0] == "-jar" && w[1].to_ascii_lowercase().ends_with(".jar")
-    })
+    command
+        .windows(2)
+        .any(|w| w[0] == "-jar" && w[1].to_ascii_lowercase().ends_with(".jar"))
 }
 
 pub fn derive_service_name(
@@ -174,7 +179,27 @@ fn xdg_default_agent_jar() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-async fn download_to_cache(url: &str, dest: &Path, executable: bool) -> anyhow::Result<PathBuf> {
+fn extract_obi_binary(archive: &[u8], output: &mut fs::File) -> anyhow::Result<()> {
+    let mut archive = tar::Archive::new(GzDecoder::new(archive));
+    for entry in archive
+        .entries()
+        .context("read OpenTelemetry OBI archive")?
+    {
+        let mut entry = entry.context("read OpenTelemetry OBI archive entry")?;
+        if entry.header().entry_type().is_file() && entry.path()?.as_ref() == Path::new("obi") {
+            std::io::copy(&mut entry, output).context("extract OpenTelemetry OBI executable")?;
+            return Ok(());
+        }
+    }
+    bail!("OpenTelemetry OBI archive does not contain a regular 'obi' file");
+}
+
+async fn download_to_cache(
+    url: &str,
+    dest: &Path,
+    executable: bool,
+    obi_checksum: Option<&str>,
+) -> anyhow::Result<PathBuf> {
     let parent = dest
         .parent()
         .ok_or_else(|| anyhow!("invalid cache destination {}", dest.display()))?;
@@ -191,7 +216,10 @@ async fn download_to_cache(url: &str, dest: &Path, executable: bool) -> anyhow::
         .await
         .with_context(|| format!("download agent from {url}"))?;
     if !resp.status().is_success() {
-        bail!("agent download from {url} failed with HTTP {}", resp.status());
+        bail!(
+            "agent download from {url} failed with HTTP {}",
+            resp.status()
+        );
     }
     let bytes = resp
         .bytes()
@@ -201,25 +229,29 @@ async fn download_to_cache(url: &str, dest: &Path, executable: bool) -> anyhow::
         bail!("downloaded agent from {url} is empty");
     }
 
-    let tmp_path = parent.join(format!(
-        "{}.tmp.{}",
-        dest.file_name()
-            .and_then(OsStr::to_str)
-            .unwrap_or("agent"),
-        std::process::id()
-    ));
-    fs::write(&tmp_path, &bytes)
-        .with_context(|| format!("write temporary agent {}", tmp_path.display()))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("create temporary agent in {}", parent.display()))?;
+    if let Some(expected) = obi_checksum {
+        anyhow::ensure!(
+            hex::encode(Sha256::digest(&bytes)) == expected,
+            "OpenTelemetry OBI archive checksum mismatch from {url}"
+        );
+        extract_obi_binary(&bytes, tmp.as_file_mut())?;
+    } else {
+        use std::io::Write;
+        tmp.write_all(&bytes).context("write temporary agent")?;
+    }
     #[cfg(unix)]
     if executable {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755))
-            .with_context(|| format!("chmod +x {}", tmp_path.display()))?;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o755))
+            .context("mark cached agent executable")?;
     }
     #[cfg(not(unix))]
     let _ = executable;
 
-    fs::rename(&tmp_path, dest)
+    tmp.persist(dest)
         .with_context(|| format!("persist cached agent at {}", dest.display()))?;
     Ok(dest.to_path_buf())
 }
@@ -269,7 +301,7 @@ pub async fn resolve_or_cache_java_agent(
     let url = trim_non_empty(std::env::var("BLACKBOX_AGENT_JAR_URL").ok().as_deref())
         .unwrap_or_else(|| AGENT_JAR_URL_DEFAULT.to_string());
     info!("Downloading sp-agent.jar into {}", cached.display());
-    download_to_cache(&url, &cached, false).await
+    download_to_cache(&url, &cached, false, None).await
 }
 
 fn find_in_path(binary: &str) -> Option<PathBuf> {
@@ -283,12 +315,22 @@ fn find_in_path(binary: &str) -> Option<PathBuf> {
     None
 }
 
-fn obi_artifact_name_for_arch(arch: &str) -> anyhow::Result<&'static str> {
-    match arch {
-        "x86_64" | "amd64" => Ok("sp-obi-linux-amd64"),
-        "aarch64" | "arm64" => Ok("sp-obi-linux-arm64"),
-        other => bail!("unsupported architecture '{other}' for sp-obi"),
-    }
+fn obi_release_for_arch(arch: &str) -> anyhow::Result<(String, &'static str)> {
+    let (asset_arch, sha256) = match arch {
+        "x86_64" | "amd64" => (
+            "amd64",
+            "962a7f05245ccfec0c1c54c4d3671fa22cd497d807e78fc23eddffbe5593a10f",
+        ),
+        "aarch64" | "arm64" => (
+            "arm64",
+            "1d1de239301bd257e93ca2c89e5876888d1327dfa181ea6f77bf429992f4bed0",
+        ),
+        other => bail!("unsupported architecture '{other}' for OpenTelemetry OBI"),
+    };
+    Ok((
+        format!("{OBI_RELEASE_URL}/v{OBI_VERSION}/obi-v{OBI_VERSION}-linux-{asset_arch}.tar.gz"),
+        sha256,
+    ))
 }
 
 pub async fn resolve_or_cache_obi(cache_dir: &Path, offline: bool) -> anyhow::Result<PathBuf> {
@@ -307,28 +349,28 @@ pub async fn resolve_or_cache_obi(cache_dir: &Path, offline: bool) -> anyhow::Re
     if cached.is_file() {
         return Ok(cached);
     }
-    if let Some(on_path) = find_in_path("sp-obi") {
+    if let Some(on_path) = find_in_path("sp-obi").or_else(|| find_in_path("obi")) {
         return Ok(on_path);
     }
 
     let offline = offline || std::env::var("BLACKBOX_AGENT_OFFLINE").as_deref() == Ok("1");
     if offline {
         bail!(
-            "sp-obi not found in {} or PATH (set SP_OBI_BIN or rerun without --offline)",
+            "OBI not found in {} or PATH (set SP_OBI_BIN or rerun without --offline)",
             cached.display()
         );
     }
 
-    let url = if let Some(explicit_url) =
+    let (url, checksum) = if let Some(explicit_url) =
         trim_non_empty(std::env::var("BLACKBOX_OBI_URL").ok().as_deref())
     {
-        explicit_url
+        (explicit_url, None)
     } else {
-        let artifact = obi_artifact_name_for_arch(std::env::consts::ARCH)?;
-        format!("{OBI_URL_BASE_DEFAULT}/{artifact}")
+        let (url, sha256) = obi_release_for_arch(std::env::consts::ARCH)?;
+        (url, Some(sha256))
     };
-    info!("Downloading sp-obi into {}", cached.display());
-    download_to_cache(&url, &cached, true).await
+    info!("Downloading OpenTelemetry OBI into {}", cached.display());
+    download_to_cache(&url, &cached, true, checksum).await
 }
 
 pub async fn prepare_run(target: &ClientTarget, args: &RunArgs) -> anyhow::Result<PreparedRun> {
@@ -416,17 +458,21 @@ pub async fn prepare_run(target: &ClientTarget, args: &RunArgs) -> anyhow::Resul
         env.insert("SP_API_URL".to_string(), target.url.clone());
         env.insert("SOFTPROBE_BACKEND_URL".to_string(), target.url.clone());
         env.insert("BLACKBOX_AGENT_JAR".to_string(), jar_str.clone());
+        let agent_arg = match args.agent {
+            AgentMode::Auto => format!("-javaagent:{jar_str}=sp.disable.replay=true"),
+            _ => format!("-javaagent:{jar_str}"),
+        };
         let has_javaagent_flag = final_args.iter().any(|a| a.starts_with("-javaagent:"));
         if is_direct_java_binary(&program) && !has_javaagent_flag {
-            final_args.insert(0, format!("-javaagent:{jar_str}"));
+            final_args.insert(0, agent_arg);
         } else if !has_javaagent_flag {
             let existing = std::env::var("JAVA_TOOL_OPTIONS").unwrap_or_default();
             let merged = if existing.trim().is_empty() {
-                format!("-javaagent:{jar_str}")
+                agent_arg
             } else if existing.contains("-javaagent:") {
                 existing
             } else {
-                format!("{existing} -javaagent:{jar_str}")
+                format!("{existing} {agent_arg}")
             };
             env.insert("JAVA_TOOL_OPTIONS".to_string(), merged);
         }
@@ -445,23 +491,19 @@ pub async fn prepare_run(target: &ClientTarget, args: &RunArgs) -> anyhow::Resul
 fn spawn_obi_sidecar(
     obi_bin: &Path,
     child_pid: u32,
-    otlp_endpoint: &str,
-    service_name: &str,
+    env: &BTreeMap<String, String>,
 ) -> anyhow::Result<Child> {
-    let exe_glob = format!("/proc/{child_pid}/exe");
-    let target_exe = fs::read_link(&exe_glob)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "*".to_string());
+    let target_exe = fs::read_link(format!("/proc/{child_pid}/exe"))
+        .with_context(|| format!("resolve executable for OBI target process {child_pid}"))?;
     let mut cmd = Command::new(obi_bin);
-    cmd.env("OTEL_EXPORTER_OTLP_ENDPOINT", otlp_endpoint)
+    cmd.envs(env)
         .env("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
-        .env("OTEL_SERVICE_NAME", service_name)
-        .env("OTEL_EBPF_EXECUTABLE_NAME", target_exe)
+        .env("OTEL_EBPF_AUTO_TARGET_EXE", target_exe)
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
     cmd.spawn()
-        .with_context(|| format!("start sp-obi sidecar '{}'", obi_bin.display()))
+        .with_context(|| format!("start OpenTelemetry OBI sidecar '{}'", obi_bin.display()))
 }
 
 pub async fn execute_run(target: &ClientTarget, args: RunArgs) -> anyhow::Result<i32> {
@@ -478,14 +520,12 @@ pub async fn execute_run(target: &ClientTarget, args: RunArgs) -> anyhow::Result
         .with_context(|| format!("launch command '{}'", prepared.program))?;
 
     let mut obi_sidecar = if let PreparedAgent::Obi { bin_path } = &prepared.agent {
-        match spawn_obi_sidecar(
-            bin_path,
-            child.id(),
-            &prepared.otlp_endpoint,
-            &prepared.service_name,
-        ) {
+        match spawn_obi_sidecar(bin_path, child.id(), &prepared.env) {
             Ok(proc) => Some(proc),
             Err(err) => {
+                if let Some(status) = child.try_wait()? {
+                    return Ok(status.code().unwrap_or(1));
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(err);
@@ -600,20 +640,40 @@ mod tests {
 
         let prepared = prepare_run(&cloud, &args).await.expect("prepare");
         assert_eq!(prepared.program, "java");
-        assert_eq!(prepared.args[0], format!("-javaagent:{}", jar.display()));
-        assert_eq!(&prepared.args[1..], &["-jar", "/tmp/booking.jar", "--port=8080"]);
         assert_eq!(
-            prepared.env.get("OTEL_EXPORTER_OTLP_ENDPOINT").map(String::as_str),
+            prepared.args[0],
+            format!("-javaagent:{}=sp.disable.replay=true", jar.display())
+        );
+        assert_eq!(
+            &prepared.args[1..],
+            &["-jar", "/tmp/booking.jar", "--port=8080"]
+        );
+        assert_eq!(
+            prepared
+                .env
+                .get("OTEL_EXPORTER_OTLP_ENDPOINT")
+                .map(String::as_str),
             Some("https://softprobe.ai")
         );
         assert_eq!(
-            prepared.env.get("OTEL_EXPORTER_OTLP_HEADERS").map(String::as_str),
+            prepared
+                .env
+                .get("OTEL_EXPORTER_OTLP_HEADERS")
+                .map(String::as_str),
             Some("Authorization=Bearer spk_token_123")
         );
         assert_eq!(
             prepared.env.get("OTEL_SERVICE_NAME").map(String::as_str),
             Some("booking-svc")
         );
+        let explicit_args = RunArgs {
+            agent: AgentMode::Java,
+            ..args
+        };
+        let explicit = prepare_run(&cloud, &explicit_args)
+            .await
+            .expect("prepare explicit Java agent");
+        assert_eq!(explicit.args[0], format!("-javaagent:{}", jar.display()));
     }
 
     #[tokio::test]
@@ -630,6 +690,7 @@ mod tests {
             &format!("{}/sp-agent.jar", server.uri()),
             &dir.path().join("sp-agent.jar"),
             false,
+            None,
         )
         .await
         .expect("download");
@@ -641,6 +702,98 @@ mod tests {
             .await
             .expect("cached offline lookup");
         assert_eq!(again, cached);
+    }
+
+    #[tokio::test]
+    async fn official_obi_download_checks_archive_and_caches_the_executable() {
+        let binary = b"example-obi-executable";
+        let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut archive = tar::Builder::new(gzip);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(binary.len() as u64);
+        header.set_mode(0o755);
+        archive
+            .append_data(&mut header, "obi", binary.as_slice())
+            .expect("archive executable");
+        let artifact = archive
+            .into_inner()
+            .expect("finish archive")
+            .finish()
+            .expect("compress archive");
+        let sha256 = hex::encode(Sha256::digest(&artifact));
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/obi.tar.gz"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(artifact))
+            .mount(&server)
+            .await;
+        let dir = TempDir::new().expect("tempdir");
+        let url = format!("{}/obi.tar.gz", server.uri());
+        let target = dir.path().join("sp-obi");
+
+        let failure = download_to_cache(&url, &target, true, Some("bad checksum"))
+            .await
+            .expect_err("reject invalid checksum");
+        assert!(failure.to_string().contains("checksum mismatch"));
+        assert!(!target.exists());
+
+        let cached = download_to_cache(&url, &target, true, Some(&sha256))
+            .await
+            .expect("extract verified executable");
+        assert_eq!(fs::read(cached).expect("read cached OBI"), binary);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = target
+                .metadata()
+                .expect("cached metadata")
+                .permissions()
+                .mode();
+            assert_ne!(mode & 0o100, 0, "cached OBI is executable");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn obi_sidecar_receives_the_child_executable_and_ingestion_settings() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().expect("tempdir");
+        let obi = dir.path().join("obi");
+        fs::write(
+            &obi,
+            r#"#!/bin/sh
+printf '%s\n' "$OTEL_EBPF_AUTO_TARGET_EXE" "$OTEL_EXPORTER_OTLP_ENDPOINT" \
+    "$OTEL_EXPORTER_OTLP_HEADERS" "$OTEL_SERVICE_NAME" > "$OBI_ENV_RECEIPT"
+"#,
+        )
+        .expect("write OBI test script");
+        fs::set_permissions(&obi, fs::Permissions::from_mode(0o755)).expect("make executable");
+
+        let receipt = dir.path().join("env.txt");
+        let env = BTreeMap::from([
+            ("OBI_ENV_RECEIPT".into(), receipt.display().to_string()),
+            ("OTEL_EXPORTER_OTLP_ENDPOINT".into(), "http://127.0.0.1:4318".into()),
+            ("OTEL_EXPORTER_OTLP_HEADERS".into(), "Authorization=Bearer test-key".into()),
+            ("OTEL_SERVICE_NAME".into(), "travel-ota".into()),
+        ]);
+        let mut target = Command::new("sleep").arg("30").spawn().expect("start service");
+        let exe = fs::read_link(format!("/proc/{}/exe", target.id()));
+        let sidecar = spawn_obi_sidecar(&obi, target.id(), &env).and_then(|mut proc| {
+            anyhow::ensure!(proc.wait()?.success(), "OBI test script failed");
+            Ok(())
+        });
+        let _ = target.kill();
+        let _ = target.wait();
+        sidecar.expect("run sidecar");
+        let captured = fs::read_to_string(receipt).expect("read sidecar settings");
+        assert_eq!(
+            captured,
+            format!(
+                "{}\nhttp://127.0.0.1:4318\nAuthorization=Bearer test-key\ntravel-ota\n",
+                exe.expect("read service executable").display()
+            )
+        );
     }
 
     #[tokio::test]

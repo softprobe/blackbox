@@ -1,0 +1,37 @@
+diff --git a/src/duckicelake/materialize.py b/src/duckicelake/materialize.py
+--- a/src/duckicelake/materialize.py
++++ b/src/duckicelake/materialize.py
+@@ -317,8 +317,10 @@
+     from .types import ducklake_type_to_iceberg as _dl2ice
+     latest_iceberg_type_by_name = {c.column_name: _dl2ice(c.column_type) for c in latest_cols}
+
+-    duck_part_with_ids = catalog.current_partition_spec_with_source_ids(ns, table)
+-    sidecar_spec = catalog.get_iceberg_partition_spec(ns, table)
++    # StarRocks cannot plan year/month/day transforms on timestamp_ns.
++    # The isolated reader catalog describes the original files without pruning partitions.
++    duck_part_with_ids = ()
++    sidecar_spec = ()
+     partition_fields_avro: list[dict] = []
+     # Per emitted field: (field_name, transform, source_col_id, ducklake_key_index).
+     # `ducklake_key_index` is the position within DuckLake's native
+@@ -856,7 +858,7 @@
+     s3 = catalog.settings.s3
+     table_prefix = s3.table_prefix(ns[0], table, catalog.ref.data_prefix)
+     loc = f"s3://{s3.bucket}/{table_prefix}".rstrip("/")
+-    metadata_prefix = f"{table_prefix}metadata/"
++    metadata_prefix = f"{table_prefix}metadata/unpartitioned/"
+
+     base_metadata = build_table_metadata(
+         table_uuid=table_uuid,
+diff --git a/src/duckicelake/server.py b/src/duckicelake/server.py
+--- a/src/duckicelake/server.py
++++ b/src/duckicelake/server.py
+@@ -2776,7 +2776,7 @@
+     s3 = settings.s3
+     table_prefix = s3.table_prefix(ns[0], table, data_prefix)
+     loc = f"s3://{s3.bucket}/{table_prefix}".rstrip("/")
+-    metadata_prefix = f"{table_prefix}metadata/"
++    metadata_prefix = f"{table_prefix}metadata/unpartitioned/"
+     base_metadata = build_table_metadata(
+         table_uuid=uuid,
+         location=loc,

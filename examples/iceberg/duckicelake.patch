@@ -1,0 +1,598 @@
+diff --git a/src/duckicelake/bounds.py b/src/duckicelake/bounds.py
+index 5c15de7..e40592b 100644
+--- a/src/duckicelake/bounds.py
++++ b/src/duckicelake/bounds.py
+@@ -53,14 +53,18 @@ def _encode_time(s: str) -> bytes:
+     return struct.pack("<q", micros)
+
+
+-def _encode_timestamp(s: str) -> bytes:
++def _encode_timestamp(s: str, nanosecond: bool = False) -> bytes:
+     dt = _parse_datetime(s)
+     if dt.tzinfo is None:
+         dt = dt.replace(tzinfo=timezone.utc)
+     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+     delta = dt - epoch
+     micros = delta.days * 86_400_000_000 + delta.seconds * 1_000_000 + delta.microseconds
+-    return struct.pack("<q", micros)
++    if not nanosecond:
++        return struct.pack("<q", micros)
++    fraction = re.search(r"\.(\d+)", s)
++    sub_micros = int(fraction.group(1).ljust(9, "0")[6:9]) if fraction else 0
++    return struct.pack("<q", micros * 1_000 + sub_micros)
+
+
+ def _encode_decimal(s: str, precision: int, scale: int) -> bytes:
+@@ -120,8 +124,10 @@ def encode_bound(iceberg_type: str, value: str) -> bytes:
+         return _encode_date(value)
+     if t == "time":
+         return _encode_time(value)
+-    if t in ("timestamp", "timestamptz", "timestamp_ns", "timestamptz_ns"):
++    if t in ("timestamp", "timestamptz"):
+         return _encode_timestamp(value)
++    if t in ("timestamp_ns", "timestamptz_ns"):
++        return _encode_timestamp(value, nanosecond=True)
+     if t == "string":
+         return value.encode("utf-8")
+     if t == "uuid":
+diff --git a/src/duckicelake/catalog.py b/src/duckicelake/catalog.py
+index 5a6de18..782f1f8 100644
+--- a/src/duckicelake/catalog.py
++++ b/src/duckicelake/catalog.py
+@@ -1105,26 +1105,31 @@ class DuckLakeCatalog:
+     def tables_touched_by_snapshot(
+         self, snapshot_id: int,
+     ) -> list[tuple[str, str]]:
+-        """Return (schema, table) pairs whose data files reference this
+-        DuckLake snapshot — either as `begin_snapshot` (file added) or
+-        `end_snapshot` (file expired). Used by the notify listener to
+-        decide which tables to materialise after each DuckLake commit.
+-
+-        Mirrors the touched-snapshot CTE from list_snapshots but inverts
+-        the direction: snapshot → tables instead of table → snapshots.
+-        """
++        """Find tables with file changes or a DuckLake inline flush."""
+         with self.pg_cursor() as cur:
+             cur.execute(
+                 """
++                WITH touched AS (
++                    SELECT table_id FROM ducklake_data_file
++                    WHERE begin_snapshot = %(snapshot)s OR end_snapshot = %(snapshot)s
++                    UNION
++                    SELECT table_id FROM ducklake_delete_file
++                    WHERE begin_snapshot = %(snapshot)s OR end_snapshot = %(snapshot)s
++                    UNION
++                    SELECT (matched.ids)[1]::bigint
++                    FROM ducklake_snapshot_changes c
++                    CROSS JOIN LATERAL regexp_matches(
++                        c.changes_made, 'inline_flush:([0-9]+)', 'g'
++                    ) AS matched(ids)
++                    WHERE c.snapshot_id = %(snapshot)s
++                )
+                 SELECT DISTINCT s.schema_name, t.table_name
+-                FROM ducklake_data_file d
+-                JOIN ducklake_table  t ON t.table_id = d.table_id
++                FROM touched d
++                JOIN ducklake_table t USING (table_id)
+                 JOIN ducklake_schema s ON s.schema_id = t.schema_id
+-                WHERE (d.begin_snapshot = %s OR d.end_snapshot = %s)
+-                  AND t.end_snapshot IS NULL
+-                  AND s.end_snapshot IS NULL
++                WHERE t.end_snapshot IS NULL AND s.end_snapshot IS NULL
+                 """,
+-                (snapshot_id, snapshot_id),
++                {"snapshot": snapshot_id},
+             )
+             return [(r[0], r[1]) for r in cur.fetchall()]
+
+@@ -2196,47 +2201,116 @@ class DuckLakeCatalog:
+                 return {int(r[0]): (r[1] or "") for r in cur.fetchall()}
+
+     def list_snapshots(self, ns: list[str], name: str) -> list[DuckLakeSnapshot]:
+-        """All DuckLake snapshots that ever touched this table, ordered asc."""
++        """Find retained snapshots that changed the table or anchor its history."""
+         resolved = self.resolve_table(ns, name)
+         if not resolved:
+             return []
+         with self.pg_cursor(autocommit=False) as cur:
+-                # DuckLake doesn't have a direct snapshot↔table link table, so
+-                # we union everything that references this table_id in any of
+-                # the per-object history tables.
+-                # Union every per-object table that carries a (begin/end)
+-                # snapshot range scoped to this table_id. Missing any of
+-                # these means a commit type (partition spec, sort order)
+-                # silently fails to advance our notion of "current snap"
+-                # and cache hits return stale metadata.
+-                cur.execute(
+-                    """
+-                    WITH touched AS (
+-                      SELECT DISTINCT begin_snapshot AS snap FROM ducklake_data_file       WHERE table_id = %s
+-                      UNION SELECT end_snapshot                              FROM ducklake_data_file       WHERE table_id = %s AND end_snapshot IS NOT NULL
+-                      UNION SELECT begin_snapshot                            FROM ducklake_delete_file     WHERE table_id = %s
+-                      UNION SELECT end_snapshot                              FROM ducklake_delete_file     WHERE table_id = %s AND end_snapshot IS NOT NULL
+-                      UNION SELECT begin_snapshot                            FROM ducklake_column          WHERE table_id = %s
+-                      UNION SELECT end_snapshot                              FROM ducklake_column          WHERE table_id = %s AND end_snapshot IS NOT NULL
+-                      UNION SELECT begin_snapshot                            FROM ducklake_partition_info  WHERE table_id = %s
+-                      UNION SELECT end_snapshot                              FROM ducklake_partition_info  WHERE table_id = %s AND end_snapshot IS NOT NULL
+-                      UNION SELECT begin_snapshot                            FROM ducklake_sort_info       WHERE table_id = %s
+-                      UNION SELECT end_snapshot                              FROM ducklake_sort_info       WHERE table_id = %s AND end_snapshot IS NOT NULL
+-                    )
+-                    SELECT s.snapshot_id, s.snapshot_time, s.schema_version
+-                    FROM ducklake_snapshot s
+-                    JOIN touched t ON t.snap = s.snapshot_id
+-                    WHERE s.snapshot_id IS NOT NULL
+-                    ORDER BY s.snapshot_id
+-                    """,
+-                    (resolved.table_id,) * 10,
++            cur.execute(
++                """
++                WITH file_changes AS (
++                  SELECT begin_snapshot, end_snapshot FROM ducklake_data_file WHERE table_id = %(id)s
++                  UNION ALL SELECT begin_snapshot, end_snapshot FROM ducklake_delete_file WHERE table_id = %(id)s
++                  UNION ALL SELECT begin_snapshot, end_snapshot FROM ducklake_column WHERE table_id = %(id)s
++                  UNION ALL SELECT begin_snapshot, end_snapshot FROM ducklake_partition_info WHERE table_id = %(id)s
++                  UNION ALL SELECT begin_snapshot, end_snapshot FROM ducklake_sort_info WHERE table_id = %(id)s
++                ),
++                touched AS (
++                  SELECT begin_snapshot AS snap FROM file_changes
++                  UNION SELECT end_snapshot FROM file_changes WHERE end_snapshot IS NOT NULL
++                  UNION SELECT snapshot_id FROM ducklake_snapshot_changes
++                    WHERE changes_made ~ %(change_pattern)s
++                  UNION SELECT min(s.snapshot_id) FROM ducklake_snapshot s
++                    JOIN ducklake_table t ON t.table_id = %(id)s
++                    WHERE s.snapshot_id >= t.begin_snapshot AND t.end_snapshot IS NULL
+                 )
+-                rows = cur.fetchall()
++                SELECT s.snapshot_id, s.snapshot_time, s.schema_version
++                FROM ducklake_snapshot s
++                JOIN touched t ON t.snap = s.snapshot_id
++                ORDER BY s.snapshot_id
++                """,
++                {
++                    "id": resolved.table_id,
++                    "change_pattern": f"(?:inline_flush|inlined_insert|deleted_from_table):{resolved.table_id}(?:[^0-9]|$)",
++                },
++            )
++            rows = cur.fetchall()
+         return [
+             DuckLakeSnapshot(snapshot_id=int(r[0]), snapshot_time=r[1], schema_version=r[2])
+             for r in rows
+         ]
+
++    def snapshots_requiring_ducklake(self, ns: list[str], name: str, snapshots: list[int]) -> set[int]:
++        """Find snapshots that Iceberg cannot scan with file-level manifests."""
++        resolved = self.resolve_table(ns, name)
++        if not resolved:
++            return set()
++        with self.pg_cursor(autocommit=False) as cur:
++            cur.execute(
++                """
++                WITH partial_files AS (
++                    SELECT begin_snapshot, end_snapshot, partial_max
++                    FROM ducklake_data_file WHERE table_id = %(id)s AND partial_max IS NOT NULL
++                    UNION ALL
++                    SELECT begin_snapshot, end_snapshot, partial_max
++                    FROM ducklake_delete_file WHERE table_id = %(id)s AND partial_max IS NOT NULL
++                )
++                SELECT DISTINCT snapshot FROM unnest(%(snapshots)s::bigint[]) AS s(snapshot)
++                JOIN partial_files f
++                  ON f.begin_snapshot <= s.snapshot AND f.partial_max > s.snapshot
++                 AND (f.end_snapshot IS NULL OR f.end_snapshot > s.snapshot)
++                """,
++                {"id": resolved.table_id, "snapshots": snapshots},
++            )
++            required = {row[0] for row in cur.fetchall()}
++
++            cur.execute(
++                "SELECT table_name FROM ducklake_inlined_data_tables WHERE table_id = %s",
++                (resolved.table_id,),
++            )
++            for (table_name,) in cur.fetchall():
++                qualified = f"{self._sc}.{qi(table_name)}"
++                cur.execute(
++                    """
++                    SELECT EXISTS (SELECT FROM pg_attribute
++                      WHERE attrelid = %s::regclass AND attname = '_ducklake_begin_snapshot'
++                        AND NOT attisdropped)
++                    """,
++                    (qualified,),
++                )
++                prefix = "_ducklake_" if cur.fetchone()[0] else ""
++                cur.execute(
++                    f"""
++                    SELECT snapshot FROM unnest(%s::bigint[]) AS s(snapshot)
++                    WHERE EXISTS (
++                        SELECT FROM {qualified} i
++                        WHERE i.{prefix}begin_snapshot <= s.snapshot
++                          AND (i.{prefix}end_snapshot IS NULL OR i.{prefix}end_snapshot > s.snapshot)
++                    )
++                    """,
++                    (snapshots,),
++                )
++                required.update(row[0] for row in cur.fetchall())
++
++            delete_table = f"{self._sc}.{qi(f'ducklake_inlined_delete_{resolved.table_id}')}"
++            cur.execute("SELECT to_regclass(%s)", (delete_table,))
++            if cur.fetchone()[0] is not None:
++                cur.execute(
++                    f"""
++                    SELECT snapshot FROM unnest(%s::bigint[]) AS s(snapshot)
++                    WHERE EXISTS (
++                        SELECT FROM {delete_table} i
++                        JOIN ducklake_data_file d ON d.data_file_id = i.file_id
++                        WHERE i.begin_snapshot <= s.snapshot
++                          AND d.begin_snapshot <= s.snapshot
++                          AND (d.end_snapshot IS NULL OR d.end_snapshot > s.snapshot)
++                    )
++                    """,
++                    (snapshots,),
++                )
++                required.update(row[0] for row in cur.fetchall())
++        return required
++
+     def data_files_at(
+         self, ns: list[str], name: str, snapshot_id: int
+     ) -> list[DuckLakeDataFile]:
+diff --git a/src/duckicelake/manifest.py b/src/duckicelake/manifest.py
+index 8f1d6f3..98ca675 100644
+--- a/src/duckicelake/manifest.py
++++ b/src/duckicelake/manifest.py
+@@ -204,7 +204,7 @@ class DeleteFileInfo:
+     file_format: str = "parquet"
+     content_offset: int | None = None
+     content_size_in_bytes: int | None = None
+-
++    partition_values: dict[str, Any] = dc_field(default_factory=dict)
+
+ # ---- writers ----------------------------------------------------------
+
+@@ -325,6 +325,7 @@ def write_delete_manifest_bytes(
+     schema_json: dict[str, Any],
+     partition_spec_json: dict[str, Any],
+     delete_files: list[DeleteFileInfo],
++    partition_fields_avro: list[dict] | None = None,
+     format_version: int = 2,
+ ) -> bytes:
+     entries = []
+@@ -340,6 +341,7 @@ def write_delete_manifest_bytes(
+                 file_size_bytes=f.file_size_bytes,
+                 record_count=f.record_count,
+                 referenced_data_file=f.referenced_data_file,
++                partition_values=f.partition_values,
+                 file_format=f.file_format.upper(),
+                 content_offset=f.content_offset,
+                 content_size_in_bytes=f.content_size_in_bytes,
+@@ -352,6 +354,7 @@ def write_delete_manifest_bytes(
+         partition_spec_json=partition_spec_json,
+         entries=entries,
+         content_tag="deletes",
++        partition_fields_avro=partition_fields_avro,
+         format_version=format_version,
+     )
+
+@@ -364,6 +367,9 @@ def write_manifest_list_bytes(
+     manifest_refs: list[tuple[str, int, str]],     # (path, length, "data"/"deletes")
+     data_file_count: int,
+     data_row_count: int,
++    delete_file_count: int = 0,
++    delete_row_count: int = 0,
++    partition_spec_id: int = 0,
+     format_version: int = 2,
+     first_row_id: int | None = None,
+ ) -> bytes:
+@@ -379,17 +385,17 @@ def write_manifest_list_bytes(
+         entry: dict[str, Any] = {
+             "manifest_path": path,
+             "manifest_length": length,
+-            "partition_spec_id": 0,
++            "partition_spec_id": partition_spec_id,
+             "content": 0 if kind == "data" else 1,
+             "sequence_number": sequence_number,
+             "min_sequence_number": sequence_number,
+             "added_snapshot_id": snapshot_id,
+-            "added_files_count": 1 if kind == "data" else 0,
++            "added_files_count": data_file_count if kind == "data" else delete_file_count,
+             "existing_files_count": 0,
+-            "deleted_files_count": 1 if kind == "deletes" else 0,
+-            "added_rows_count": data_row_count if kind == "data" else 0,
++            "deleted_files_count": 0,
++            "added_rows_count": data_row_count if kind == "data" else delete_row_count,
+             "existing_rows_count": 0,
+-            "deleted_rows_count": 0 if kind == "data" else 0,
++            "deleted_rows_count": 0,
+             "partitions": None,
+             "key_metadata": None,
+         }
+diff --git a/src/duckicelake/materialize.py b/src/duckicelake/materialize.py
+index e2a227d..5f9eea1 100644
+--- a/src/duckicelake/materialize.py
++++ b/src/duckicelake/materialize.py
+@@ -44,6 +44,13 @@ from .manifest import (
+ )
+
+
++_COMPATIBILITY_VERSION = "softprobe-2"
++
++
++class SnapshotRequiresDuckLake(ValueError):
++    pass
++
++
+ def _s3_client(s3: S3Settings):
+     # Back-compat: still exported; materialize_all uses the shared
+     # `catalog.s3_client` now. Kept so external callers don't break.
+@@ -177,6 +184,16 @@ def materialize_all(
+     if not snaps:
+         return base_metadata
+
++    source_snapshot_ids = [snap.snapshot_id for snap in snaps]
++    requires_ducklake = catalog.snapshots_requiring_ducklake(ns, table, source_snapshot_ids)
++    if source_snapshot_ids[-1] in requires_ducklake:
++        raise SnapshotRequiresDuckLake(
++            f"DuckLake snapshot {source_snapshot_ids[-1]} includes row-level visibility. "
++            "Query the source DuckLake catalog directly until the changes are flushed."
++        )
++    snaps = [snap for snap in snaps if snap.snapshot_id not in requires_ducklake]
++    published_snapshot_ids = [snap.snapshot_id for snap in snaps]
++
+     s3 = catalog.settings.s3
+     client = catalog.s3_client                # shared boto3 client
+     bucket = s3.bucket
+@@ -187,7 +204,11 @@ def materialize_all(
+     # S3 round-trips entirely when the snapshot hasn't advanced. Commit
+     # handlers invalidate this; partition-spec sidecar changes bust it too.
+     cached = catalog.cached_metadata(ns, table, current_snap_id)
+-    if cached is not None and not catalog.get_iceberg_partition_spec(ns, table):
++    if (
++        cached is not None
++        and _snapshot_ids(cached) == published_snapshot_ids
++        and not catalog.get_iceberg_partition_spec(ns, table)
++    ):
+         cached = dict(cached)
+         sidecar_props_hit = catalog.get_table_properties(ns, table)
+         cached["properties"] = dict(cached.get("properties", {}))
+@@ -205,7 +226,8 @@ def materialize_all(
+                 pass
+         refs = dict(cached.get("refs") or {})
+         for ref_name, (snap, ref_type) in catalog.get_tags(ns, table).items():
+-            refs[ref_name] = {"type": ref_type, "snapshot-id": int(snap)}
++            if int(snap) in published_snapshot_ids:
++                refs[ref_name] = {"type": ref_type, "snapshot-id": int(snap)}
+         cached["refs"] = refs
+         return cached
+
+@@ -231,7 +253,8 @@ def materialize_all(
+     has_sidecar_partition_spec = bool(catalog.get_iceberg_partition_spec(ns, table))
+     if (
+         latest_existing
+-        and latest_existing.get("current-snapshot-id") == current_snap_id
++        and _snapshot_ids(latest_existing) == published_snapshot_ids
++        and latest_existing.get("properties", {}).get("duckicelake.materializer") == _COMPATIBILITY_VERSION
+         and not has_sidecar_partition_spec
+     ):
+         # Cache hit on the *snapshot chain + manifests*. But properties and
+@@ -253,14 +276,17 @@ def materialize_all(
+         # Sidecar refs: tags + read-only branches. `main` stays whatever
+         # the cached doc already has (it tracks DuckLake HEAD).
+         for ref_name, (snap, ref_type) in catalog.get_tags(ns, table).items():
+-            refs[ref_name] = {"type": ref_type, "snapshot-id": int(snap)}
++            if int(snap) in published_snapshot_ids:
++                refs[ref_name] = {"type": ref_type, "snapshot-id": int(snap)}
+         latest_existing["refs"] = refs
+         catalog.put_cached_metadata(ns, table, current_snap_id, latest_existing)
+         return latest_existing
+
+     # Stable-ish uuid so re-materialisation overwrites the same keys.
+-    table_uuid_str = base_metadata["table-uuid"]
+-    short_uuid = uuid.uuid5(uuid.NAMESPACE_URL, f"{ns[0]}.{table}")
++    short_uuid = uuid.uuid5(
++        uuid.NAMESPACE_URL,
++        f"{ns[0]}.{table}.{_COMPATIBILITY_VERSION}.{published_snapshot_ids[0]}",
++    )
+
+     # Build every historical schema once; key by schema_version (== Iceberg schema-id for us).
+     schema_by_version: dict[int, dict[str, Any]] = {}
+@@ -369,6 +395,11 @@ def materialize_all(
+             })
+             partition_fields_for_values.append((field_name, ducklake_transform, source_col_id, i))
+
++    partition_spec = (
++        {"spec-id": 1, "fields": iceberg_spec_fields}
++        if iceberg_spec_fields else base_metadata["partition-specs"][0]
++    )
++
+     # DuckLake changes_made → Iceberg snapshot.summary.operation, so
+     # clients filtering the snapshot log by operation get accurate results.
+     changes_map = catalog.snapshot_changes_map()
+@@ -532,14 +563,7 @@ def materialize_all(
+                 snapshot_id=snap_id,
+                 sequence_number=snap_id,
+                 schema_json=schema,
+-                partition_spec_json=(
+-                    {"spec-id": 1, "fields": [
+-                        {"name": pf["name"], "field-id": pf["field_id"]}
+-                        for pf in partition_fields_avro
+-                    ]}
+-                    if partition_fields_avro
+-                    else base_metadata["partition-specs"][0]
+-                ),
++                partition_spec_json=partition_spec,
+                 data_files=data_infos,
+                 partition_fields_avro=partition_fields_avro or None,
+                 format_version=_effective_fv,
+@@ -552,6 +576,7 @@ def materialize_all(
+         # position-delete target paths (Iceberg needs the full data-file URI,
+         # not DuckLake's numeric id).
+         data_file_path_by_id = {df.data_file_id: df.file_path for df in data_files}
++        partition_values_by_path = {info.file_path: info.partition_values for info in data_infos}
+
+         if _effective_fv >= 3 and delete_files:
+             # v3 path: rewrite DuckLake's per-file position-delete Parquets
+@@ -594,6 +619,7 @@ def materialize_all(
+                         file_format="puffin",
+                         content_offset=d["offset"],
+                         content_size_in_bytes=d["length"],
++                        partition_values=partition_values_by_path[d["referenced_data_file"]],
+                     )
+                     for d in descriptors
+                 ]
+@@ -609,9 +635,10 @@ def materialize_all(
+                     file_path=df.file_path,
+                     file_size_bytes=df.file_size_bytes,
+                     record_count=df.delete_count,
+-                    referenced_data_file=data_file_path_by_id.get(df.data_file_id),
++                    referenced_data_file=data_file_path_by_id[df.data_file_id],
++                    partition_values=partition_values_by_path[data_file_path_by_id[df.data_file_id]],
+                 )
+-                for df in delete_files
++                for df in delete_files if df.data_file_id in data_file_path_by_id
+             ]
+
+         if delete_infos:
+@@ -619,8 +646,9 @@ def materialize_all(
+                 snapshot_id=snap_id,
+                 sequence_number=snap_id,
+                 schema_json=schema,
+-                partition_spec_json=base_metadata["partition-specs"][0],
++                partition_spec_json=partition_spec,
+                 delete_files=delete_infos,
++                partition_fields_avro=partition_fields_avro or None,
+                 format_version=_effective_fv,
+             )
+             dkey = f"{metadata_prefix}{snap_id}-{short_uuid}-m1-deletes.avro"
+@@ -637,12 +665,15 @@ def materialize_all(
+             parent_snapshot_id=parent_id,
+             sequence_number=snap_id,
+             manifest_refs=manifest_refs,
+-            data_file_count=sum(1 for r in manifest_refs if r[2] == "data"),
++            data_file_count=len(data_infos),
+             data_row_count=sum(i.record_count for i in data_infos),
++            delete_file_count=len(delete_infos),
++            delete_row_count=sum(i.record_count for i in delete_infos),
++            partition_spec_id=partition_spec["spec-id"],
+             format_version=_effective_fv,
+             first_row_id=last_row_id if _effective_fv >= 3 else None,
+         )
+-        list_key = f"{metadata_prefix}snap-{snap_id}-{short_uuid}.avro"
++        list_key = f"{metadata_prefix}snap-{snap_id}-{parent_id}-{short_uuid}.avro"
+         _async_put(list_key, list_bytes)
+         list_uri = f"s3://{bucket}/{list_key}"
+
+@@ -708,7 +739,7 @@ def materialize_all(
+     if iceberg_spec_fields:
+         metadata["partition-specs"] = [
+             {"spec-id": 0, "fields": []},
+-            {"spec-id": 1, "fields": iceberg_spec_fields},
++            partition_spec,
+         ]
+         metadata["default-spec-id"] = 1
+         metadata["last-partition-id"] = 1000 + len(iceberg_spec_fields) - 1
+@@ -741,7 +772,8 @@ def materialize_all(
+         "main": {"type": "branch", "snapshot-id": current_snap}
+     }
+     for ref_name, (snap, ref_type) in sidecar_refs.items():
+-        refs[ref_name] = {"type": ref_type, "snapshot-id": int(snap)}
++        if int(snap) in published_snapshot_ids:
++            refs[ref_name] = {"type": ref_type, "snapshot-id": int(snap)}
+     metadata["refs"] = refs
+     if metadata.get("format-version", 2) >= 3:
+         metadata["last-row-id"] = last_row_id
+@@ -752,10 +784,12 @@ def materialize_all(
+     # Iceberg-side state with DuckLake's catalog without reading manifests.
+     metadata["properties"] = dict(metadata.get("properties") or {})
+     metadata["properties"]["ducklake.snapshot-id"] = str(current_snap_id)
++    metadata["properties"]["duckicelake.materializer"] = _COMPATIBILITY_VERSION
+
+     # metadata-log entry — track every metadata version we've published.
+     # Must be set *before* persisting so the on-disk file includes it.
+-    metadata.setdefault("metadata-log", []).append({
++    metadata["metadata-log"] = list(metadata.get("metadata-log", []))
++    metadata["metadata-log"].append({
+         "timestamp-ms": int(__import__('time').time() * 1000),
+         "metadata-file": f"s3://{bucket}/{metadata_key}",
+     })
+@@ -785,6 +819,10 @@ def materialize_all(
+     return metadata
+
+
++def _snapshot_ids(metadata: dict[str, Any]) -> list[int]:
++    return [snap["snapshot-id"] for snap in metadata.get("snapshots", [])]
++
++
+ def _next_metadata_version(client, bucket: str, prefix: str, current_snap_id: int) -> int:
+     """Return the version number to use for the next metadata JSON.
+
+diff --git a/src/duckicelake/server.py b/src/duckicelake/server.py
+index daf3149..46d9eec 100644
+--- a/src/duckicelake/server.py
++++ b/src/duckicelake/server.py
+@@ -60,7 +60,7 @@ from .auth import scope_allows
+ from .policies import PolicyEngine, _masked_projection, apply_plan_to_metadata, mask_signature
+ from .iceberg import build_table_metadata, schema_to_columns_ddl
+ from . import result_sets, s3util
+-from .materialize import materialize_all
++from .materialize import SnapshotRequiresDuckLake, materialize_all
+ from .notify import run_listener as run_notify_listener
+ from .models import (
+     CommitTableRequest,
+@@ -552,6 +552,8 @@ async def http_exc_handler(request: Request, exc: HTTPException):
+             # Optimistic-concurrency commit failures (assert-ref-snapshot-id,
+             # assert-table-uuid, assert-create) — the canonical Iceberg type.
+             type_ = "CommitFailedException"
++    elif exc.status_code == 404 and detail_lower.startswith("view does not exist:"):
++        type_ = "NoSuchViewException"
+     else:
+         type_ = {
+             400: "BadRequestException",
+@@ -2775,12 +2777,6 @@ def _build_load_response(
+     table_prefix = s3.table_prefix(ns[0], table, data_prefix)
+     loc = f"s3://{s3.bucket}/{table_prefix}".rstrip("/")
+     metadata_prefix = f"{table_prefix}metadata/"
+-    # metadata-location always points at the LATEST vN.metadata.json —
+-    # resolved from version-hint.text (written by materialize_all on each
+-    # write). Non-REST readers (Hive-style) also look at version-hint
+-    # themselves; REST clients just follow this URI.
+-    metadata_location = _latest_metadata_location(metadata_prefix)
+-
+     base_metadata = build_table_metadata(
+         table_uuid=uuid,
+         location=loc,
+@@ -2790,13 +2786,17 @@ def _build_load_response(
+
+     # Materialise the full snapshot chain from DuckLake so clients see
+     # history, stats, and position deletes.
+-    metadata = materialize_all(
+-        catalog=catalog,
+-        ns=ns,
+-        table=table,
+-        base_metadata=base_metadata,
+-        metadata_prefix=metadata_prefix,
+-    )
++    try:
++        metadata = materialize_all(
++            catalog=catalog,
++            ns=ns,
++            table=table,
++            base_metadata=base_metadata,
++            metadata_prefix=metadata_prefix,
++        )
++    except SnapshotRequiresDuckLake as exc:
++        raise HTTPException(status_code=503, detail=str(exc)) from exc
++    metadata_location = _latest_metadata_location(metadata_prefix)
+
+     # Time-travel: if the caller asked for a specific snapshot via
+     # ?snapshot-id=N, pin current-snapshot-id to that (it must be one we
+diff --git a/src/duckicelake/materialize.py b/src/duckicelake/materialize.py
+--- a/src/duckicelake/materialize.py
++++ b/src/duckicelake/materialize.py
+@@ -756,8 +756,8 @@
+             sort_fields.append({
+                 "transform": "identity",
+                 "source-id": source_id,
+-                "direction": direction,
+-                "null-order": null_order.replace("_", "-"),
++                "direction": direction.lower(),
++                "null-order": null_order.lower().replace("_", "-"),
+             })
+         metadata["sort-orders"] = [
+             {"order-id": 0, "fields": []},

@@ -77,7 +77,9 @@ fn candidate_ducklake_extension_paths(
 
 pub fn resolve_ducklake_extension_path() -> anyhow::Result<PathBuf> {
     let exe_path = std::env::current_exe().ok();
-    let canonical_exe = exe_path.as_deref().and_then(|p| std::fs::canonicalize(p).ok());
+    let canonical_exe = exe_path
+        .as_deref()
+        .and_then(|p| std::fs::canonicalize(p).ok());
     let exe_dir = exe_path.as_deref().and_then(Path::parent);
     let canonical_dir = canonical_exe.as_deref().and_then(Path::parent);
     let cwd = std::env::current_dir().ok();
@@ -106,6 +108,27 @@ pub fn resolve_ducklake_extension_path() -> anyhow::Result<PathBuf> {
     );
 }
 
+fn check_native_core_extensions(ducklake_path: &Path) -> anyhow::Result<()> {
+    let Some(core) = ducklake_path
+        .parent()
+        .map(|dir| dir.join("duckdb-core"))
+        .filter(|dir| dir.is_dir())
+    else {
+        return Ok(());
+    };
+
+    for extension in ["httpfs.duckdb_extension", "sqlite_scanner.duckdb_extension"] {
+        let path = core.join(extension);
+        std::fs::File::open(&path).with_context(|| {
+            format!(
+                "Cannot read the bundled DuckDB extension {}. Unpack the complete Blackbox archive again.",
+                path.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
 fn resolve_bind_addr(host: &str, port: u16) -> anyhow::Result<SocketAddr> {
     let target = format!("{}:{port}", host.trim());
     target
@@ -128,6 +151,7 @@ pub async fn run_up(args: UpArgs) -> anyhow::Result<()> {
     let catalog_path = data_dir.join("catalog.sqlite");
 
     let extension_path = resolve_ducklake_extension_path()?;
+    check_native_core_extensions(&extension_path)?;
     let workspace_id = WorkspaceId::from_str(args.workspace_id.trim())
         .with_context(|| format!("invalid workspace UUID '{}'", args.workspace_id))?;
 
@@ -269,6 +293,23 @@ pub async fn run_up(args: UpArgs) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn reports_the_missing_native_extension_before_starting() {
+        let dir = TempDir::new().expect("tempdir");
+        let ducklake_path = dir.path().join("ducklake.duckdb_extension");
+        let core = dir.path().join("duckdb-core");
+        std::fs::create_dir(&core).expect("core extensions directory");
+        std::fs::write(core.join("httpfs.duckdb_extension"), b"stub").expect("httpfs fixture");
+
+        let error = check_native_core_extensions(&ducklake_path).expect_err("missing sqlite");
+        assert!(error.to_string().contains(
+            &core
+                .join("sqlite_scanner.duckdb_extension")
+                .to_string_lossy()
+                .into_owned()
+        ));
+    }
 
     #[test]
     fn finds_ducklake_extension_next_to_executable() {

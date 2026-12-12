@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta, timezone
+from math import ceil, floor
+from typing import Any
 
 import pytest
 
 from clients import McpClient, TheLakeClient
 from runtime import LiveCaptureHandle
+from travel_journey import REST_SERVICE, SEARCH
 
 pytestmark = pytest.mark.e2e
 
@@ -68,7 +72,24 @@ def test_mcp_queries_match_ingested_session(
         )
 
     sid = captured_session.session_id
-    thelake_spans = thelake_client.poll_session_spans(sid)
+    target_trace_id = captured_session.trace_id
+    assert target_trace_id
+
+    def is_flight_search_span(span: dict[str, Any]) -> bool:
+        return (
+            span.get("trace_id") == target_trace_id
+            and span.get("service_name") == REST_SERVICE
+            and span.get("span_kind") == "SERVER"
+            and SEARCH in str(span.get("name") or "")
+            and span.get("status_code") in {"OK", "UNSET"}
+        )
+
+    thelake_spans = thelake_client.poll_session_spans(
+        sid,
+        from_iso=captured_session.from_iso,
+        to_iso=captured_session.to_iso,
+        predicate=lambda spans: any(is_flight_search_span(span) for span in spans),
+    )
     assert thelake_spans
 
     session_payload = mcp_client.get_session(sid)
@@ -86,8 +107,6 @@ def test_mcp_queries_match_ingested_session(
     mcp_span_ids = {s.get("span_id") for s in mcp_spans if s.get("span_id")}
     assert thelake_span_ids & mcp_span_ids, "Expected overlapping span_ids between TheLake and MCP"
 
-    target_trace_id = captured_session.trace_id or mcp_spans[0].get("trace_id")
-    assert target_trace_id
     trace_payload = mcp_client.get_trace(target_trace_id)
     trace_spans = trace_payload.get("spans") or []
     assert any("/api/flights/search" in str(s.get("name") or "") for s in trace_spans), (
@@ -116,17 +135,42 @@ def test_mcp_queries_match_ingested_session(
     search_spans_payload = mcp_client.call_tool(
         "search_spans",
         {
-            "from_time": from_time,
-            "to_time": to_time,
-            "name_contains": "flights/search",
+            "from_time": captured_session.from_iso,
+            "to_time": captured_session.to_iso,
+            "session_id": sid,
+            "trace_id": target_trace_id,
             "limit": 50,
         },
     )
     searched_spans = (search_spans_payload or {}).get("items") or (search_spans_payload or {}).get("spans") or []
-    assert any(
-        s.get("trace_id") == target_trace_id or s.get("session_id") == sid
+    assert searched_spans and all(
+        s.get("trace_id") == target_trace_id and s.get("session_id") == sid
         for s in searched_spans
-    ), f"Expected trace {target_trace_id} / session {sid} in MCP search_spans results"
+    ), f"Expected only trace {target_trace_id} from session {sid} in MCP search_spans results"
+    assert any(
+        "/api/flights/search" in str(s.get("name") or "")
+        for s in searched_spans
+    ), f"Expected the flight search server span in MCP search_spans for {target_trace_id}"
+
+    search_span = next(span for span in thelake_spans if is_flight_search_span(span))
+    filters = {
+        "from_time": captured_session.from_iso,
+        "to_time": captured_session.to_iso,
+        "session_id": sid,
+        "trace_id": target_trace_id,
+        "name": search_span["name"],
+        "service": REST_SERVICE,
+        "status": search_span["status_code"].lower(),
+    }
+    matches = mcp_client.call_tool("search_spans", filters)["items"]
+    assert any(span["span_id"] == search_span["span_id"] for span in matches)
+    for field, value in (
+        ("name", "no such span name"),
+        ("service", "no-such-service"),
+        ("status", "error"),
+    ):
+        result = mcp_client.call_tool("search_spans", {**filters, field: value})
+        assert result["items"] == [], f"search_spans ignored the {field} filter"
 
     trace_tags_payload = mcp_client.call_tool(
         "list_trace_tags", {"from_time": from_time, "to_time": to_time}
@@ -162,11 +206,28 @@ def test_mcp_queries_match_ingested_session(
     assert "get_session_semantic_actions" in prompt_text
     assert sid in prompt_text
 
-    trace_search = mcp_client.call_tool("search_traces", {"limit": 20})
-    assert any(
-        tr.get("traceID") == target_trace_id
-        for tr in (trace_search or {}).get("traces") or []
-    ), f"Expected trace {target_trace_id} in MCP search_traces"
+    # Tempo accepts whole seconds. Keep the final partial second in the query.
+    start = floor(datetime.fromisoformat(captured_session.from_iso).timestamp())
+    end = ceil(datetime.fromisoformat(captured_session.to_iso).timestamp())
+    trace_search_args = {
+        "query": f'{{ resource.service.name = "{REST_SERVICE}" }}',
+        "start": str(start),
+        "end": str(end),
+        "limit": 20,
+    }
+    expected = {step.trace_id for step in captured_session.steps}
+    # The browser finishing its last request does not mean the backend spans
+    # for that request are committed and visible to TraceQL yet.
+    deadline = time.monotonic() + 25.0
+    while True:
+        trace_search = mcp_client.call_tool("search_traces", trace_search_args)
+        returned = {trace.get("traceID") for trace in (trace_search or {}).get("traces") or []}
+        missing = expected - returned
+        if not missing:
+            break
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, f"MCP search_traces missed business traces {sorted(missing)}"
+        time.sleep(min(0.75, remaining))
 
     sem = mcp_client.call_tool(
         "get_session_semantic_actions",

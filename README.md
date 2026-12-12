@@ -27,7 +27,9 @@ S3 Standard storage costs 2.3¢ per GB-month for the first 50 TB in US East (N. 
 
 ## Query your sessions
 
-Start in [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/query/explorer) to find sessions and run SQL. For traces and logs, use Grafana with TraceQL and LogQL. Query the DuckLake catalog directly from DuckDB or use a DuckLake connector for Spark, Trino, or DataFusion. For Iceberg engines, follow the [Iceberg catalog guide](https://docs.softprobe.ai/en/blackbox/query/iceberg) to query existing files in place. See [Query your sessions](https://docs.softprobe.ai/en/blackbox/#query-your-sessions) for engine-specific connection paths.
+Open [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/query/explorer) to find sessions and run SQL. Ask your coding agent to query sessions with [MCP](https://docs.softprobe.ai/en/blackbox/query/mcp), or connect scripts and internal tools with the [HTTP API](https://docs.softprobe.ai/en/blackbox/query/http-api).
+
+For traces and logs, use Grafana with TraceQL and LogQL. Query the live DuckLake catalog directly from DuckDB. Check the connector, table types and catalog versions before using another direct reader. For Iceberg engines, follow the [Iceberg catalog guide](https://docs.softprobe.ai/en/blackbox/query/iceberg) to query existing files through a catalog integration. See [Query your sessions](https://docs.softprobe.ai/en/blackbox/query/) for engine-specific paths.
 
 Already instrumented? [Send OTLP directly](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-directly) or [forward with a Collector](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-with-collector).
 
@@ -35,11 +37,15 @@ Already instrumented? [Send OTLP directly](https://docs.softprobe.ai/en/blackbox
 
 Download the archive for your platform from [GitHub Releases](https://github.com/softprobe/blackbox/releases), or build it with `make bundle`. Unpack it and run `bin/blackbox up`. The local server uses a SQLite catalog and local Parquet files. Send OpenTelemetry to `http://127.0.0.1:4318` and open Explorer at `http://127.0.0.1:8090`.
 
-The first start downloads DuckDB's HTTPFS and SQLite extensions over HTTPS. It needs a system CA certificate bundle and access to `extensions.duckdb.org`.
+The native archive includes the signed DuckDB extensions for SQLite and local Parquet. You can start the local server and ingest and query traces without an internet connection.
 
 ## Verification
 
 `make test` runs the Rust suite. On Linux, `make e2e` builds the Blackbox image and runs the [capture suite](e2e/) against all three supported storage and workspace configurations. Use `make e2e STORAGE_MODE=postgres-shared` to run one mode or set `BLACKBOX_IMAGE` to test a specific image.
+
+The [Blackbox CI workflow](https://github.com/softprobe/blackbox/actions/workflows/ci.yml) runs the same storage matrix on pushes to `feat/rc`. Open the run for the candidate commit to find the tested image and native archive when the checks pass.
+
+Pull request CI reuses Rust build outputs from successful runs of the same PR. Direct CI runs on `feat/rc` and `main` build Rust from scratch.
 
 | Catalog | Workspace storage |
 | --- | --- |
@@ -55,3 +61,7 @@ Successful [Blackbox CI](https://github.com/softprobe/blackbox/actions/workflows
 - `blackbox-image-linux-amd64` contains a Docker archive. `docker load -i blackbox-image-linux-amd64.tar.gz` loads `softprobe/blackbox:sha-<commit>`.
 
 Download either artifact from the workflow run, or use `gh run download <run-id> --repo softprobe/blackbox --name <artifact-name>`. Use a successful run for the exact commit. If it has expired, dispatch Blackbox CI on a branch or tag at that commit. Tagged releases keep versioned native archives and checksums on the release page.
+
+### Rehearse a native release
+
+For a candidate branch, run `gh workflow run release.yml --ref feat/rc`. The [native release workflow](https://github.com/softprobe/blackbox/actions/workflows/release.yml) builds the Linux and macOS archives on arm64 and amd64. Each job unpacks its archive with a fresh home, checks Explorer and MCP, and queries an ingested OTLP span after restarting the server. The Linux jobs run the archive in a network namespace with loopback only. Download the checksum and archive for each platform from the rehearsal run. Pushing a version tag starts the release publication job after the platform checks pass. A tag such as `v0.1.0-rc.1` publishes an explicitly versioned GitHub prerelease for candidate verification.

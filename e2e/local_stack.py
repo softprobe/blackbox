@@ -83,7 +83,7 @@ def write_blackbox_config(
     sqlite_catalog_path: str = "/work/sqlite-db/catalog.sqlite",
     ducklake_data_path: str = "/work/ducklake-data/",
     query_cache_dir: str = "/work/ingest-cache",
-    metadata_schema: str = "ducklake_softprobe_local",
+    metadata_schema: str | None = None,
     reducer_interval_ms: int = 500,
 ) -> Path:
     """Write a Blackbox config using the selected DuckLake catalog and workspace mode."""
@@ -97,7 +97,9 @@ def write_blackbox_config(
         writer_pool_size = 1
     else:
         metadata_dsn = postgres_dsn
-        effective_schema = metadata_schema
+        effective_schema = metadata_schema if metadata_schema is not None else (
+            "telemetry" if workspace_scope_mode == "isolated" else "ducklake_softprobe_local"
+        )
         writer_pool_size = 2
 
     lines = [

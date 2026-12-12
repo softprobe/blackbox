@@ -11,6 +11,7 @@ from verify_target import (
     default_root_dir,
     format_target_table,
     load_targets,
+    run_preflight,
     validate_target,
     verify_target,
 )
@@ -27,7 +28,7 @@ def _write_targets(tmp_path: Path, payload: dict) -> Path:
 def test_loads_checked_in_targets_and_passes_dry_run_preflight():
     root_dir = default_root_dir()
     targets = load_targets(root_dir / "e2e" / "targets.json")
-    assert [t["id"] for t in targets] == ["demo-ota-local"]
+    assert [t["id"] for t in targets] == ["demo-ota-local", "demo-ota-managed-staging"]
 
     verdict = verify_target(
         "demo-ota-local",
@@ -74,6 +75,19 @@ def test_fails_in_preflight_when_required_command_is_missing():
     assert verdict["status"] == "failed"
     assert verdict["failedStage"] == "preflight"
     assert 'Missing required command "docker"' in verdict["error"]
+
+
+def test_preflight_requires_the_configured_candidate_artifact(tmp_path):
+    artifact = tmp_path / "sp-agent.jar"
+    artifact.touch()
+    target = {
+        "preflight": {"file_environment": ["E2E_AGENT_JAR"]},
+        "runner": {"script": "e2e/verify_java_http2.py"},
+    }
+    assert run_preflight(target, root_dir=default_root_dir(), env={}) == [
+        'Missing artifact file in "E2E_AGENT_JAR"'
+    ]
+    assert run_preflight(target, root_dir=default_root_dir(), env={"E2E_AGENT_JAR": str(artifact)}) == []
 
 
 def test_propagates_runner_failure_and_passes_runner_success(tmp_path: Path):
@@ -170,7 +184,7 @@ def test_all_dry_run_covers_every_active_target(monkeypatch, capsys):
     assert main(["--all", "--dry-run", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     expected = {target["id"] for target in load_targets(default_root_dir() / "e2e/targets.json") if target["status"] == "active"}
-    assert expected == {"demo-ota-local"}
+    assert expected == {"demo-ota-local", "demo-ota-managed-staging"}
     assert {target["targetId"] for target in result["targets"]} == expected
     assert all(target["status"] == "dry-run-ok" for target in result["targets"])
 

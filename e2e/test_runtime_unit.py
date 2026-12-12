@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from runtime import (
+    WebRecordAssets,
     browser_launch_options,
     render_obi_yaml,
     start_live_capture_runtime,
@@ -75,7 +76,10 @@ def test_browser_launch_options_defaults_headed_and_honors_ci() -> None:
 def test_runtime_uses_fixture_network_and_cleans_up(monkeypatch, tmp_path):
     monkeypatch.setattr("runtime.CACHE_DIR", tmp_path)
     monkeypatch.setattr("runtime.find_free_port", lambda: 34567)
-    monkeypatch.setattr("runtime.prepare_web_record_bundle", lambda path: path / "bundle.js")
+    monkeypatch.setattr(
+        "runtime.prepare_web_record_assets",
+        lambda path: WebRecordAssets(path / "bundle.js", path / "browser.js", "0.2.12"),
+    )
     monkeypatch.setattr("runtime.prepare_obi_binary", lambda path: path / "obi")
     calls = []
     events = []
