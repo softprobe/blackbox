@@ -93,7 +93,10 @@ def _observe(
     else:
         payload = response.json()
     if not isinstance(request, dict) or not isinstance(payload, dict):
-        raise RuntimeError(f"Travel OTA {route} did not exchange JSON objects")
+        raise RuntimeError(
+            f"Travel OTA {route} expected JSON objects, got "
+            f"request={type(request).__name__} and response={type(payload).__name__}"
+        )
     return context[1], context[2], response.status, request, payload
 
 
@@ -101,12 +104,15 @@ def _fields(value: dict[str, Any], *names: str) -> dict[str, Any]:
     return {name: value[name] for name in names}
 
 
-def drive_classic_journey(page: Page, app_origin: str) -> BrowserJourneyResult:
+def drive_classic_journey(
+    page: Page, app_origin: str, *, session_property: str = "__softprobeSession",
+) -> BrowserJourneyResult:
     """Observe actual browser requests and outcomes without modifying demo traffic."""
     from_iso = _utc_now()
     page.goto(f"{app_origin}/index.html", wait_until="domcontentloaded", timeout=45_000)
-    page.wait_for_function("() => Boolean(window.__softprobeSession?.sessionId)", timeout=30_000)
-    session_id = str(page.evaluate("() => window.__softprobeSession.sessionId"))
+    read_session = "name => window[name]?.sessionId"
+    page.wait_for_function(read_session, arg=session_property, timeout=30_000)
+    session_id = str(page.evaluate(read_session, session_property))
 
     page.locator("#fromCity").select_option("LHR")
     page.locator("#toCity").select_option("CDG")
@@ -188,9 +194,9 @@ def drive_classic_journey(page: Page, app_origin: str) -> BrowserJourneyResult:
         _fields(order, "confirmationNumber", "status"),
     ))
 
-    final_session = page.evaluate("() => window.__softprobeSession?.sessionId")
+    final_session = page.evaluate(read_session, session_property)
     if final_session != session_id:
-        raise RuntimeError("Browser recording changed session ID during the trip")
+        raise RuntimeError("Browser telemetry changed session ID during the trip")
     return BrowserJourneyResult(session_id, tuple(steps), from_iso, _utc_now())
 
 

@@ -36,6 +36,7 @@ def check_committed_session(
     verify_spans: Callable[[Spans, Traces], list[str]],
     *,
     timeout: float = 90,
+    expect_recording: bool = True,
 ) -> SessionCheck:
     """Run flavor assertions on each observation until spans and replay are available."""
     window = {"from_iso": from_iso, "to_iso": to_iso}
@@ -63,9 +64,9 @@ def check_committed_session(
                 if exc.response.status_code != 404:
                     raise
                 recording = {}
-            if recording.get("batches") or recording.get("events"):
+            if bool(recording.get("batches") or recording.get("events")) == expect_recording:
                 return SessionCheck(traces, [])
-            errors.append("No committed browser recording")
+            errors.append("No committed browser recording" if expect_recording else "Unexpected browser recording")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return SessionCheck(traces, errors)

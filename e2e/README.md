@@ -68,6 +68,19 @@ browser telemetry, and looks for a linked sandbox authorization and a
 business journey, including health checks, status polls, and ingest traffic,
 fail the evidence check.
 
+## Verify a standard OpenTelemetry browser session
+
+This example runs the published demo-ota v3.0.0-rc.1 classic image with the traditional Java service. Playwright initializes the standard OpenTelemetry browser SDK in the test browser. The browser uses `@opentelemetry/sdk-trace` 3.1.2 and the OTLP/HTTP protobuf exporter 0.302.0. A loopback OpenTelemetry Collector allows the demo origin and adds the workspace credential when forwarding telemetry to Blackbox.
+
+Provide the Java capture agent JAR through `E2E_AGENT_JAR`. After installing Playwright Chromium as above, use Node.js 22.15 or later and run:
+
+```sh
+CI=true uv run --no-project --with-requirements e2e/requirements.txt \
+  python e2e/verify_otel_browser.py
+```
+
+The readback compares all four browser CLIENT spans with their Java SERVER children and checks scoped request and response fields, payment masking, authorization, and ticket issuance. This setup supplies HTTP traces and approved bodies. Use [Blackbox browser recording](https://docs.softprobe.ai/en/blackbox/reference/web-record) when you also need semantic actions and DOM replay.
+
 ## Verify a Managed Cloud session
 
 Provide a test workspace's `INGESTION_KEY` and a separate authenticated `BLACKBOX_API_KEY` for queries. Use the [documented OTLP base URL](https://docs.softprobe.ai/en/blackbox/configuration#send-telemetry) through its owning deployment. The command below uses the staging deployment. It drives new synthetic classic trips directly to the staging endpoint and via an OpenTelemetry Collector. Both paths verify committed business payloads, correlation, masked browser actions and replay.

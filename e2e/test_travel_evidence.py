@@ -68,12 +68,27 @@ def evidence():
     return BrowserJourneyResult("session-1", tuple(steps), "", ""), traces
 
 
-def _errors(journey, traces):
-    return verify_travel_session(journey, [span for trace in traces.values() for span in trace], traces)
+def _errors(journey, traces, **options):
+    return verify_travel_session(journey, [span for trace in traces.values() for span in trace], traces, **options)
 
 
 def test_complete_travel_session_passes():
     assert _errors(*evidence()) == []
+
+
+def test_native_browser_session_requires_payloads_on_the_client():
+    journey, traces = evidence()
+    for step in journey.steps:
+        browser, body, *_ = traces[step.trace_id]
+        browser["attributes"].update(body["attributes"], **{"url.path": step.route})
+        traces[step.trace_id].remove(body)
+
+    assert _errors(journey, traces, browser_payload_on_client=True) == []
+
+    browser = traces[journey.steps[0].trace_id][0]
+    del browser["attributes"]["http.response.body.content"]
+    errors = _errors(journey, traces, browser_payload_on_client=True)
+    assert any("missing or mismatched response body" in error for error in errors)
 
 
 def test_order_create_requires_approved_bodies_on_one_linked_http2_span():
