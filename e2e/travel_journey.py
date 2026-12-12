@@ -45,6 +45,7 @@ class BrowserJourneyResult:
     steps: tuple[JourneyStep, ...]
     from_iso: str
     to_iso: str
+    otlp_search_export_statuses: tuple[int, ...] = ()
 
     @property
     def trace_id(self) -> str:

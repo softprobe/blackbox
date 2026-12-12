@@ -103,6 +103,7 @@ def capture_classic_journey(
             agent_api_key=live_capture_runtime.agent_api_key,
             web_record_bundle=assets.module,
             html_assets=assets if browser_setup == "html" else None,
+            exercise_otlp_retry=browser_setup == "module",
         )
 
     return capture

@@ -47,7 +47,10 @@ trip with the documented module initialization and again with the HTML script
 and `data-softprobe-options`. Playwright adds the script to the test browser's
 documents and serves the npm package's UMD artifact at the versioned script
 URL. Both setups use synthetic traveler and payment values and the demo's
-default NDC service.
+default NDC service. In the module run, Playwright drops the response after
+Blackbox first accepts a search telemetry packet and confirms that the browser
+resends the same bytes. The stored session check requires one copy of each
+span and retains the browser and backend search payloads.
 
 The session test reports the demo image, SDK source and version, browser setup, UTC bounds, session ID, and trace IDs
 for search, booking, payment, and order lookup in `e2e/.cache/session-verification/`. It compares browser and REST
