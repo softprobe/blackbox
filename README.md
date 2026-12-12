@@ -9,6 +9,7 @@ It’s the flight recorder for your business. It keeps a record of what customer
 - **Inspect the full session in [Softprobe Explorer](https://explorer.softprobe.ai).** Replay the browser session, read model inputs and outputs, and trace tool calls into backend traces with full HTTP request and response bodies. Trajectory shows what happened in order. Session Graph shows how the calls connect.
 - **Work with your existing tools.** Send OpenTelemetry traces and logs over OTLP, directly or through a Collector. Query sessions in the built-in Explorer, explore traces and logs in Grafana with TraceQL and LogQL, or analyze open Parquet with DuckDB, Spark, Trino, ClickHouse, Databricks, Athena, BigQuery, and Snowflake.
 - **Keep the evidence that used to cost too much to store.** Teams sample traces and drop payloads to control storage costs. Blackbox uses compressed Parquet to make it practical to retain full HTTP bodies, model messages, and tool results at scale. When you self-host, you choose where the evidence lives.
+- **Speed up recurring queries.** Promote frequently queried attributes such as `user.id` or `order.id` to typed columns. TheLake’s benchmark measured **about 3× to 6× faster** workflow aggregations using a promoted column. [Column promotion](https://docs.softprobe.ai/en/blackbox/query/column-promotion) · [Benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#2-workspace-column-promotion-promoted-vs-variant-sql--sml-read-scaling)
 
 [Watch a flight search in Explorer](https://docs.softprobe.ai/en/blackbox/#watch-a-session-in-explorer) to see the browser replay, model and tool activity, and the airline's HTTP response in one session.
 
@@ -26,7 +27,7 @@ S3 Standard storage costs 2.3¢ per GB-month for the first 50 TB in US East (N. 
 
 ## Query your sessions
 
-Start in [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/query/explorer) to find sessions and run SQL. For traces and logs, use Grafana with TraceQL and LogQL. Query the DuckLake catalog directly from DuckDB or use a DuckLake connector for Spark, Trino, or DataFusion. For Iceberg engines, we can help connect a catalog integration that exposes your tables. See [Query your sessions](https://docs.softprobe.ai/en/blackbox/#query-your-sessions) for engine-specific connection paths.
+Start in [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/query/explorer) to find sessions and run SQL. For traces and logs, use Grafana with TraceQL and LogQL. Query the DuckLake catalog directly from DuckDB or use a DuckLake connector for Spark, Trino, or DataFusion. For Iceberg engines, follow the [Iceberg catalog guide](https://docs.softprobe.ai/en/blackbox/query/iceberg) to query existing files in place. See [Query your sessions](https://docs.softprobe.ai/en/blackbox/#query-your-sessions) for engine-specific connection paths.
 
 Already instrumented? [Send OTLP directly](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-directly) or [forward with a Collector](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-with-collector).
 
