@@ -2,7 +2,7 @@
 
 Use the demo-ota v3.0.0 Google ADK browser and agent with a C++, Go, or Rust REST backend. The agent handles the conversation, model, tools, and approval. The selected REST service handles search, booking, order lookup, payment, and ticket issuance.
 
-Build the pinned [Google ADK capture overlay](https://docs.softprobe.ai/en/blackbox/end-to-end-session-tracing#build-the-capture-fixes-for-v3-0-0) as `demo-ota-capture:google-adk-py`. Build a [REST SDK example](../README.md) as `demo-ota:classic-${flavor}-sdk`.
+Build the pinned [Google ADK capture overlay](https://github.com/softprobe/document-website/blob/253fa197a1f79ce7ce66706a228477cd4788ee56/en/blackbox/end-to-end-session-tracing.md) as `demo-ota-capture:google-adk-py`. Build a [REST SDK example](../README.md) as `demo-ota:classic-${flavor}-sdk`.
 
 Use a Docker network from which the containers can reach your Blackbox collector. Set `BLACKBOX_NETWORK` to its name and set `BLACKBOX_CONTAINER_TRACES` and `BLACKBOX_BROWSER_TRACES` to the full HTTP/protobuf trace endpoints reachable from the containers and browser respectively. Export the workspace `INGESTION_KEY` and your agent's `GOOGLE_GENERATIVE_AI_API_KEY`.
 
