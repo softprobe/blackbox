@@ -321,18 +321,77 @@ def _reasoning_in(value: Any) -> bool:
     return False
 
 
-def _has_reasoning_text(value: Any) -> bool:
+def _reasoning_text(value: Any) -> str | None:
     if isinstance(value, str):
         try:
             value = json.loads(value)
         except ValueError:
-            return False
-    return isinstance(value, dict) and isinstance(text := value.get("text"), str) and bool(text.strip())
+            return None
+    if isinstance(value, dict) and isinstance(text := value.get("text"), str) and text.strip():
+        return text
+    return None
+
+
+def _vercel_reasoning_parts(attrs: Mapping[str, Any]) -> list[str]:
+    messages = attrs.get("gen_ai.output.messages")
+    if isinstance(messages, str):
+        try:
+            messages = json.loads(messages)
+        except ValueError:
+            messages = None
+    parts = []
+    for message in messages if isinstance(messages, list) else ():
+        if not isinstance(message, dict) or message.get("role") != "assistant" or not isinstance(message.get("parts"), list):
+            continue
+        for part in message["parts"]:
+            if isinstance(part, dict) and part.get("type") == "reasoning":
+                content = part.get("content")
+                if isinstance(content, str) and content.strip():
+                    parts.append(content)
+    if parts:
+        return parts
+    legacy = attrs.get("ai.response.reasoning")
+    return [legacy] if isinstance(legacy, str) and legacy.strip() else []
 
 
 def _span_session(span: Mapping[str, Any]) -> str | None:
     attrs = span.get("attributes") or {}
     return span.get("session_id") or attrs.get("session.id") or attrs.get("sp.session.id")
+
+
+def _verify_vercel_reasoning(
+    trace_id: str,
+    session_id: str,
+    models: Mapping[str, Mapping[str, Any]],
+    children: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    errors = []
+    observed = {span_id: Counter() for span_id in models}
+    for child in children:
+        span_id = child.get("span_id")
+        parent_id = child.get("parent_span_id")
+        if parent_id == span_id or parent_id not in models or any(
+            span.get("trace_id") != trace_id or _span_session(span) != session_id
+            for span in (child, models[parent_id])
+        ):
+            errors.append(f"Vercel reasoning span {span_id} has no generating model parent in its trace and session")
+            continue
+        attrs = child.get("attributes") or {}
+        if str(attrs.get("sp.observation.type") or child.get("span_type") or "").lower() != "reasoning":
+            errors.append(f"Vercel reasoning span {span_id} has an unexpected observation type")
+        text = _reasoning_text(attrs.get("sp.output"))
+        if text is None:
+            errors.append(f"Vercel reasoning span {span_id} has no nonempty text in sp.output")
+        else:
+            observed[parent_id][text] += 1
+
+    for parent_id, model in models.items():
+        expected = Counter(_vercel_reasoning_parts(model.get("attributes") or {}))
+        if observed[parent_id] - expected:
+            errors.append(f"Vercel generation span {parent_id} has unexpected or repeated reasoning output")
+        if expected - observed[parent_id]:
+            errors.append(f"Vercel generation span {parent_id} is missing reasoning children for recorded model output")
+    return errors
 
 
 def _verify_agent_checkout(
@@ -413,7 +472,7 @@ def verify_agent_session(
     }
     for trace_id, trace in traces.items():
         by_id = {span.get("span_id"): span for span in trace}
-        generation_ids = set()
+        generation_spans = {}
         reasoning_spans = []
         if len(by_id) != len(trace):
             errors.append(f"Trace {trace_id} has duplicate span IDs")
@@ -483,7 +542,8 @@ def verify_agent_session(
                     errors.append(f"Tool span {span_id} has incomplete input/output evidence")
             elif span_type == "generation" or attrs.get("gen_ai.operation.name") in {"chat", "generate_content", "text_completion"}:
                 generations += 1
-                generation_ids.add(span_id)
+                if expect_reasoning_span:
+                    generation_spans[span_id] = span
                 native_messages = openinference_kind == "LLM" and _has_content(attrs, "input.value") and _has_content(attrs, "output.value")
                 if not (
                     native_messages or (
@@ -506,26 +566,9 @@ def verify_agent_session(
                     reasoning = True
             reasoning |= recorded_reasoning
 
-        if reasoning_spans:
-            dedicated_reasoning = True
-            counts = Counter(span.get("parent_span_id") for span in reasoning_spans)
-            for span in reasoning_spans:
-                span_id = span.get("span_id")
-                parent_id = span.get("parent_span_id")
-                parent = by_id.get(parent_id, {})
-                if parent_id == span_id or parent_id not in generation_ids or any(
-                    candidate.get("trace_id") != trace_id or _span_session(candidate) != session_id
-                    for candidate in (span, parent)
-                ):
-                    errors.append(f"Vercel reasoning span {span_id} has no generating model parent in its trace and session")
-                attrs = span.get("attributes") or {}
-                if str(attrs.get("sp.observation.type") or span.get("span_type") or "").lower() != "reasoning":
-                    errors.append(f"Vercel reasoning span {span_id} has an unexpected observation type")
-                if not _has_reasoning_text(attrs.get("sp.output")):
-                    errors.append(f"Vercel reasoning span {span_id} has no nonempty text in sp.output")
-            for parent_id, count in counts.items():
-                if parent_id in generation_ids and count > 1:
-                    errors.append(f"Vercel generation span {parent_id} has {count} reasoning children")
+        if expect_reasoning_span:
+            dedicated_reasoning |= bool(reasoning_spans)
+            errors.extend(_verify_vercel_reasoning(trace_id, session_id, generation_spans, reasoning_spans))
 
     errors.extend(f"Missing REST stage {path}" for path in expected_fields if path not in stages)
     if not generations:
