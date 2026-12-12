@@ -31,6 +31,12 @@ def utc_nanoseconds(value: str, *, allow_naive: bool = False) -> int:
     return (elapsed.days * 86400 + elapsed.seconds) * 1_000_000_000 + fraction
 
 
+def trino_timestamp(nanoseconds: int) -> str:
+    second, fraction = divmod(nanoseconds, 1_000_000_000)
+    utc = datetime.fromtimestamp(second, tz=timezone.utc)
+    return f"TIMESTAMP '{utc:%Y-%m-%d %H:%M:%S}.{fraction:09}'"
+
+
 def trino_query(client: httpx.Client, statement_url: str, sql: str) -> list[list]:
     response = client.post(statement_url, content=sql)
     rows = []
@@ -54,40 +60,44 @@ def main() -> None:
     parser.add_argument("--schema", type=identifier, required=True)
     parser.add_argument("--duckdb-setup", type=Path, required=True,
                         help="Local SQL that attaches the source as blackbox in read-only mode")
+    parser.add_argument("--snapshot-id", type=int,
+                        help="Compare a retained DuckLake snapshot that the bridge published")
     parser.add_argument("--session-id", type=UUID, required=True)
     parser.add_argument("--from", dest="start", type=utc_nanoseconds, required=True)
     parser.add_argument("--to", dest="end", type=utc_nanoseconds, required=True)
     args = parser.parse_args()
     if args.start >= args.end:
         parser.error("--from must precede --to")
+    if args.snapshot_id is not None and args.snapshot_id < 0:
+        parser.error("--snapshot-id must be nonnegative")
 
     iceberg = f'"{args.iceberg_catalog}"."{args.schema}"'
     statement_url = f"{args.trino_url.rstrip('/')}/v1/statement"
     with httpx.Client(headers={"X-Trino-User": args.trino_user}, timeout=30) as client:
-        properties = trino_query(client, statement_url, f"""
-            SELECT value FROM {iceberg}."traces$properties"
-            WHERE key = 'ducklake.snapshot-id'
-        """)
-        if len(properties) != 1:
-            raise RuntimeError("The Iceberg catalog did not report a DuckLake snapshot ID")
-        snapshot_id = int(properties[0][0])
+        snapshot_id = args.snapshot_id
+        if snapshot_id is None:
+            properties = trino_query(client, statement_url, f"""
+                SELECT value FROM {iceberg}."traces$properties"
+                WHERE key = 'ducklake.snapshot-id'
+            """)
+            if len(properties) != 1:
+                raise RuntimeError("The Iceberg catalog did not report a DuckLake snapshot ID")
+            snapshot_id = int(properties[0][0])
         iceberg_rows = trino_query(client, statement_url, f"""
             SELECT trace_id, span_id, http_response_status_code,
                    http_request_body, http_response_body, "$path",
                    CAST("timestamp" AS varchar)
             FROM {iceberg}.traces FOR VERSION AS OF BIGINT '{snapshot_id}'
             WHERE session_id = '{args.session_id}'
+              AND "timestamp" >= {trino_timestamp(args.start)}
+              AND "timestamp" < {trino_timestamp(args.end)}
             ORDER BY trace_id, span_id
         """)
 
-    # Apply the capture window after Trino's session-ID predicate. Versions
-    # of DuckIceLake that publish microsecond bounds for timestamp_ns can
-    # silently omit files when the timestamp predicate is pushed down.
-    observed = []
-    for *span, recorded_at in iceberg_rows:
-        timestamp_ns = utc_nanoseconds(recorded_at, allow_naive=True)
-        if args.start <= timestamp_ns < args.end:
-            observed.append((*span, timestamp_ns))
+    observed = [
+        (*span, utc_nanoseconds(recorded_at, allow_naive=True))
+        for *span, recorded_at in iceberg_rows
+    ]
 
     with duckdb.connect() as source:
         source.execute("SET TimeZone = 'UTC'")
