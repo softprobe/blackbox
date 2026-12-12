@@ -12,7 +12,6 @@ exporters:
     endpoint: http://blackbox:4318
   otlp_grpc/blackbox:
     endpoint: blackbox:4317
-    compression: none
     tls:
       insecure: true
   otlp_http/secondary:

@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 mimalloc = "0.1"
-softprobe_runtime = { package = "thelake", git = "https://github.com/softprobe/thelake.git", rev = "cd357d83408811cb167c3fbd275f086e77e5e95d" }
+softprobe_runtime = { package = "thelake", git = "https://github.com/softprobe/thelake.git", rev = "3ca71f3b20c1334595de8cad3d7d7a0f7dc57a77" }
 # Caret range so resolution stays on the newest DuckDB crate compatible with
 # thelake (floor 1.20001.0, DuckDB 2.0.1). Do not pin an older exact version.
 duckdb = "1.20001.0"
@@ -26,8 +26,8 @@ hyper = { version = "1.0", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio-tungstenite = "0.29"
 bytes = "1"
-opentelemetry-proto = { version = "0.7", features = ["gen-tonic", "trace", "metrics", "logs"] }
-prost = "0.13"
+opentelemetry-proto = { version = "0.31", features = ["gen-tonic", "trace", "metrics", "logs"] }
+prost = "0.14"
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

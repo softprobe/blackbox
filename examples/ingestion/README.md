@@ -16,6 +16,8 @@ printf 'Second receiver: http://%s/\n' "$(docker compose port secondary 8090)"
 
 Open the demo URL. Search for a flight, select an offer, book with synthetic passenger details, and pay using the demo's sandbox payment details. In the first Explorer, open that session, check its recorded actions and available payloads, and copy a trace ID. Open the same session in the second Explorer and check that it contains the same trace ID. Both instances store the traces they receive. The logs pipeline delivers OTLP logs to the first Blackbox when an application exports them.
 
-To exercise Blackbox's local OTLP/gRPC listener, restart the Collector with `BLACKBOX_TRACE_EXPORTER=otlp_grpc/blackbox docker compose up -d --force-recreate collector`. The demo still sends HTTP to the Collector, which uses uncompressed gRPC on the primary trace leg. The local listener in this build accepts uncompressed gRPC requests. Start the demo with the updated browser endpoint from `docker compose port collector 4318`. Run a fresh session and compare its trace IDs again.
+To exercise Blackbox's local OTLP/gRPC listener, restart the Collector with `BLACKBOX_TRACE_EXPORTER=otlp_grpc/blackbox docker compose up -d --force-recreate collector`. The demo still sends HTTP to the Collector, which exports to Blackbox over gRPC with its default gzip compression. Start the demo with the updated browser endpoint from `docker compose port collector 4318`. Run a fresh session and compare its trace IDs again.
+
+The local trace listener accepts gzip and uncompressed OTLP/gRPC messages. An unsupported gRPC encoding returns `UNIMPLEMENTED` with the refused encoding in the error message.
 
 Run `docker compose down` to stop the containers and discard the example data.
