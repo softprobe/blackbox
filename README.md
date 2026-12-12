@@ -26,7 +26,7 @@ S3 Standard storage costs 2.3¢ per GB-month for the first 50 TB in US East (N. 
 
 ## Query your sessions
 
-Start in [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/query/explorer) to find sessions and run SQL. For traces and logs, use Grafana with TraceQL and LogQL. Query DuckLake directly from DuckDB or read Parquet with the engines listed in [Query your sessions](https://docs.softprobe.ai/en/blackbox/#query-your-sessions). We can help connect your preferred engine to the catalog or publish hourly or nightly table snapshots to an Apache Iceberg catalog.
+Start in [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/query/explorer) to find sessions and run SQL. For traces and logs, use Grafana with TraceQL and LogQL. Query the DuckLake catalog directly from DuckDB or use a DuckLake connector for Spark, Trino, or DataFusion. For Iceberg engines, we can help connect a catalog integration that exposes your tables. See [Query your sessions](https://docs.softprobe.ai/en/blackbox/#query-your-sessions) for engine-specific connection paths.
 
 Already instrumented? [Send OTLP directly](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-directly) or [forward with a Collector](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-with-collector).
 
