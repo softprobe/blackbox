@@ -1,0 +1,28 @@
+services:
+  blackbox:
+    image: ${BLACKBOX_IMAGE:-softprobe/blackbox:local}
+    command: [/app/bin/blackbox, up, --host, 0.0.0.0, --data-dir, /tmp/blackbox]
+    ports: ["127.0.0.1::8090"]
+
+  secondary:
+    image: ${BLACKBOX_IMAGE:-softprobe/blackbox:local}
+    command: [/app/bin/blackbox, up, --host, 0.0.0.0, --data-dir, /tmp/blackbox]
+    ports: ["127.0.0.1::8090"]
+
+  collector:
+    image: otel/opentelemetry-collector:0.167.0
+    command: [--config=/etc/otelcol/collector.yaml]
+    environment:
+      BLACKBOX_TRACE_EXPORTER: ${BLACKBOX_TRACE_EXPORTER:-otlp_http/blackbox}
+    ports: ["127.0.0.1::4318"]
+    volumes:
+      - ./collector.yaml:/etc/otelcol/collector.yaml:ro
+
+  demo:
+    image: softprobe/demo-ota:v3.0.0-classic-blackbox@sha256:04cb6f508bd1002d7dd5ddd446a96548fba18eecca953dcb23a27b46ccc5cce7
+    privileged: true
+    environment:
+      INGESTION_KEY: spk_local_example
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
+      SOFTPROBE_WEB_TRACES_ENDPOINT: ${DEMO_BROWSER_OTLP_URL:-http://127.0.0.1:14318/v1/traces}
+    ports: ["127.0.0.1::8080"]

@@ -1,0 +1,28 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        cors:
+          allowed_origins: ["http://127.0.0.1:*"]
+          allowed_headers: [Authorization, Content-Type]
+
+exporters:
+  otlp_http/blackbox:
+    endpoint: http://blackbox:4318
+  otlp_grpc/blackbox:
+    endpoint: blackbox:4317
+    compression: none
+    tls:
+      insecure: true
+  otlp_http/secondary:
+    endpoint: http://secondary:4318
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: ["${env:BLACKBOX_TRACE_EXPORTER}", otlp_http/secondary]
+    logs:
+      receivers: [otlp]
+      exporters: [otlp_http/blackbox]
