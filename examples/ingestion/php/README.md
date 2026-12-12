@@ -15,10 +15,10 @@ Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` on the
 
 Slim starts the SERVER span from the browser's W3C trace context. Its route action wraps the Guzzle calls for payment and ticket notification. The separate capture middleware adds approved fields to those spans and masks document and payment identifiers.
 
-Run the committed-session verifier with the matching web-record and tracing 0.2.12 packages. Set `WEB_RECORD_TARBALL_DIR` to their tarball directory when verifying a candidate build.
+Run the committed-session verifier against a local Blackbox image and the capture bundle. The verifier builds matching `@softprobe/web-record` and `@softprobe/tracing` packages from the [pinned SDK candidate](https://github.com/softprobe/softprobe-js/commit/c0f3c62db83b40d47a6083279f54bd9bd07100cf). This candidate enables same-origin browser OTLP without an Authorization header. The gateway adds the ingestion key on the server. Set `WEB_RECORD_TARBALL_DIR` to verify a different pair of candidate tarballs.
 
 ```sh
-CI=true WEB_RECORD_VERSION=0.2.12 uv run --no-project --with-requirements e2e/requirements.txt \
+CI=true uv run --no-project --with-requirements e2e/requirements.txt \
   python examples/ingestion/php/verify.py \
   --blackbox-image blackbox:local --demo-image demo-ota:classic-php-capture
 ```
