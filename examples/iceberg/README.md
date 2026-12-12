@@ -4,8 +4,8 @@ Run the published demo-ota v3.0.0 classic web and Java REST variant against a di
 
 ## Connect the readers
 
-1. Set up DuckIceLake at [4de2eab](https://github.com/KellerKev/duckicelake/tree/4de2eab21a20cbe98adb400fdb7a17338b31a2f6). Register the workspace's PostgreSQL metadata schema and S3 data prefix as one catalog with DuckIceLake's admin `POST /v1/catalogs`. Use `create_default_namespace: false` for an existing workspace. Keep a distinct metadata schema such as `ducklake_rc_fixture`. The DuckIceLake service writes Iceberg metadata next to the source files. Give its query client read-only catalog access and an S3 credential scoped to that workspace's prefix.
-2. Configure [Trino 484](https://trino.io/docs/484/connector/iceberg.html) with the DuckIceLake REST catalog. The OAuth scope should match the table namespace. For this bridge revision, disable view endpoints when querying tables. Its missing-view response otherwise prevents Trino from resolving a table of the same name.
+1. Set up DuckIceLake at [4de2eab](https://github.com/KellerKev/duckicelake/tree/4de2eab21a20cbe98adb400fdb7a17338b31a2f6). Register the workspace's PostgreSQL metadata schema and S3 data prefix as one catalog with DuckIceLake's admin `POST /v1/catalogs`. Use `create_default_namespace: false` for an existing workspace. Keep a distinct metadata schema such as `ducklake_rc_fixture`. Apply the [pinned compatibility patch](duckicelake.patch) to that checkout with `git apply /path/to/blackbox/examples/iceberg/duckicelake.patch` before installation. The DuckIceLake service writes Iceberg metadata next to the source files. Give its query client read-only catalog access and an S3 credential scoped to that workspace's prefix.
+2. Configure [Trino 484](https://trino.io/docs/484/connector/iceberg.html) with the DuckIceLake REST catalog. The OAuth scope should match the table namespace.
 
    ```properties
    connector.name=iceberg
@@ -17,7 +17,6 @@ Run the published demo-ota v3.0.0 classic web and Java REST variant against a di
    iceberg.rest-catalog.oauth2.scope=ns:ducklake_rc_fixture:r
    iceberg.rest-catalog.oauth2.credential=<reader-id>:<reader-secret>
    iceberg.rest-catalog.oauth2.token-exchange-enabled=false
-   iceberg.rest-catalog.view-endpoints-enabled=false
    iceberg.rest-catalog.metrics-reporting-enabled=false
    fs.s3.enabled=true
    s3.endpoint=http://warehouse:9000
@@ -27,7 +26,7 @@ Run the published demo-ota v3.0.0 classic web and Java REST variant against a di
    s3.aws-secret-key=<workspace-readonly-secret>
    ```
 
-3. For this Trino 484 read, leave the pinned bridge at its default metadata format. The example reads scalar span columns and HTTP payload text. Trino rejected the bridge's v3 metadata because it lacked `next-row-id`. Set the Iceberg table property `schema.name-mapping.default` with a bridge admin token. This lets Trino resolve columns in Blackbox's direct-ingest Parquet files that do not carry field IDs. The following example builds the mapping from the table's current field IDs. Keep it in sync with schema changes.
+3. For this Trino 484 read, leave the pinned bridge at its default metadata format. The example reads scalar span columns and HTTP payload text. Trino rejected the bridge's v3 metadata because it lacked `next-row-id`. Set the Iceberg table property `schema.name-mapping.default` with a bridge admin token. The name mapping resolves columns in Blackbox direct-ingest Parquet files without field IDs. The following example builds the mapping from the table's current field IDs. Keep it in sync with schema changes.
 
    ```bash
    table="$BRIDGE_URL/v1/blackbox/namespaces/ducklake_rc_fixture/tables/traces"
@@ -40,7 +39,8 @@ Run the published demo-ota v3.0.0 classic web and Java REST variant against a di
    }]}' | curl -fsS -X POST -H "Authorization: Bearer $BRIDGE_ADMIN_TOKEN" \
      -H 'Content-Type: application/json' --data-binary @- "$table" > /dev/null
    ```
- [Iceberg column projection](https://iceberg.apache.org/spec/#column-projection)
+
+   [Iceberg column projection](https://iceberg.apache.org/spec/#column-projection)
 4. Create a local DuckDB SQL setup file that loads the PostgreSQL, HTTP and DuckLake extensions, configures read-only object storage access, and attaches the source as `blackbox`. Use the DuckLake extension matching your Blackbox build and a read-only role on the metadata schema.
 
    ```sql
@@ -65,8 +65,8 @@ uv run --no-project --with 'duckdb==2.0.1' --with httpx \
   --from 2026-12-12T06:12:36Z --to 2026-12-12T06:12:49Z
 ```
 
-The script uses the DuckLake snapshot reported by the bridge. Pass UTC timestamps with an explicit offset. The start is inclusive and the end is exclusive, with up to nine fractional digits. It compares ordered trace IDs, span IDs, exact nanosecond timestamps, HTTP statuses and captured HTTP bodies. For each span, Trino's `"$path"` must match the original source file returned by DuckDB at that snapshot.
+The script uses the DuckLake snapshot reported by the bridge. Use `--snapshot-id` to compare a retained snapshot that the bridge published. Pass UTC timestamps with an explicit offset. Both engines apply a typed timestamp predicate with an inclusive start and an exclusive end, with up to nine fractional digits. The script compares ordered trace IDs, span IDs, exact nanosecond timestamps, HTTP statuses and captured HTTP bodies. For each span, Trino's `"$path"` must match the original source file returned by DuckDB at that snapshot.
 
-DuckLake can store small inserts and deletes in PostgreSQL until maintenance flushes them. Compare after the source rows have reached Parquet and the bridge has published the resulting snapshot. Keep the source snapshot available until both reads finish. In the reference test, an inlined insert stayed invisible in Iceberg after a flush. A later Parquet-producing commit made the flushed rows visible. A position delete remained visible until DuckLake rewrote the affected file and the bridge published that snapshot. The pinned bridge can lose the published table when snapshot expiration leaves only a flush or compaction snapshot. Use the direct DuckLake query in DuckDB when the bridge cannot publish the expected snapshot.
+Use this example with Parquet-backed snapshots and Iceberg format v2. DuckLake can store small inserts and deletes in PostgreSQL until maintenance flushes them. Flush inlined changes before running the Iceberg read. The bridge returns HTTP 503 when the latest table snapshot needs row-level DuckLake visibility. Use DuckDB with the source catalog to query inlined rows and historical snapshots that need row-level visibility. Keep the selected source snapshot available until both reads finish.
 
-The pinned bridge version serializes nanosecond timestamp bounds as microseconds. A Trino timestamp predicate can prune files containing matching rows. The verifier queries Trino by session ID and applies the UTC window to the returned projection. DuckDB applies the same window in its source query. [Iceberg timestamp bound encoding](https://iceberg.apache.org/spec/#binary-single-value-serialization)
+The patch applies to the pinned revision under the [DuckIceLake MIT license](LICENSE-DUCKICELAKE).
