@@ -191,6 +191,7 @@ def verify_travel_session(
     traces: Mapping[str, Sequence[Mapping[str, Any]]],
     *,
     browser_payload_on_client: bool = False,
+    client_service: str = BROWSER_SERVICE,
 ) -> list[str]:
     """Compare persisted evidence to the browser's actual actions and HTTP outcomes."""
     errors = verify_capture_session_spans(session_spans, journey.session_id)
@@ -216,7 +217,7 @@ def verify_travel_session(
             errors.append(f"{prefix}: duplicate span IDs {duplicates}")
 
         browser = by_id.get(step.browser_span_id)
-        if browser is None or browser.get("service_name") != BROWSER_SERVICE or browser.get("span_kind") != "CLIENT":
+        if browser is None or browser.get("service_name") != client_service or browser.get("span_kind") != "CLIENT":
             errors.append(f"{prefix}: missing browser CLIENT span {step.browser_span_id}")
             continue
         if _status_of(browser) != step.status:
