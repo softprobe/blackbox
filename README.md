@@ -1,11 +1,11 @@
 # Blackbox
 
-A customer says, “Checkout failed.” Open their session to see what they clicked, which tool the AI agent called, and what the server sent back. Follow the evidence to the exact step that failed.
+While you’re guessing why checkout failed, the next sale is already at risk. Blackbox lets you open the failed session and follow the customer’s click through the AI agent’s tool call to the full server response. See exactly where the checkout broke.
 
 **Full-fidelity, end-to-end session tracing for AI agents, web apps, and backend services.**
 
 - **Inspect the full session in [Softprobe Explorer](https://explorer.softprobe.ai).** Replay the browser session, read model inputs and outputs, and trace tool calls into backend traces with full HTTP request and response bodies. Trajectory shows what happened in order. Session Graph shows how the calls connect.
-- **Work with your existing tools.** Send OpenTelemetry traces and logs over OTLP, directly or through a Collector. Explore traces and logs in Grafana with TraceQL and LogQL, or analyze open Parquet with DuckDB, Spark, Trino, ClickHouse, Databricks, Athena, BigQuery, and Snowflake.
+- **Work with your existing tools.** Send OpenTelemetry traces and logs over OTLP, directly or through a Collector. Query sessions in the built-in Explorer, explore traces and logs in Grafana with TraceQL and LogQL, or analyze open Parquet with DuckDB, Spark, Trino, ClickHouse, Databricks, Athena, BigQuery, and Snowflake.
 - **Keep the evidence that used to cost too much to store.** Teams sample traces and drop payloads to control storage costs. Blackbox uses [thelake](https://github.com/softprobe/thelake)’s compressed Parquet to make it practical to retain full HTTP bodies, model messages, and tool results at scale. When you self-host, you choose where the evidence lives.
 
 [Watch a flight search in Explorer](https://docs.softprobe.ai/en/blackbox/#watch-a-session-in-explorer) to see the browser replay, model and tool activity, and the airline's HTTP response in one session.
@@ -22,7 +22,7 @@ The reference rate is 2.3¢ per GB-month for the first 50 TB in US East (N. Virg
 
 ## Query your sessions
 
-Explore traces and logs with Grafana, TraceQL, and LogQL, query the DuckLake catalog directly from DuckDB, or read Parquet with the engines listed in [Query your sessions](https://docs.softprobe.ai/en/blackbox/#query-your-sessions). We can help connect your preferred engine to the catalog or publish hourly or nightly table snapshots to an Apache Iceberg catalog.
+Start in [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/query/explorer) to find sessions and run SQL. For traces and logs, use Grafana with TraceQL and LogQL. Query DuckLake directly from DuckDB or read Parquet with the engines listed in [Query your sessions](https://docs.softprobe.ai/en/blackbox/#query-your-sessions). We can help connect your preferred engine to the catalog or publish hourly or nightly table snapshots to an Apache Iceberg catalog.
 
 Already instrumented? [Send OTLP directly](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-directly) or [forward with a Collector](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-with-collector).
 
