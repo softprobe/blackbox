@@ -20,6 +20,7 @@ NOISE_PATHS = {
     "/healthz",
     "/readyz",
     "/metrics",
+    "/api/status",
     "/agent/api/status",
     "/v1/traces",
     "/v1/logs",
@@ -223,6 +224,52 @@ def _reasoning_in(value: Any) -> bool:
     return False
 
 
+def _verify_agent_checkout(
+    rest_span: Mapping[str, Any],
+    by_id: Mapping[str, Mapping[str, Any]],
+    browser_calls: Mapping[str, Mapping[str, Any]],
+    *,
+    action: str,
+    booking_id: str,
+    confirmation: str,
+    payment_status: str,
+) -> list[str]:
+    suffix = f"/{action}"
+    candidates = [
+        span for span in by_id.values()
+        if span.get("service_name") == "travel-agent" and span.get("span_kind") == "SERVER"
+        and span_path(span).endswith(suffix)
+    ]
+    if len(candidates) != 1:
+        return [f"Expected one agent {action} SERVER span, found {len(candidates)} on {rest_span.get('trace_id')}"]
+
+    agent = candidates[0]
+    agent_id = agent["span_id"]
+    browser_id = agent.get("parent_span_id")
+    browser = browser_calls.get(browser_id, {})
+    errors = []
+    if not span_path(browser).endswith(suffix) or not _is_descendant(rest_span, agent_id, by_id):
+        errors.append(f"Agent {action} span {agent_id} must connect the browser action to its REST operation")
+    if not any(
+        span.get("service_name") == REST_SERVICE and span.get("span_kind") == "SERVER"
+        and span_path(span) == ORDER and _is_descendant(span, agent_id, by_id)
+        for span in by_id.values()
+    ):
+        errors.append(f"Agent {action} span {agent_id} has no REST order verification descendant")
+
+    browser_body = next((
+        _body(span, "request") for span in by_id.values()
+        if span.get("name") == "softprobe.http.body.capture" and span.get("parent_span_id") == browser_id
+    ), None)
+    request_id = browser_body.get("requestId") if isinstance(browser_body, dict) else None
+    if not request_id or not _contains_fields(_body(agent, "request"), {"requestId": request_id}):
+        errors.append(f"Agent {action} span {agent_id} is missing the browser's review request ID")
+    expected_booking = {"bookingId": booking_id, "confirmationNumber": confirmation, "paymentStatus": payment_status}
+    if not _contains_fields(_body(agent, "response"), {"booking": expected_booking}):
+        errors.append(f"Agent {action} span {agent_id} is missing the verified booking outcome in its response")
+    return errors
+
+
 def verify_agent_session(
     session_spans: Sequence[Mapping[str, Any]],
     traces: Mapping[str, Sequence[Mapping[str, Any]]],
@@ -277,7 +324,7 @@ def verify_agent_session(
             ):
                 errors.append(f"Unexpected background HTTP span {span_id} on {path}")
             if service == REST_SERVICE:
-                if path.startswith("/agent/api/") or any(key.startswith("gen_ai.") for key in attrs):
+                if path.startswith(("/agent/api/", "/api/sessions")) or any(key.startswith("gen_ai.") for key in attrs):
                     errors.append(f"AI API or instrumentation on REST span {span_id}")
                 if path in expected_fields and span.get("span_kind") == "SERVER":
                     stages.add(path)
@@ -295,6 +342,12 @@ def verify_agent_session(
                         ):
                             errors.append(f"Browser call {browser_id} has incomplete HTTP payload evidence")
                     errors.extend(_check_payload(span, path, *expected_fields[path]))
+                    if path in (BOOK, PAY):
+                        action, payment_status = ("approve", "PENDING") if path == BOOK else ("pay", "PAID")
+                        errors.extend(_verify_agent_checkout(
+                            span, by_id, browser_calls, action=action, booking_id=booking_id,
+                            confirmation=confirmation, payment_status=payment_status,
+                        ))
                 if path == ISSUE and span.get("span_kind") == "CLIENT":
                     payload = _body(span, "request")
                     paid_call = any(

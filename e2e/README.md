@@ -57,8 +57,8 @@ fail the evidence check.
 
 ## Verify a captured agent flavor
 
-Launch the [published v3.0.0 agent image recipe](https://github.com/softprobe/demo-ota/releases/tag/v3.0.0)
-with its model provider and Blackbox instrumentation configured. Drive search,
+Launch the [v3.0.0 agent image recipe](https://github.com/softprobe/demo-ota/releases/tag/v3.0.0)
+with its model provider and a Blackbox overlay that captures approval and payment. Drive search,
 offer selection, booking approval, and pay-and-issue in the browser. Use the
 session ID and booking outcomes observed in the app or Explorer. Supply the
 query base URL for the same workspace and the UTC window for that session. For
@@ -75,6 +75,8 @@ uv run --no-project --with-requirements e2e/requirements.txt python e2e/verify_s
 Use `langgraph-py` or `google-adk-py` for the corresponding image. Add
 `--expect-reasoning` when the model exposes reasoning for the run. The verifier
 queries committed spans and replay and requires causal browser, agent, and REST
-paths, tool inputs and outputs, model messages, and business payloads. This
-command verifies an existing session. The automated local target drives the
-classic flavor.
+paths, tool inputs and outputs, model messages, and business payloads. Each
+successful approval or payment needs an agent HTTP server span with the browser's
+review request ID, the approved booking outcome, and the relevant REST operation
+and order verification beneath it. The command verifies an existing session.
+The automated local target drives the classic flavor.

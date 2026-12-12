@@ -107,40 +107,47 @@ def test_agent_session_verifies_messages_tool_results_and_issuance():
     from travel_evidence import verify_agent_session
 
     traces = {}
-    for number, (route, request, response) in enumerate((
-        (SEARCH, {"fromCity": "LHR", "toCity": "CDG"}, {"flights": []}),
-        (BOOK, {"fareId": "fare-1"}, {"bookingId": "booking-1", "confirmationNumber": "abc"}),
-        (ORDER, {"confirmationNumber": "abc"}, {"confirmationNumber": "abc"}),
-        (PAY, {"bookingId": "booking-1"}, {"bookingId": "booking-1", "status": "SUCCESS"}),
-    )):
-        trace_id = f"trace-{number}"
+    for action, route, request, response in (
+        ("messages", SEARCH, {"fromCity": "LHR", "toCity": "CDG"}, {"flights": []}),
+        ("approve", BOOK, {"fareId": "fare-1"}, {"bookingId": "booking-1", "confirmationNumber": "abc"}),
+        ("pay", PAY, {"bookingId": "booking-1"}, {"bookingId": "booking-1", "status": "SUCCESS"}),
+    ):
+        trace_id = action
+        booking = {
+            "bookingId": "booking-1", "confirmationNumber": "abc",
+            "paymentStatus": "PENDING" if action == "approve" else "PAID",
+        }
         trace = [
-            _span(trace_id, "web", "travel-web", "POST /agent/api/sessions/s/messages", "CLIENT"),
+            _span(trace_id, "web", "travel-web", f"POST /agent/api/sessions/s/{action}", "CLIENT"),
             _span(trace_id, "body", "travel-web", "softprobe.http.body.capture", "INTERNAL",
-                  parent="web", request={"text": "Search"}, response={"ok": True}),
-            _span(trace_id, "agent", "travel-agent", "turn", "SERVER", parent="web"),
+                  parent="web", request={"requestId": "review-1"}, response={"ok": True}),
+            _span(trace_id, "agent", "travel-agent", f"POST /api/sessions/s/{action}", "SERVER",
+                  parent="web", request={"requestId": "review-1"}, response={"booking": booking}),
             _span(trace_id, "rest", REST_SERVICE, f"POST {route}", "SERVER",
                   parent="agent", request=request, response=response),
         ]
+        if action != "messages":
+            trace.append(_span(trace_id, "order", REST_SERVICE, f"POST {ORDER}", "SERVER", parent="agent",
+                               request={"confirmationNumber": "abc"}, response={"confirmationNumber": "abc"}))
         traces[trace_id] = trace
-    generation = _span("trace-0", "generation", "travel-agent", "chat", "INTERNAL", parent="agent")
+    generation = _span("messages", "generation", "travel-agent", "chat", "INTERNAL", parent="agent")
     generation["attributes"].update({
         "gen_ai.operation.name": "chat",
         "gen_ai.input.messages": '[{"role":"user","parts":[{"type":"text","content":"Search"}]}]',
         "gen_ai.output.messages": '[{"role":"assistant","parts":[{"type":"reasoning","content":"Fare comparison"}]}]',
     })
-    traces["trace-0"].append(generation)
+    traces["messages"].append(generation)
     for number, tool in enumerate(("travel_search", "travel_prepare")):
-        span = _span("trace-0", f"tool-{number}", "travel-agent", tool, "INTERNAL", parent="agent")
+        span = _span("messages", f"tool-{number}", "travel-agent", tool, "INTERNAL", parent="agent")
         span["attributes"].update({
             "gen_ai.tool.name": tool, "sp.input": '{"query":"synthetic"}', "sp.output": '{"status":"ok"}',
         })
-        traces["trace-0"].append(span)
+        traces["messages"].append(span)
     notification = _span(
-        "trace-3", "issue", REST_SERVICE, f"POST {ISSUE}", "CLIENT", parent="rest",
+        "pay", "issue", REST_SERVICE, f"POST {ISSUE}", "CLIENT", parent="rest",
         request={"bookingId": "booking-1", "event": "TICKET_ISSUED"},
     )
-    traces["trace-3"].append(notification)
+    traces["pay"].append(notification)
     spans = [span for trace in traces.values() for span in trace]
     kwargs = {
         "session_id": "session-1",
@@ -151,11 +158,25 @@ def test_agent_session_verifies_messages_tool_results_and_issuance():
         "expect_reasoning": True,
     }
     assert verify_agent_session(spans, traces, **kwargs) == []
-    traces["trace-0"][3]["attributes"]["gen_ai.operation.name"] = "chat"
+    duplicate = _span("pay", "duplicate", "travel-agent", "POST /api/sessions/{sid}/pay", "SERVER", parent="web")
+    traces["pay"].append(duplicate)
+    assert any("Expected one agent pay SERVER span, found 2" in error
+               for error in verify_agent_session([*spans, duplicate], traces, **kwargs))
+    traces["pay"].remove(duplicate)
+    approval = traces["approve"][2]
+    approval["attributes"].pop("http.request.body.content")
+    approval["attributes"].pop("http.response.body.content")
+    traces["approve"][3]["parent_span_id"] = "web"
+    traces["pay"].pop(4)  # A successful payment must include its order verification.
+    traces["messages"][3]["attributes"]["gen_ai.operation.name"] = "chat"
     generation["attributes"].pop("gen_ai.output.messages")
     del notification["attributes"]["http.request.body.content"]
     errors = verify_agent_session(spans, traces, **kwargs)
     assert any("AI API or instrumentation on REST span" in error for error in errors)
+    assert any("Agent approve span agent must connect" in error for error in errors)
+    assert any("Agent approve span agent is missing the browser's review request ID" in error for error in errors)
+    assert any("Agent approve span agent is missing the verified booking outcome" in error for error in errors)
+    assert any("Agent pay span agent has no REST order verification descendant" in error for error in errors)
     assert any("incomplete input/output" in error for error in errors)
     assert any("missing" in error.lower() and "TICKET_ISSUED" in error for error in errors)
     assert any("reasoning but none was captured" in error for error in errors)
