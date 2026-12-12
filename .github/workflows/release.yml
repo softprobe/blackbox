@@ -8,6 +8,9 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/build-blackbox-bundle.sh
+      - scripts/duckdb-core-extensions.lock
+      - Cargo.lock
+      - Cargo.toml
       - scripts/smoke-bundle.py
   workflow_dispatch:
 
@@ -60,7 +63,18 @@ jobs:
         env:
           BUNDLE_VERSION: ${{ steps.version.outputs.label }}
           BUNDLE_TARGET: ${{ matrix.target }}
-        run: python3 scripts/smoke-bundle.py "dist/blackbox/blackbox-${BUNDLE_VERSION}-${BUNDLE_TARGET}.tar.gz"
+        shell: bash
+        run: |
+          archive="$PWD/dist/blackbox/blackbox-${BUNDLE_VERSION}-${BUNDLE_TARGET}.tar.gz"
+          smoke="$PWD/scripts/smoke-bundle.py"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo -n unshare --net -- bash -c '
+              ip link set lo up
+              exec runuser -u "$1" -- python3 "$2" "$3"
+            ' bash "$(id -un)" "$smoke" "$archive"
+          else
+            python3 "$smoke" "$archive"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: blackbox-${{ matrix.target }}
