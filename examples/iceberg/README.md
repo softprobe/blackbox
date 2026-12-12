@@ -65,7 +65,7 @@ uv run --no-project --with 'duckdb==2.0.1' --with httpx \
   --from 2026-12-12T06:12:36Z --to 2026-12-12T06:12:49Z
 ```
 
-The script uses the DuckLake snapshot reported by the bridge. It compares ordered trace IDs, span IDs, HTTP statuses and exact captured HTTP bodies, and checks each Trino `"$path"` against the data files at that same DuckLake snapshot.
+The script uses the DuckLake snapshot reported by the bridge. Pass UTC timestamps with an explicit offset. The start is inclusive and the end is exclusive, with up to nine fractional digits. It compares ordered trace IDs, span IDs, exact nanosecond timestamps, HTTP statuses and captured HTTP bodies. For each span, Trino's `"$path"` must match the original source file returned by DuckDB at that snapshot.
 
 DuckLake can store small inserts and deletes in PostgreSQL until maintenance flushes them. Compare after the source rows have reached Parquet and the bridge has published the resulting snapshot. Keep the source snapshot available until both reads finish. In the reference test, an inlined insert stayed invisible in Iceberg after a flush. A later Parquet-producing commit made the flushed rows visible. A position delete remained visible until DuckLake rewrote the affected file and the bridge published that snapshot. The pinned bridge can lose the published table when snapshot expiration leaves only a flush or compaction snapshot. Use the direct DuckLake query in DuckDB when the bridge cannot publish the expected snapshot.
 

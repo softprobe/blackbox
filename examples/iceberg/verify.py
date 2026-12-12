@@ -17,11 +17,18 @@ def identifier(value: str) -> str:
     return value
 
 
-def utc_timestamp(value: str) -> datetime:
-    value = datetime.fromisoformat(value)
-    if value.tzinfo is None:
-        raise argparse.ArgumentTypeError("Include the UTC offset")
-    return value.astimezone(timezone.utc)
+def utc_nanoseconds(value: str, *, allow_naive: bool = False) -> int:
+    parts = re.fullmatch(
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2})"
+        r"(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:[0-9]{2})?",
+        value,
+    )
+    if not parts or (not parts[3] and not allow_naive):
+        raise argparse.ArgumentTypeError("Use an ISO timestamp with a UTC offset and up to nine fractional digits")
+    second = datetime.fromisoformat(parts[1] + (parts[3] or "+00:00"))
+    elapsed = second - datetime(1970, 1, 1, tzinfo=timezone.utc)
+    fraction = int((parts[2] or "").ljust(9, "0"))
+    return (elapsed.days * 86400 + elapsed.seconds) * 1_000_000_000 + fraction
 
 
 def trino_query(client: httpx.Client, statement_url: str, sql: str) -> list[list]:
@@ -48,8 +55,8 @@ def main() -> None:
     parser.add_argument("--duckdb-setup", type=Path, required=True,
                         help="Local SQL that attaches the source as blackbox in read-only mode")
     parser.add_argument("--session-id", type=UUID, required=True)
-    parser.add_argument("--from", dest="start", type=utc_timestamp, required=True)
-    parser.add_argument("--to", dest="end", type=utc_timestamp, required=True)
+    parser.add_argument("--from", dest="start", type=utc_nanoseconds, required=True)
+    parser.add_argument("--to", dest="end", type=utc_nanoseconds, required=True)
     args = parser.parse_args()
     if args.start >= args.end:
         parser.error("--from must precede --to")
@@ -76,21 +83,23 @@ def main() -> None:
     # Apply the capture window after Trino's session-ID predicate. Versions
     # of DuckIceLake that publish microsecond bounds for timestamp_ns can
     # silently omit files when the timestamp predicate is pushed down.
-    iceberg_rows = [
-        row for row in iceberg_rows
-        if args.start <= datetime.fromisoformat(row[6]).replace(tzinfo=timezone.utc) < args.end
-    ]
+    observed = []
+    for *span, recorded_at in iceberg_rows:
+        timestamp_ns = utc_nanoseconds(recorded_at, allow_naive=True)
+        if args.start <= timestamp_ns < args.end:
+            observed.append((*span, timestamp_ns))
 
     with duckdb.connect() as source:
         source.execute("SET TimeZone = 'UTC'")
         source.execute(args.duckdb_setup.read_text())
         ducklake_rows = source.execute(f"""
             SELECT trace_id, span_id, http_response_status_code,
-                   http_request_body, http_response_body
+                   http_request_body, http_response_body, filename,
+                   epoch_ns(timestamp)
             FROM blackbox."{args.schema}".traces AT (VERSION => {snapshot_id})
             WHERE session_id = ?
-              AND timestamp >= ?::TIMESTAMPTZ::TIMESTAMP_NS
-              AND timestamp < ?::TIMESTAMPTZ::TIMESTAMP_NS
+              AND timestamp >= make_timestamp_ns(?)
+              AND timestamp < make_timestamp_ns(?)
             ORDER BY trace_id, span_id
         """, [str(args.session_id), args.start, args.end]).fetchall()
         ducklake_files = {
@@ -100,11 +109,11 @@ def main() -> None:
             """, [args.schema, snapshot_id]).fetchall()
         }
 
-    iceberg_files = {row[5] for row in iceberg_rows}
-    if not ducklake_rows or ducklake_rows != [tuple(row[:5]) for row in iceberg_rows]:
+    iceberg_files = {row[5] for row in observed}
+    if not ducklake_rows or ducklake_rows != observed:
         raise RuntimeError(
-            f"Snapshot {snapshot_id} returned different ordered trace IDs, span IDs, statuses or HTTP bodies "
-            f"(DuckLake {len(ducklake_rows)} rows, Iceberg {len(iceberg_rows)} rows)"
+            f"Snapshot {snapshot_id} returned different spans, timestamps, HTTP data or source files "
+            f"(DuckLake {len(ducklake_rows)} rows, Iceberg {len(observed)} rows)"
         )
     if not iceberg_files <= ducklake_files:
         raise RuntimeError(f"Iceberg returned files outside the DuckLake snapshot: {iceberg_files - ducklake_files}")
@@ -113,7 +122,7 @@ def main() -> None:
         "ducklake_snapshot": snapshot_id,
         "matching_rows": len(ducklake_rows),
         "matching_http_body_pairs": sum(row[3] is not None and row[4] is not None for row in ducklake_rows),
-        "trace_ids": sorted({row[0] for row in iceberg_rows}),
+        "trace_ids": sorted({row[0] for row in observed}),
         "shared_parquet_files": sorted(iceberg_files),
     }, indent=2))
 
