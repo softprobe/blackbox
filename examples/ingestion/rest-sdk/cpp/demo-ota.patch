@@ -1,0 +1,128 @@
+--- a/services/travel-ota-cpp/main.cpp
++++ b/services/travel-ota-cpp/main.cpp
+@@ -19,6 +19,8 @@
+ #include <httplib.h>
+ #include <nlohmann/json.hpp>
+ 
++#include "telemetry.h"
++
+ using Json = nlohmann::json;
+ using namespace std::chrono;
+ 
+@@ -127,13 +129,19 @@
+     if (!client) {
+         throw std::runtime_error("could not create HTTP client");
+     }
+-    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>
+-        headers(curl_slist_append(nullptr, "Content-Type: application/json"), &curl_slist_free_all);
+     std::string url = base.substr(0, base.find_last_not_of('/') + 1) + path;
++    const auto scheme = url.find("://");
++    const auto start = url.find('/', scheme == std::string::npos ? 0 : scheme + 3);
++    const auto url_path = start == std::string::npos ? path : url.substr(start);
++    telemetry::RequestSpan span(url_path, telemetry::otel::trace::SpanKind::kClient,
++                                telemetry::otel::context::RuntimeContext::GetCurrent());
++    span.body("http.request.body", data);
++    telemetry::Headers headers(curl_slist_append(nullptr, "Content-Type: application/json"));
++    telemetry::inject(headers);
+     std::string payload = data.dump();
+     std::string response;
+     curl_easy_setopt(client.get(), CURLOPT_URL, url.c_str());
+-    curl_easy_setopt(client.get(), CURLOPT_HTTPHEADER, headers.get());
++    curl_easy_setopt(client.get(), CURLOPT_HTTPHEADER, headers.outgoing());
+     curl_easy_setopt(client.get(), CURLOPT_POSTFIELDS, payload.c_str());
+     curl_easy_setopt(client.get(), CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(payload.size()));
+     curl_easy_setopt(client.get(), CURLOPT_NOSIGNAL, 1L);
+@@ -143,14 +151,22 @@
+     curl_easy_setopt(client.get(), CURLOPT_WRITEDATA, &response);
+     auto result = curl_easy_perform(client.get());
+     if (result != CURLE_OK) {
++        span.failed();
+         throw std::runtime_error(path + " unavailable: " + curl_easy_strerror(result));
+     }
+     long status = 0;
+     curl_easy_getinfo(client.get(), CURLINFO_RESPONSE_CODE, &status);
++    span.status(status);
+     if (status < 200 || status >= 300) {
++        const auto error_payload = Json::parse(response, nullptr, false);
++        if (!error_payload.is_discarded()) {
++            span.body("http.response.body", error_payload);
++        }
+         throw std::runtime_error(path + " returned HTTP " + std::to_string(status));
+     }
+-    return Json::parse(response);
++    auto payload_response = Json::parse(response);
++    span.body("http.response.body", payload_response);
++    return payload_response;
+ }
+ 
+ struct Contact {
+@@ -411,20 +427,30 @@
+         std::cerr << "Could not initialize HTTP client\n";
+         return EXIT_FAILURE;
+     }
++    auto provider = telemetry::start();
+     Backend backend;
+     httplib::Server server;
+     server.set_payload_max_length(max_json_bytes);
+     auto add_route = [&](const char* path, const char* error, Json (Backend::*handle)(const Json&)) {
+-        server.Post(path, [&, error, handle](const httplib::Request& request, httplib::Response& response) {
++        server.Post(path, [&, path, error, handle](const httplib::Request& request, httplib::Response& response) {
++            telemetry::RequestSpan span(path, telemetry::otel::trace::SpanKind::kServer,
++                                        telemetry::extract(request.headers));
+             try {
+-                auto result = (backend.*handle)(Json::parse(request.body));
++                const auto input = Json::parse(request.body);
++                span.body("http.request.body", input);
++                auto result = (backend.*handle)(input);
++                span.body("http.response.body", result);
+                 response.set_content(result.dump(), "application/json");
+             } catch (const std::exception& reason) {
+                 response.status = 400;
+                 if (*error) {
+-                    response.set_content(Json{{"error", error}, {"message", reason.what()}}.dump(), "application/json");
++                    const auto payload = Json{{"error", error}, {"message", reason.what()}};
++                    const bool parse_error = dynamic_cast<const Json::parse_error*>(&reason) != nullptr;
++                    span.body("http.response.body", parse_error ? Json{{"error", error}} : payload);
++                    response.set_content(payload.dump(), "application/json");
+                 }
+             }
++            span.status(response.status == -1 ? 200 : response.status);
+         });
+     };
+     add_route("/api/flights/search", "Flight search failed", &Backend::search);
+@@ -432,6 +458,7 @@
+     add_route("/api/flights/orders/query", "Order query failed", &Backend::query);
+     add_route("/api/flights/payandissue", "", &Backend::pay);
+     const auto listening = server.listen("127.0.0.1", std::stoi(setting("SERVER_PORT", "8081")));
++    provider->Shutdown();
+     curl_global_cleanup();
+     return listening ? EXIT_SUCCESS : EXIT_FAILURE;
+ }
+--- a/docker/Dockerfile.classic-cpp
++++ b/docker/Dockerfile.classic-cpp
+@@ -1,19 +1,19 @@
+-FROM debian:bookworm-slim AS cpp-build
++FROM debian:trixie-slim AS cpp-build
+ RUN apt-get update \
+-    && apt-get install -y --no-install-recommends g++ libcpp-httplib-dev libcurl4-openssl-dev nlohmann-json3-dev pkg-config \
++    && apt-get install -y --no-install-recommends g++ libabsl-dev libcpp-httplib-dev libcurl4-openssl-dev nlohmann-json3-dev opentelemetry-cpp-dev=1.19.0-3 pkg-config \
+     && rm -rf /var/lib/apt/lists/*
+ WORKDIR /src
+-COPY services/travel-ota-cpp/main.cpp .
+-RUN g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread main.cpp -o /travel-ota $(pkg-config --cflags --libs cpp-httplib libcurl)
++COPY services/travel-ota-cpp/main.cpp services/travel-ota-cpp/telemetry.h .
++RUN g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread main.cpp -o /travel-ota $(pkg-config --cflags --libs cpp-httplib libcurl opentelemetry_trace opentelemetry_resources) -lopentelemetry_exporter_otlp_http
+ 
+ FROM golang:1.23-bookworm AS sandbox-build
+ WORKDIR /src
+ COPY services/ota-sandbox ./
+ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /ota-sandbox .
+ 
+-FROM debian:bookworm-slim
++FROM debian:trixie-slim
+ RUN apt-get update \
+-    && apt-get install -y --no-install-recommends ca-certificates curl libcpp-httplib0.11 nginx \
++    && apt-get install -y --no-install-recommends ca-certificates curl libcpp-httplib0.18 nginx opentelemetry-cpp=1.19.0-3 \
+     && rm -rf /var/lib/apt/lists/*
+ COPY --from=cpp-build /travel-ota /usr/local/bin/travel-ota
+ COPY --from=sandbox-build /ota-sandbox /usr/local/bin/ota-sandbox

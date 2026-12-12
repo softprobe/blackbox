@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-flavor="${1:?Usage: build.sh go|rust IMAGE}"
-image="${2:?Usage: build.sh go|rust IMAGE}"
+flavor="${1:?Usage: build.sh cpp|go|rust IMAGE}"
+image="${2:?Usage: build.sh cpp|go|rust IMAGE}"
 case "$flavor" in
+  cpp) telemetry_file=telemetry.h ;;
   go) telemetry_file=telemetry.go ;;
   rust) telemetry_file=telemetry.rs ;;
   *) printf 'Unsupported backend: %s\n' "$flavor" >&2; exit 2 ;;
