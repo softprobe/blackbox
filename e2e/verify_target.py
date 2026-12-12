@@ -70,12 +70,18 @@ def run_preflight(
     *,
     root_dir: Path,
     command_exists: Callable[[str], bool] = default_command_exists,
+    env: Mapping[str, str] | None = None,
 ) -> list[str]:
     errors: list[str] = []
-    commands = (target.get("preflight") or {}).get("commands") or []
-    for cmd in commands:
+    preflight = target.get("preflight") or {}
+    for cmd in preflight.get("commands") or []:
         if not command_exists(cmd):
             errors.append(f'Missing required command "{cmd}"')
+    environment = os.environ if env is None else env
+    for variable in preflight.get("file_environment") or []:
+        file_path = (root_dir / environment.get(variable, "")).resolve()
+        if not file_path.is_file():
+            errors.append(f'Missing artifact file in "{variable}"')
     runner_script = target["runner"]["script"]
     runner_path = (root_dir / runner_script).resolve()
     if not runner_path.exists():
@@ -162,7 +168,7 @@ def verify_target(
             ),
         }
 
-    preflight_errors = run_preflight(target, root_dir=resolved_root, command_exists=command_exists)
+    preflight_errors = run_preflight(target, root_dir=resolved_root, command_exists=command_exists, env=base_env)
     if preflight_errors:
         return {
             "targetId": target["id"],
@@ -237,6 +243,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     choice.add_argument("--all", action="store_true", help="Run every active target")
     parser.add_argument("--list", action="store_true", help="List registered targets")
     parser.add_argument("--dry-run", action="store_true", help="Run preflight checks only")
+    parser.add_argument("--targets-file", type=Path, help="Target manifest shared by the workspace")
     parser.add_argument(
         "--storage-mode",
         default=None,
@@ -285,7 +292,7 @@ def format_target_table(targets: list[Mapping[str, Any]]) -> str:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     root_dir = default_root_dir()
-    targets_path = root_dir / "e2e" / "targets.json"
+    targets_path = args.targets_file or root_dir / "e2e" / "targets.json"
 
     if args.all:
         targets = [target for target in load_targets(targets_path) if target["status"] == "active"]
