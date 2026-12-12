@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from contextlib import closing
 
 import pytest
 from playwright.sync_api import sync_playwright
@@ -13,6 +14,23 @@ from invariants import assert_graph_edge_geometry
 from runtime import BrowserSetup, browser_launch_options
 
 pytestmark = pytest.mark.e2e
+
+
+def _wait_for_explorer_session(
+    explorer_url: str, session_id: str, trace_ids: tuple[str, ...],
+) -> None:
+    # The session detail read uses the reduced summary window, which can lag committed spans.
+    expected = set(trace_ids)
+    deadline = time.monotonic() + 30.0
+    with closing(TheLakeClient(explorer_url, "")) as explorer:
+        while True:
+            missing = expected.difference(explorer.get_session_traces(session_id))
+            if not missing:
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(f"Explorer session {session_id} is missing traces {sorted(missing)}")
+            time.sleep(min(0.25, remaining))
 
 
 def _open_session_in_explorer(
@@ -68,6 +86,7 @@ def _open_session_in_explorer(
             )
             filter_trigger.click()
 
+            _wait_for_explorer_session(blackbox_env.explorer_url, session_id, trace_ids)
             session_link.click()
 
             trajectory_tab = page.get_by_role("tab", name="Trajectory")
