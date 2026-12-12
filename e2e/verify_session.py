@@ -97,7 +97,13 @@ def main() -> int:
     parser.add_argument("--from-airport")
     parser.add_argument("--to-airport")
     parser.add_argument("--expect-reasoning", action="store_true")
+    parser.add_argument(
+        "--expect-reasoning-span", action="store_true",
+        help="Require a dedicated Vercel reasoning span under its generating model",
+    )
     args = parser.parse_args()
+    if args.expect_reasoning_span and args.flavor != "vercel-ai":
+        parser.error("--expect-reasoning-span requires --flavor vercel-ai")
 
     if args.flavor == "classic":
         if args.journey_file is None:
@@ -130,6 +136,7 @@ def main() -> int:
             from_airport=args.from_airport,
             to_airport=args.to_airport,
             expect_reasoning=args.expect_reasoning,
+            expect_reasoning_span=args.expect_reasoning_span,
         )
 
     client = TheLakeClient(args.url, os.environ.get("BLACKBOX_API_KEY", ""))
@@ -140,7 +147,8 @@ def main() -> int:
     print(json.dumps({
         "image": image, "flavor": args.flavor, "session_id": session_id,
         "from": from_iso, "to": to_iso, "trace_ids": list(checked.traces),
-        "expect_reasoning": args.expect_reasoning, "errors": checked.errors,
+        "expect_reasoning": args.expect_reasoning, "expect_reasoning_span": args.expect_reasoning_span,
+        "errors": checked.errors,
     }))
     return int(bool(checked.errors))
 

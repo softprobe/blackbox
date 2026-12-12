@@ -11,7 +11,8 @@ from clients import TheLakeClient
 pytestmark = pytest.mark.unit
 
 
-def test_verifier_reads_recordings_from_replay_instead_of_trace_detail(monkeypatch, capsys):
+@pytest.mark.parametrize("expect_reasoning_span", [False, True])
+def test_verifier_reads_recordings_from_replay_instead_of_trace_detail(monkeypatch, capsys, expect_reasoning_span):
     calls = []
     business_span = {"trace_id": "business", "span_id": "api", "name": "POST /api/flights/book"}
     replay_span = {"trace_id": "replay-only", "span_id": "recording", "name": "softprobe.web.recording"}
@@ -29,6 +30,7 @@ def test_verifier_reads_recordings_from_replay_instead_of_trace_detail(monkeypat
     def verify(spans, traces, **kwargs):
         assert [span["trace_id"] for span in spans] == ["business", "replay-only"]
         assert list(traces) == ["business"]
+        assert kwargs["expect_reasoning_span"] is expect_reasoning_span
         return []
 
     monkeypatch.setattr(verify_session, "verify_agent_session", verify)
@@ -37,6 +39,7 @@ def test_verifier_reads_recordings_from_replay_instead_of_trace_detail(monkeypat
         "--session-id", "session-1", "--from", "2026-12-12T04:00:00Z",
         "--to", "2026-12-12T05:00:00Z", "--booking-id", "booking-1", "--confirmation", "ABC",
         "--from-airport", "LHR", "--to-airport", "CDG",
+        *(["--expect-reasoning-span"] if expect_reasoning_span else []),
     ])
     with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
         monkeypatch.setattr(verify_session, "TheLakeClient", lambda url, key: TheLakeClient(url, key, client=transport))

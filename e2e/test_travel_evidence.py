@@ -223,6 +223,37 @@ def test_agent_session_verifies_messages_tool_results_and_issuance(instrumentati
         "expect_reasoning": not native_openinference,
     }
     assert verify_agent_session(spans, traces, **kwargs) == []
+
+    if not native_openinference:
+        def verify_dedicated_reasoning():
+            committed = [span for trace in traces.values() for span in trace]
+            return verify_agent_session(committed, traces, **kwargs, expect_reasoning_span=True)
+
+        assert verify_dedicated_reasoning() == ["Missing committed Vercel reasoning span"]
+        reasoning = _span("messages", "summary", "travel-agent", "vercel-ai.generation.reasoning", "INTERNAL",
+                          parent="generation")
+        reasoning["attributes"].update({"sp.observation.type": "reasoning", "sp.output": '{"text":"Fare comparison"}'})
+        traces["messages"].append(reasoning)
+        assert verify_dedicated_reasoning() == []
+
+        traces["messages"].append({**reasoning, "span_id": "duplicate-summary"})
+        assert any("has 2 reasoning children" in error for error in verify_dedicated_reasoning())
+        traces["messages"].pop()
+        reasoning["parent_span_id"] = "missing-generation"
+        assert any("no generating model parent" in error for error in verify_dedicated_reasoning())
+        reasoning["parent_span_id"] = "agent"
+        assert any("no generating model parent" in error for error in verify_dedicated_reasoning())
+        reasoning["parent_span_id"] = "generation"
+        reasoning["trace_id"] = "pay"
+        assert any("no generating model parent" in error for error in verify_dedicated_reasoning())
+        reasoning["trace_id"] = "messages"
+        reasoning["attributes"]["session.id"] = "other-session"
+        assert any("no generating model parent" in error for error in verify_dedicated_reasoning())
+        reasoning["attributes"]["session.id"] = "session-1"
+        reasoning["attributes"]["sp.output"] = '{"text":" "}'
+        assert any("no nonempty text" in error for error in verify_dedicated_reasoning())
+        traces["messages"].remove(reasoning)
+
     duplicate = _span("pay", "duplicate", "travel-agent", "POST /api/sessions/{sid}/pay", "SERVER", parent="web")
     traces["pay"].append(duplicate)
     assert any("Expected one agent pay SERVER span, found 2" in error
