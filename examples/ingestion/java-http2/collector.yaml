@@ -1,0 +1,60 @@
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp/java:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  filter/demo_http:
+    error_mode: propagate
+    traces:
+      span:
+        - 'span.attributes["sp_category_type"] != "Servlet" and span.attributes["sp_category_type"] != "HttpClient"'
+        - 'not IsMatch(span.name, "(?:^| )/(?:api/flights/(?:search|book|payandissue|orders/query)|ndc/v21[.]3/ordercreate|v1/(?:payments/authorize|notifications/confirmation))$")'
+
+  transform/demo_http:
+    error_mode: propagate
+    trace_statements:
+      - context: span
+        statements:
+          - 'set(span.cache["request"], ParseJSON(span.attributes["sp_target_request_json"]))'
+          - 'set(span.cache["response"], ParseJSON(ParseJSON(span.attributes["sp_target_response_json"])["body"]))'
+          - 'set(span.cache["encoded_request"], span.cache["request"]["body"])'
+          - 'set(span.cache["request_body"], Decode(span.cache["encoded_request"], "base64")) where not IsMatch(span.cache["encoded_request"], "^[{]")'
+          - 'set(span.cache["request_body"], String(ParseJSON(span.cache["encoded_request"])["requestEntity"]["body"])) where IsMatch(span.cache["encoded_request"], "^[{]")'
+          - 'set(span.cache["response_body"], Decode(span.cache["response"]["content"], "base64")) where span.cache["response"]["content"] != nil'
+          - 'set(span.cache["response_body"], String(span.cache["response"]["body"])) where span.cache["response"]["body"] != nil'
+          - 'set(span.attributes["url.path"], ExtractPatterns(span.name, "(?:^| )(?P<path>/[^ ]+)$")["path"])'
+          - 'set(span.attributes["http.request.method"], span.cache["request"]["attributes"]["HttpMethod"])'
+          - 'set(span.attributes["network.protocol.version"], span.cache["response"]["protocolVersion"]) where span.cache["response"]["protocolVersion"] != nil'
+          - 'set(span.attributes["http.response.status_code"], Int(ExtractPatterns(span.cache["response"]["statusLine"], "^(?:HTTP/[0-9.]+ )?(?P<code>[0-9]{3})(?: |$)")["code"])) where span.cache["response"]["statusLine"] != nil'
+          - 'set(span.attributes["http.response.status_code"], 200) where span.cache["response"]["status"] != nil and span.cache["response"]["status"][1] == "OK"'
+          - 'set(span.cache["request_body"], String(ParseJSON(span.cache["request_body"], true))) where span.cache["request_body"] != nil and span.cache["request_body"] != ""'
+          - 'set(span.cache["response_body"], String(ParseJSON(span.cache["response_body"], true))) where span.cache["response_body"] != nil and span.cache["response_body"] != ""'
+          - >-
+            replace_pattern(span.cache["request_body"], "(\"(?:documentNumber|cardNumber|cvv)\"\\s*:\\s*)\"(?:\\\\.|[^\"\\\\])*\"", "$$1\"[REDACTED]\"")
+            where span.cache["request_body"] != nil
+          - >-
+            replace_pattern(span.cache["response_body"], "(\"(?:documentNumber|cardNumber|cvv)\"\\s*:\\s*)\"(?:\\\\.|[^\"\\\\])*\"", "$$1\"[REDACTED]\"")
+            where span.cache["response_body"] != nil
+          - 'set(span.attributes["http.request.body"], span.cache["request_body"]) where span.cache["request_body"] != nil'
+          - 'set(span.attributes["http.response.body"], span.cache["response_body"]) where span.cache["response_body"] != nil'
+          - 'keep_keys(span.attributes, ["http.request.method", "http.response.status_code", "http.request.body", "http.response.body", "url.path", "network.protocol.version"])'
+
+exporters:
+  otlp_http/blackbox:
+    traces_endpoint: ${env:BLACKBOX_TRACES_ENDPOINT}
+    headers:
+      Authorization: Bearer ${env:INGESTION_KEY}
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp/java]
+      processors: [filter/demo_http, transform/demo_http]
+      exporters: [otlp_http/blackbox]

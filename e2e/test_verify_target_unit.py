@@ -11,6 +11,7 @@ from verify_target import (
     default_root_dir,
     format_target_table,
     load_targets,
+    run_preflight,
     validate_target,
     verify_target,
 )
@@ -74,6 +75,19 @@ def test_fails_in_preflight_when_required_command_is_missing():
     assert verdict["status"] == "failed"
     assert verdict["failedStage"] == "preflight"
     assert 'Missing required command "docker"' in verdict["error"]
+
+
+def test_preflight_requires_the_configured_candidate_artifact(tmp_path):
+    artifact = tmp_path / "sp-agent.jar"
+    artifact.touch()
+    target = {
+        "preflight": {"file_environment": ["E2E_AGENT_JAR"]},
+        "runner": {"script": "e2e/verify_java_http2.py"},
+    }
+    assert run_preflight(target, root_dir=default_root_dir(), env={}) == [
+        'Missing artifact file in "E2E_AGENT_JAR"'
+    ]
+    assert run_preflight(target, root_dir=default_root_dir(), env={"E2E_AGENT_JAR": str(artifact)}) == []
 
 
 def test_propagates_runner_failure_and_passes_runner_success(tmp_path: Path):

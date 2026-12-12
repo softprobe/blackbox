@@ -10,9 +10,11 @@ from urllib.parse import urlsplit
 
 from invariants import _status_of, verify_capture_session_spans
 from travel_journey import (
-    BOOK, BROWSER_SERVICE, ISSUE, ORDER, PAY, PAYMENT_AUTH, REST_SERVICE, SEARCH,
-    BrowserJourneyResult,
+    BOOK, BROWSER_SERVICE, DOCUMENT_NUMBER, ISSUE, ORDER, PAY, PAYMENT_AUTH, REST_SERVICE, SEARCH,
+    BrowserJourneyResult, JourneyStep,
 )
+
+ORDER_CREATE = "/ndc/v21.3/ordercreate"
 
 NOISE_PATHS = {
     "/favicon.ico",
@@ -99,6 +101,55 @@ def _is_descendant(span: Mapping[str, Any], ancestor_id: str, by_id: Mapping[str
         seen.add(parent)
         parent = by_id.get(parent, {}).get("parent_span_id")
     return False
+
+
+def verify_http2_order_create(booking: JourneyStep, trace: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Check the stored HTTP/2 exchange against the browser's actual booking."""
+    clients = [
+        span for span in trace
+        if span.get("span_kind") == "CLIENT" and span_path(span) == ORDER_CREATE
+    ]
+    prefix = f"OrderCreate trace={booking.trace_id}"
+    if len(clients) != 1:
+        return [f"{prefix}: expected one client span, found {len(clients)}"]
+    span = clients[0]
+    prefix += f" span={span.get('span_id')}"
+    by_id = {item.get("span_id"): item for item in trace}
+    servers = [
+        item for item in trace
+        if item.get("service_name") == REST_SERVICE and item.get("span_kind") == "SERVER"
+        and span_path(item) == BOOK and _is_descendant(item, booking.browser_span_id, by_id)
+    ]
+    errors = []
+    if len(servers) != 1 or not _is_descendant(span, servers[0]["span_id"], by_id):
+        errors.append(f"{prefix}: client span is outside the browser and REST booking branch")
+    attrs = span.get("attributes") or {}
+    if span.get("trace_id") != booking.trace_id or span.get("service_name") != REST_SERVICE:
+        errors.append(f"{prefix}: client span belongs to a different booking trace or service")
+    if str(attrs.get("network.protocol.version")) not in {"2", "2.0"} or _status_of(span) != 200:
+        errors.append(f"{prefix}: expected a successful HTTP/2 response")
+
+    request = _body(span, "request")
+    response = _body(span, "response")
+    expected = {"IATA_OrderCreateRQ": {"Request": {}}}
+    if not _contains_fields(request, expected) or any(
+        not _contains_object(request, {ndc_field: booking.request_fields[web_field]})
+        for ndc_field, web_field in (("OfferRefID", "flightId"), ("OfferItemRefID", "fareId"))
+    ):
+        errors.append(f"{prefix}: request body lacks the selected offer and fare")
+    expected = {"IATA_OrderViewRS": {"Response": {"Order": {
+        "OrderID": booking.response_fields["bookingId"],
+        "BookingRefID": booking.response_fields["confirmationNumber"],
+    }}}}
+    if not _contains_fields(response, expected):
+        errors.append(f"{prefix}: response body lacks the returned order and confirmation")
+    leaked_document = DOCUMENT_NUMBER in json.dumps(attrs)
+    for direction, body in (("request", request), ("response", response)):
+        if not _contains_object(body, {"documentNumber": "[REDACTED]"}) or (
+            leaked_document or f"sp_target_{direction}_json" in attrs
+        ):
+            errors.append(f"{prefix}: {direction} document number is missing masking evidence")
+    return errors
 
 
 def verify_travel_session(
