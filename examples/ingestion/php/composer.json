@@ -1,0 +1,19 @@
+{
+    "name": "softprobe/travel-ota-php-capture",
+    "type": "project",
+    "require": {
+        "php": "^8.4",
+        "ext-opentelemetry": "1.5.0",
+        "guzzlehttp/guzzle": "7.18.0",
+        "open-telemetry/exporter-otlp": "1.7.0",
+        "open-telemetry/opentelemetry-auto-guzzle": "1.5.1",
+        "open-telemetry/opentelemetry-auto-slim": "1.5.1",
+        "open-telemetry/sdk": "1.19.0",
+        "php-http/guzzle7-adapter": "^1.1",
+        "slim/psr7": "1.8.2",
+        "slim/slim": "4.16.1"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
