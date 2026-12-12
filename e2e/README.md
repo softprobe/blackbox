@@ -47,7 +47,10 @@ trip with the documented module initialization and again with the HTML script
 and `data-softprobe-options`. Playwright adds the script to the test browser's
 documents and serves the npm package's UMD artifact at the versioned script
 URL. Both setups use synthetic traveler and payment values and the demo's
-default NDC service.
+default NDC service. In the module run, Playwright drops the response after
+Blackbox first accepts an order lookup telemetry packet and confirms that the browser
+resends the same bytes. The stored session check requires one copy of each
+span and retains the browser and backend order lookup payloads.
 
 To rehearse an airline simulator change, start the [simulator at the release-candidate commit](https://github.com/softprobe/sp-airline-ndc/tree/a7a7e5169b0fb5ba65e7ef6b5fc13733642ad3a7) with its local state and wait for `GET /health` to return HTTP 200. Make it reachable from the demo container and set `AIRLINE_NDC_BASE_URL` to that address with the `/ndc/v21.3` suffix. The same demo image and capture checks then run against the candidate simulator.
 

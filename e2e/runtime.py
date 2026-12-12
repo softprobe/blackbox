@@ -12,7 +12,8 @@ import subprocess
 import tempfile
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from hashlib import sha256
 from html import escape
 from pathlib import Path
 from functools import cache
@@ -26,6 +27,7 @@ from travel_journey import (
     BROWSER_SERVICE,
     CLASSIC_OTA_IMAGE,
     ISSUE,
+    ORDER,
     PAYMENT_AUTH,
     BrowserJourneyResult,
     SearchUnavailable,
@@ -401,6 +403,40 @@ def _install_html_recorder(
     context.route(re.compile(rf"^{re.escape(app_origin)}/[^/]+\.html(?:\?.*)?$"), inject_script)
 
 
+def _drop_order_export_acknowledgement(
+    context: BrowserContext, endpoint: str,
+) -> list[int]:
+    order_path = ORDER.encode()
+    accepted: list[int] = []
+    first_payload_hash: bytes | None = None
+
+    def intercept(route: Route) -> None:
+        nonlocal first_payload_hash
+        if route.request.method != "POST" or len(accepted) == 2:
+            route.continue_()
+            return
+        packet = route.request.post_data_buffer or b""
+        if order_path not in packet or b"softprobe.http.body.capture" not in packet:
+            route.continue_()
+            return
+        fingerprint = sha256(packet).digest()
+        if first_payload_hash is not None and fingerprint != first_payload_hash:
+            route.continue_()
+            return
+
+        response = route.fetch()
+        if response.ok:
+            accepted.append(response.status)
+            if first_payload_hash is None:
+                first_payload_hash = fingerprint
+                route.abort("connectionreset")
+                return
+        route.fulfill(response=response)
+
+    context.route(endpoint, intercept)
+    return accepted
+
+
 def run_browser_journey(
     demo_url: str,
     *,
@@ -409,6 +445,7 @@ def run_browser_journey(
     web_record_bundle: Path,
     html_assets: WebRecordAssets | None = None,
     export_statuses: list[int] | None = None,
+    exercise_otlp_retry: bool = False,
 ) -> BrowserJourneyResult:
     """Drive the complete Travel OTA journey with the real browser recorder."""
     from playwright.sync_api import sync_playwright
@@ -437,6 +474,11 @@ def run_browser_journey(
         try:
             for attempt in range(3):
                 context = browser.new_context(permissions=["local-network-access"])
+                accepted_exports = (
+                    _drop_order_export_acknowledgement(context, traces_endpoint)
+                    if exercise_otlp_retry
+                    else []
+                )
                 if html_assets is None:
                     context.add_init_script(script=init_script)
                 else:
@@ -464,7 +506,7 @@ def run_browser_journey(
                         "() => window.__softprobeSession?.uploadStatus === 'uploaded'",
                         timeout=45_000,
                     )
-                    return result
+                    return replace(result, otlp_order_export_statuses=tuple(accepted_exports))
                 finally:
                     context.close()
         finally:
