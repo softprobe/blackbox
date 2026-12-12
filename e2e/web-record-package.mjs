@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const npmCache = join(scriptDir, ".cache", "npm");
-const candidateRef = "04feaa7a6b8dd6b1bfa331b717a53af4aebc04c3";
+const candidateRef = "3d8058a571d316f6a08fa49ba73a5ce9f04e5182";
 
 function runCommand(command, args, options = {}, description = command) {
   return new Promise((resolvePromise, rejectPromise) => {

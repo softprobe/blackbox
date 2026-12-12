@@ -46,6 +46,7 @@ def test_session_ingest_correlates_spans_in_thelake(
     live_capture_runtime: LiveCaptureHandle,
     thelake_client: TheLakeClient,
     browser_setup: BrowserSetup,
+    storage_mode: str,
 ) -> None:
     journey = capture_classic_journey(browser_setup)
     sid = journey.session_id
@@ -81,6 +82,7 @@ def test_session_ingest_correlates_spans_in_thelake(
         "browser_setup": browser_setup,
         "sdk_version": live_capture_runtime.web_record_assets.version,
         "sdk_source": live_capture_runtime.web_record_assets.source,
+        "storage_mode": storage_mode,
         "session_id": sid,
         "from": journey.from_iso,
         "to": journey.to_iso,

@@ -135,13 +135,16 @@ def test_explorer_session_graph_geometry(
 
     captured_session = capture_classic_journey(browser_setup)
     sid = captured_session.session_id
+    trace_ids = tuple(step.trace_id for step in captured_session.steps)
+    expected_traces = set(trace_ids)
     spans = thelake_client.poll_session_spans(
         sid,
         predicate=lambda items: (
-            any("/api/flights/search" in str(s.get("name") or "") for s in items)
+            expected_traces.issubset(span.get("trace_id") for span in items)
+            and any("/api/flights/search" in str(s.get("name") or "") for s in items)
             and any("airshopping" in str(s.get("name") or "").lower() for s in items)
         ),
     )
     assert spans, f"Expected ingested spans for session {sid}"
 
-    _open_session_in_explorer(blackbox_env, sid, tuple(step.trace_id for step in captured_session.steps))
+    _open_session_in_explorer(blackbox_env, sid, trace_ids)
