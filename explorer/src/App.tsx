@@ -82,6 +82,7 @@ import {
   type TraceViewerMode,
 } from "./api";
 import {
+  DEFAULT_SESSION_RANGE,
   timeRangePartsFromValue,
   resolveTimeRangeSec,
   timeRangeValueFromParts,
@@ -110,16 +111,12 @@ import type { WorkspaceView } from "./auth/workspaceView";
 /** Workspace agents come from saved metadata plus observed `agent.name` telemetry. */
 async function loadAgentsForWorkspace(workspaceId: string): Promise<AgentRecord[]> {
   const config = loadConfig();
-  const [registered, telemetryNames, legacyTelemetryNames] = await Promise.all([
+  const bounds = resolveTimeRangeSec({ kind: "preset", key: DEFAULT_SESSION_RANGE });
+  const [registered, telemetryNames] = await Promise.all([
     fetchAgents(undefined, workspaceId),
-    listTempoTagValues(config, "agent.name").catch(() => [] as string[]),
-    listTempoTagValues(config, "sp.agent.name").catch(() => [] as string[]),
+    listTempoTagValues(config, "agent.name", bounds).catch(() => [] as string[]),
   ]);
-  const observedNames = new Set(
-    [...telemetryNames, ...legacyTelemetryNames]
-      .map((name) => name.trim())
-      .filter(Boolean),
-  );
+  const observedNames = new Set(telemetryNames.map((name) => name.trim()).filter(Boolean));
   const merged = registered.map((agent) =>
     observedNames.has(agent.name.trim()) && agent.capture !== "disconnected"
       ? { ...agent, capture: "receiving" as const }
@@ -427,20 +424,10 @@ export function App() {
         }
         if (selectedId !== selected.id) await persistSelectedWorkspaceId(selected.id);
         if (cancelled || generation !== authGeneration) return;
+        setAgents([]);
+        setAgentsLoadError(null);
         setWorkspace(selected);
-        try {
-          const list = await loadAgentsForWorkspace(selected.id);
-          if (cancelled || generation !== authGeneration) return;
-          setAgents(list);
-          setAgentsLoadError(null);
-          setShell("product");
-        } catch (err) {
-          if (cancelled || generation !== authGeneration) return;
-          // Failed fetch ≠ empty workspace — enter product and surface the error.
-          setAgents([]);
-          setAgentsLoadError(err instanceof Error ? err.message : String(err));
-          setShell("product");
-        }
+        setShell("product");
       } catch {
         if (!cancelled && generation === authGeneration) {
           setAvailableWorkspaces([]);
@@ -618,11 +605,11 @@ export function App() {
       立即改 filters 但不触发搜索,实时 filters 配旧游标会静默错数据 */
   const searchFiltersRef = useRef<SearchFilters | null>(null);
 
-  // Load connected Agents once product is ready (avoids 403 during signup).
+  // Discover Agents after opening the authenticated workspace.
   useEffect(() => {
     if (shell !== "product" || !workspace) return;
     let cancelled = false;
-    fetchAgents()
+    loadAgentsForWorkspace(workspace.id)
       .then((list) => {
         if (cancelled) return;
         setAgents(list);
@@ -1518,14 +1505,6 @@ export function App() {
           onExit={() => setShell("product")}
           onComplete={(destination) => {
             setShell("product");
-            void loadAgentsForWorkspace(workspace.id)
-              .then((list) => {
-                setAgents(list);
-                setAgentsLoadError(null);
-              })
-              .catch((err) => {
-                setAgentsLoadError(err instanceof Error ? err.message : String(err));
-              });
             goToTab(destination === "findings" ? "findings" : "agents", "replace");
           }}
           onAgentSaved={async (newAgent) => {
