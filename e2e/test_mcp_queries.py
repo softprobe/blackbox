@@ -98,6 +98,14 @@ def test_mcp_queries_match_ingested_session(
 
     mcp_spans = mcp_client.get_session_spans(sid)
     assert mcp_spans, f"MCP get_session_spans returned empty for {sid}"
+
+    action_text = mcp_client.call_tool("get_session_semantic_actions", {"session_id": sid, "format": "text"})
+    assert isinstance(action_text, str)
+    assert action_text.startswith(f"Session: {sid}")
+    assert "[FLOW 1]" in action_text and "-> trace " in action_text
+    assert "get_trace(trace_id)" in action_text
+    structured_actions = mcp_client.call_tool("get_session_semantic_actions", {"session_id": sid, "format": "json"})
+    assert structured_actions["session_id"] == sid and structured_actions["actions"]
     assert any(
         (span.get("session_id") or (span.get("attributes") or {}).get("session.id")) == sid
         for span in mcp_spans
