@@ -471,7 +471,9 @@ export function ProductSessionDetailView({
     if (viewMode === "replay" && recordingProbe === "no") onViewModeChange("trajectory");
   }, [viewMode, recordingProbe, onViewModeChange]);
 
-  const viewModes = SESSION_VIEW_MODES.filter((mode) => mode !== "replay" || recordingProbe === "yes");
+  const viewModes = SESSION_VIEW_MODES.filter(
+    (mode) => mode !== "trace" && mode !== "evidence" && (mode !== "replay" || recordingProbe === "yes"),
+  );
 
   const finding =
     published.find((item) => item.id === selectedFindingId) ?? published[0] ?? null;

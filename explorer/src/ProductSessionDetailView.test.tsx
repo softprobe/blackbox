@@ -15,6 +15,26 @@ describe("ProductSessionDetailView mobile badges and export surface removal", ()
     scores: [],
   };
 
+  it("shows the session view tabs without Trace or Evidence", () => {
+    const html = renderToStaticMarkup(
+      <ProductSessionDetailView
+        session={baseSession}
+        spans={[]}
+        findings={{}}
+        onSelectFinding={vi.fn()}
+        onFindingUpdated={vi.fn()}
+        workspaceId="ws-123"
+        onSelectStep={vi.fn()}
+        onViewModeChange={vi.fn()}
+        onBack={vi.fn()}
+        onFindingPublished={vi.fn()}
+      />,
+    );
+    expect(html).toContain('role="tab" aria-selected="true" class="btn small active">Trajectory</button>');
+    expect(html).toContain('role="tab" aria-selected="false" class="btn small">Graph</button>');
+    expect(html).not.toMatch(/role="tab"[^>]*>\s*(Trace|Evidence)<\/button>/);
+  });
+
   it("renders iOS/Android and Host Agent/OTel SDK badges for mobile ui_action sessions without any static Generate E2E test button", () => {
     const webUiSpan: SpanDetail = {
       trace_id: "11111111111111111111111111111111",

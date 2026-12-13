@@ -97,18 +97,31 @@ pub fn encrypt_v1_aes_gcm(plaintext: &str, secret: &str) -> Result<String> {
     ))
 }
 
+/// Read the native v1 format and Explorer's legacy base64-packed WebCrypto format.
 pub fn decrypt_v1_aes_gcm(ciphertext: &str, secret: &str) -> Result<String> {
-    let mut parts = ciphertext.split(':');
-    let version = parts.next().unwrap_or("");
-    let iv_b64 = parts.next().unwrap_or("");
-    let body_b64 = parts.next().unwrap_or("");
-    if version != "v1" || iv_b64.is_empty() || body_b64.is_empty() || parts.next().is_some() {
-        bail!("invalid v1 ciphertext format");
-    }
-    let iv_bytes = decode_base64_any(iv_b64)?;
-    let sealed = decode_base64_any(body_b64)?;
     let key_bytes = sha256_bytes(secret.as_bytes());
-    let plain = aes_256_gcm_open(&key_bytes, &iv_bytes, &sealed)?;
+    let plain = match ciphertext.strip_prefix("v1:") {
+        Some(payload) => {
+            let (iv, body) = payload
+                .split_once(':')
+                .ok_or_else(|| anyhow!("invalid v1 ciphertext format"))?;
+            aes_256_gcm_open(
+                &key_bytes,
+                &decode_base64_any(iv)?,
+                &decode_base64_any(body)?,
+            )?
+        }
+        None => {
+            let packed = STANDARD
+                .decode(ciphertext)
+                .map_err(|_| anyhow!("invalid legacy ciphertext format"))?;
+            if packed.len() < NONCE_LEN + AES_256_GCM.tag_len() {
+                bail!("legacy ciphertext too short");
+            }
+            let (iv, body) = packed.split_at(NONCE_LEN);
+            aes_256_gcm_open(&key_bytes, iv, body)?
+        }
+    };
     String::from_utf8(plain).map_err(|e| anyhow!("invalid UTF-8 plaintext: {e}"))
 }
 
@@ -497,6 +510,17 @@ mod tests {
             "{\"code\":\"123\"}"
         );
         assert!(decrypt_sp1_aes_gcm(&encrypted_sp1, "wrong-secret").is_err());
+    }
+
+    #[test]
+    fn decrypts_existing_explorer_secret_format() {
+        let fixture =
+            "AAECAwQFBgcICQoLMrf8e/fkXPmUzloIZMRfbGV7xhinjIx3ausLTpkP4qHrppV44VlI5ysjGd0WgQ==";
+        assert_eq!(
+            decrypt_v1_aes_gcm(fixture, "fixture-encryption-secret").unwrap(),
+            "spk_existing_workspace_fixture"
+        );
+        assert!(decrypt_v1_aes_gcm(fixture, "wrong-secret").is_err());
     }
 
     #[test]
