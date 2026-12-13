@@ -1913,14 +1913,7 @@ pub async fn execute_mcp_tool(
                 )
             } else {
                 let text = format_semantic_actions_timeline(sid, &actions, &trace_summaries);
-                (
-                    true,
-                    json!({
-                        "session_id": sid,
-                        "timeline": text,
-                        "actions": actions,
-                    }),
-                )
+                (true, Value::String(text))
             }
         }
         "list_lisa_instances" => {

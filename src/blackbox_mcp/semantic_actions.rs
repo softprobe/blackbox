@@ -365,14 +365,22 @@ pub fn format_semantic_actions_timeline(
     trace_summaries: &HashMap<String, Value>,
 ) -> String {
     let mut lines = vec![format!(
-        "Session `{session_id}` semantic actions ({} total):",
+        "Session: {session_id} | Actions: {}",
         actions.len()
     )];
+    let mut flow = 1;
+    let mut starts_flow = true;
     for (i, act) in actions.iter().enumerate() {
+        if starts_flow {
+            lines.push(String::new());
+            lines.push(format!("[FLOW {flow}]"));
+            flow += 1;
+        }
         let kind = act.get("kind").and_then(Value::as_str).unwrap_or("action");
         let ts = act.get("startedAt").and_then(Value::as_str).unwrap_or("");
         let target = act
             .get("target")
+            .or_else(|| act.pointer("/verb/target"))
             .and_then(|t| {
                 t.get("accessibleName")
                     .or_else(|| t.get("text"))
@@ -385,36 +393,28 @@ pub fn format_semantic_actions_timeline(
                     .and_then(Value::as_str)
             })
             .unwrap_or("");
-        let traces_str = act
-            .get("causedTraceIds")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(|tid| {
-                        if let Some(sum) = trace_summaries.get(tid) {
-                            let root = sum
-                                .get("rootName")
-                                .and_then(Value::as_str)
-                                .unwrap_or("trace");
-                            format!("{tid} ({root})")
-                        } else {
-                            tid.to_string()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default();
         let mut line = format!("{}. [{ts}] {kind}", i + 1);
         if !target.is_empty() {
             line.push_str(&format!(" -> {target}"));
         }
-        if !traces_str.is_empty() {
-            line.push_str(&format!(" | traces: {traces_str}"));
-        }
         lines.push(line);
+        if let Some(ids) = act.get("causedTraceIds").and_then(Value::as_array) {
+            for trace_id in ids.iter().filter_map(Value::as_str) {
+                let trace = match trace_summaries
+                    .get(trace_id)
+                    .and_then(|s| s["rootName"].as_str())
+                {
+                    Some(root) => format!("     -> trace {trace_id} ({root})"),
+                    None => format!("     -> trace {trace_id}"),
+                };
+                lines.push(trace);
+            }
+        }
+        starts_flow =
+            act["endPath"] == "/" && act["startPath"].as_str().is_some_and(|path| path != "/");
     }
+    lines.push(String::new());
+    lines.push("Hint: Call get_trace(trace_id) to inspect full request/response payloads.".into());
     lines.join("\n")
 }
 
@@ -475,8 +475,10 @@ mod tests {
         let mut summaries = HashMap::new();
         summaries.insert("t-api".to_string(), json!({ "rootName": "GET /hotels" }));
         let timeline = format_semantic_actions_timeline("sess-1", &actions, &summaries);
-        assert!(timeline.contains("sess-1"));
-        assert!(timeline.contains("t-api (GET /hotels)"));
+        assert!(timeline.starts_with("Session: sess-1"));
+        assert!(timeline.contains("[FLOW 1]"));
+        assert!(timeline.contains("-> trace t-api (GET /hotels)"));
+        assert!(timeline.contains("get_trace(trace_id)"));
         assert!(timeline.contains("http://127.0.0.1:8080/api/search"));
     }
 }

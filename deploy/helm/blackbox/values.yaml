@@ -2,9 +2,23 @@ image:
   repository: softprobe/blackbox
   # Set to the tag of a Blackbox image available to the cluster.
   tag: ""
+  digest: ""
   pullPolicy: IfNotPresent
 
 topology: all
+
+serviceAccountName: ""
+extraEnv: []
+extraVolumes: []
+extraVolumeMounts: []
+
+listeners:
+  unified: 0
+  thelake: 0
+  otlpGrpc: false
+
+# Additional Blackbox runtime configuration.
+config: {}
 
 catalog:
   type: sqlite
@@ -31,6 +45,7 @@ persistence:
 auth:
   mode: local
   existingSecret: ""
+  secretKeys: []
 
 roles:
   all:
