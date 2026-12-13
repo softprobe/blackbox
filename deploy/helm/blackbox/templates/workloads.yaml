@@ -12,6 +12,17 @@
     {{- $name := ternary $base (printf "%s-%s" $base $role) (eq $role "all") }}
     {{- $labels := include "blackbox.selector" (dict "root" $root "role" $role) }}
     {{- $ui := has $role (list "all" "query") }}
+    {{- $listeners := $root.Values.listeners }}
+    {{- $unified := and $ui (ne (int $listeners.unified) 0) }}
+    {{- $thelake := and (has $role (list "all" "query" "ingest")) (ne (int $listeners.thelake) 0) }}
+    {{- $httpPorts := list }}
+    {{- if $unified }}
+      {{- $httpPorts = append $httpPorts (dict "name" "unified" "port" $listeners.unified) }}
+    {{- end }}
+    {{- if $thelake }}
+      {{- $httpPorts = append $httpPorts (dict "name" "thelake" "port" $listeners.thelake) }}
+    {{- end }}
+    {{- $grpc := and $listeners.otlpGrpc (has $role (list "all" "ingest")) }}
     {{- $runtimeRoles := ternary "query,admin,mcp,ui" $role (eq $role "query") }}
 ---
 apiVersion: apps/v1
@@ -22,13 +33,9 @@ metadata:
     {{- $labels | nindent 4 }}
 spec:
   replicas: {{ $workload.replicas }}
-  {{- if and $volume (ne $root.Values.persistence.accessMode "ReadWriteMany") }}
+  {{- $recreate := or (not $postgres) (and (ne $volume "") (ne $root.Values.persistence.accessMode "ReadWriteMany")) }}
   strategy:
-    type: Recreate
-  {{- else if not $postgres }}
-  strategy:
-    type: Recreate
-  {{- end }}
+    type: {{ ternary "Recreate" (default "RollingUpdate" $workload.strategy) $recreate }}
   selector:
     matchLabels:
       {{- $labels | nindent 6 }}
@@ -40,6 +47,9 @@ spec:
         checksum/config: {{ include (print $root.Template.BasePath "/configmap.yaml") $root | sha256sum }}
     spec:
       automountServiceAccountToken: false
+      {{- with $root.Values.serviceAccountName }}
+      serviceAccountName: {{ . | quote }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -49,7 +59,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: blackbox
-          image: {{ printf "%s:%s" $root.Values.image.repository $root.Values.image.tag | quote }}
+          {{- $image := $root.Values.image }}
+          image: {{ ternary (printf "%s@%s" $image.repository $image.digest) (printf "%s:%s" $image.repository $image.tag) (ne $image.digest "") | quote }}
           imagePullPolicy: {{ $root.Values.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
@@ -74,10 +85,18 @@ spec:
           ports:
             - name: http
               containerPort: 8090
-          {{- with $root.Values.auth.existingSecret }}
+            {{- range $httpPorts }}
+            - name: {{ .name }}
+              containerPort: {{ .port }}
+            {{- end }}
+            {{- if $grpc }}
+            - name: otlp-grpc
+              containerPort: 4317
+            {{- end }}
+          {{- if and $root.Values.auth.existingSecret (not $root.Values.auth.secretKeys) }}
           envFrom:
             - secretRef:
-                name: {{ . | quote }}
+                name: {{ $root.Values.auth.existingSecret | quote }}
           {{- end }}
           env:
             - name: CONFIG_FILE
@@ -85,13 +104,27 @@ spec:
             - name: AUTH_MODE
               value: {{ $root.Values.auth.mode | quote }}
             - name: SOFTPROBE_LISTEN_ADDR
-              value: {{ ternary "off" "0.0.0.0:8090" $ui | quote }}
+              value: {{ ternary (ternary (printf "0.0.0.0:%d" (int $listeners.unified)) "off" $unified) "0.0.0.0:8090" $ui | quote }}
             - name: SOFTPROBE_BLACKBOX_UI_LISTEN_ADDR
               value: {{ ternary "0.0.0.0:8090" "off" $ui | quote }}
             - name: SOFTPROBE_THELAKE_LISTEN_ADDR
-              value: "off"
+              value: {{ ternary (printf "0.0.0.0:%d" (int $listeners.thelake)) "off" $thelake | quote }}
             - name: SOFTPROBE_GRPC_DISABLE
-              value: "1"
+              value: {{ ternary "0" "1" $grpc | quote }}
+          {{- if $grpc }}
+            - name: OTEL_GRPC_PORT
+              value: "4317"
+          {{- end }}
+          {{- range $root.Values.auth.secretKeys }}
+            - name: {{ . | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $root.Values.auth.existingSecret | quote }}
+                  key: {{ . | quote }}
+          {{- end }}
+          {{- with $root.Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- with $root.Values.storage.existingSecret }}
             {{- $secret := . }}
             {{- $storage := $root.Values.storage.type }}
@@ -124,6 +157,9 @@ spec:
             {{- if $volume }}
             - name: data
               mountPath: /var/lib/blackbox
+            {{- end }}
+            {{- with $root.Values.extraVolumeMounts }}
+              {{- toYaml . | nindent 12 }}
             {{- end }}
           startupProbe:
             httpGet:
@@ -163,6 +199,9 @@ spec:
           persistentVolumeClaim:
             claimName: {{ default (printf "%s-data" $base) $root.Values.persistence.existingClaim | quote }}
         {{- end }}
+        {{- with $root.Values.extraVolumes }}
+          {{- toYaml . | nindent 8 }}
+        {{- end }}
     {{- if or $ui (eq $role "ingest") }}
 ---
 apiVersion: v1
@@ -178,6 +217,16 @@ spec:
     - name: http
       port: 8090
       targetPort: http
+    {{- range $httpPorts }}
+    - name: {{ .name }}
+      port: {{ .port }}
+      targetPort: {{ .name }}
+    {{- end }}
+    {{- if $grpc }}
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
+    {{- end }}
     {{- end }}
   {{- end }}
 {{- end }}

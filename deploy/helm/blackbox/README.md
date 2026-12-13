@@ -2,7 +2,7 @@
 
 This chart runs the Blackbox server with the built-in Explorer and HTTP MCP. The default install runs one pod with a SQLite catalog and Parquet on a persistent volume. PostgreSQL supports one combined workload or independent query, ingest, maintenance, and session-summary Deployments.
 
-Use an image built from the Blackbox release source with `make image IMAGE=softprobe/blackbox:local` or load the tested image from [Blackbox CI](https://github.com/softprobe/blackbox/actions/workflows/ci.yml). Make that image available to the cluster before installing the chart. For kind, use `kind load docker-image softprobe/blackbox:local` after a local build.
+Use an image built from the Blackbox release source with `make image IMAGE=softprobe/blackbox:local` or load the tested image from [Blackbox CI](https://github.com/softprobe/blackbox/actions/workflows/ci.yml). Make that image available to the cluster before installing the chart. For an immutable deployment, supply `image.digest` as `sha256:…` in place of `image.tag`. For kind, use `kind load docker-image softprobe/blackbox:local` after a local build.
 
 ```sh
 helm upgrade --install blackbox deploy/helm/blackbox \
@@ -73,6 +73,14 @@ SQLite always keeps its catalog on the PVC, including with object storage. The c
 ## Access
 
 Services use ClusterIP. The default `auth.mode: local` gives anyone who can reach the Services access to its single workspace. For team access, configure `auth.mode: supabase`, supply the server’s Supabase environment variables through `auth.existingSecret`, and publish the query and ingest endpoints over HTTPS. Use the same auth settings across every role and configure `EXPLORER_PUBLIC_URL` for the query endpoint. See [Self-host Blackbox](https://docs.softprobe.ai/en/blackbox/self-hosting).
+
+## Existing hosted deployments
+
+The chart takes a Kubernetes service account name in `serviceAccountName` and existing volumes and mounts in `extraVolumes` and `extraVolumeMounts`. Mount a retained policy uploads claim and set `POLICY_SOURCE_UPLOAD_DIR` in `extraEnv` to keep policy attachments across upgrades. With a single replica and a single-writer volume, set `roles.all.strategy: Recreate`. Put deployment-specific URLs and integration settings in `extraEnv`. Use Secret key references for credentials, or list the keys to import from `auth.existingSecret` with `auth.secretKeys`.
+
+The main HTTP port is 8090. Set `listeners.unified` and `listeners.thelake` to keep those additional HTTP listeners on specific ports. Enable `listeners.otlpGrpc` for OTLP/gRPC on port 4317 in the combined or ingest workload. Existing Ingresses can forward to the chart Service's `http`, `unified`, or `thelake` named ports.
+
+To attach an existing catalog and warehouse, use their PostgreSQL schema, catalog alias, storage prefix, workspace scope and inlining settings. Keep the existing storage location when upgrading. Change runtime settings such as `query.max_connections`, `maintenance.enabled` or `ingest.flush_interval_seconds` through `config`. The chart still derives the catalog connection and warehouse path from `catalog` and `storage`.
 
 ## Verify an installation
 
