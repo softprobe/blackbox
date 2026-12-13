@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::postgres::{PgPoolOptions, PgRow};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
 use sqlx::types::Json;
 use sqlx::{Executor, PgPool, Row};
 use uuid::Uuid;
@@ -342,19 +342,40 @@ impl GatewayRepository {
         schema: &str,
         max_connections: u32,
     ) -> Result<Self> {
+        Self::connect_and_migrate_with_options(
+            parse_pg_connect_options(dsn)?,
+            schema,
+            max_connections,
+        )
+        .await
+    }
+
+    async fn connect_and_migrate_with_options(
+        connect_opts: PgConnectOptions,
+        schema: &str,
+        max_connections: u32,
+    ) -> Result<Self> {
         let schema = validate_pg_schema_ident(schema)?;
-        let connect_opts = parse_pg_connect_options(dsn)?;
 
         let bootstrap_pool = PgPoolOptions::new()
             .max_connections(1)
             .connect_with(connect_opts.clone())
             .await
             .context("connect gateway PostgreSQL bootstrap pool")?;
-        let create_schema_sql = sql::CREATE_SCHEMA.replace("{{schema}}", &schema);
-        bootstrap_pool
-            .execute(create_schema_sql.as_str())
-            .await
-            .context("create gateway PostgreSQL schema")?;
+        let schema_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)",
+        )
+        .bind(&schema)
+        .fetch_one(&bootstrap_pool)
+        .await
+        .context("find gateway PostgreSQL schema")?;
+        if !schema_exists {
+            let create_schema_sql = sql::CREATE_SCHEMA.replace("{{schema}}", &schema);
+            bootstrap_pool
+                .execute(create_schema_sql.as_str())
+                .await
+                .context("create gateway PostgreSQL schema")?;
+        }
         bootstrap_pool.close().await;
 
         let search_path_sql = sql::SET_SEARCH_PATH.replace("{{schema}}", &schema);
@@ -2225,6 +2246,57 @@ mod tests {
         }
         "host=127.0.0.1 port=5432 user=ducklake password=ducklake dbname=ducklake sslmode=disable"
             .to_string()
+    }
+
+    #[tokio::test]
+    async fn gateway_repo_migrates_existing_schema_without_database_create_privilege() {
+        let dsn = test_pg_dsn();
+        let options = parse_pg_connect_options(&dsn).unwrap();
+        let admin = PgPoolOptions::new()
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        let role = format!("gateway_{}", Uuid::new_v4().simple());
+        let schema = format!("{role}_schema");
+        let password = Uuid::new_v4().simple().to_string();
+        admin
+            .execute(format!("CREATE ROLE {role} LOGIN PASSWORD '{password}'").as_str())
+            .await
+            .unwrap();
+        admin
+            .execute(format!("CREATE SCHEMA {schema} AUTHORIZATION {role}").as_str())
+            .await
+            .unwrap();
+        let result = GatewayRepository::connect_and_migrate_with_options(
+            options.username(&role).password(&password),
+            &schema,
+            1,
+        )
+        .await;
+        let verification = match result {
+            Ok(repo) => {
+                let privileges = sqlx::query_as::<_, (bool, bool)>(
+                    "SELECT has_database_privilege(current_database(), 'CREATE'), to_regclass('workspaces') IS NOT NULL",
+                )
+                .fetch_one(repo.pool())
+                .await;
+                repo.pool().close().await;
+                privileges.map_err(anyhow::Error::from)
+            }
+            Err(error) => Err(error),
+        };
+        admin
+            .execute(format!("DROP SCHEMA {schema} CASCADE").as_str())
+            .await
+            .unwrap();
+        admin
+            .execute(format!("DROP ROLE {role}").as_str())
+            .await
+            .unwrap();
+        assert_eq!(
+            verification.expect("connect to the existing schema"),
+            (false, true)
+        );
     }
 
     #[tokio::test]
