@@ -1,4 +1,5 @@
 import { FormEvent, useState, useEffect } from "react";
+import { stashPendingAuthEvent, trackWorkspaceCreated } from "./analytics";
 import {
   authCallbackUrl,
   continueWithEmailPassword,
@@ -98,7 +99,8 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
     }
     setBusy(true);
     try {
-      await continueWithEmailPassword(email.trim(), password, utmParams);
+      const outcome = await continueWithEmailPassword(email.trim(), password, utmParams);
+      stashPendingAuthEvent(outcome, "email");
       window.location.assign(inviteRedirect || authCallbackUrl());
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -116,6 +118,7 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
     setBusy(true);
     try {
       const created = await createWorkspace(workspaceName.trim());
+      trackWorkspaceCreated();
       setWorkspace(created);
       await persistSelectedWorkspaceId(created.id);
       setStage("ready");

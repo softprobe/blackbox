@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { trackAgentCreated, trackFirstTraceReceived } from "./analytics";
 import {
   loadConfig,
   getSession,
@@ -216,6 +217,7 @@ export function useAgentConnectFlow({
       };
       setCreatedAgent(savedAgent);
       await onAgentSaved(savedAgent);
+      trackAgentCreated({ framework, environment: softprobeEnvironment });
       return savedAgent;
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : String(err));
@@ -269,6 +271,12 @@ export function useAgentConnectFlow({
           const evidence = hasBlackboxSessionEvidence(activeFramework, session);
           if (evidence.verified) {
             setVerifyStatus("verified");
+            trackFirstTraceReceived({
+              workspaceId,
+              agentId,
+              framework: activeFramework,
+              environment: softprobeEnvironment,
+            });
             return true;
           }
           missingEvidence = evidence.missing;
