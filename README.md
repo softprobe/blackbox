@@ -90,6 +90,14 @@ The native archive includes the signed DuckDB extensions for SQLite and local Pa
 
 The [Explorer SPA and telemetry contracts](explorer/) live in this repository. For frontend development, run `pnpm install --frozen-lockfile` and `pnpm dev` in `explorer/` with a local Blackbox server on port 8090. Use `pnpm typecheck` and `pnpm test` for frontend checks, then run `make e2e` at the repository root to verify the embedded UI in the Blackbox image.
 
+### Install SDKs on disconnected Linux hosts
+
+On a connected machine, download the native archive for your server and `blackbox-offline-sdks-linux.tar.gz` from the same Blackbox release. Verify each archive against its `.sha256` file before transferring it. Start the server from its native archive with `bin/blackbox up`. Extract the SDK archive on the agent machines or serve the extracted `offline/` directory from your intranet mirror.
+
+The SDK archive includes npm tarballs with bundled runtime dependencies, Python 3.10–3.12 wheels, and verified OpenTelemetry OBI archives for Linux amd64 and arm64. Install a JavaScript SDK with `npm install --offline ./softprobe-js-packages/<package>.tgz` or the Python SDK with `python -m pip install --no-index --find-links ./softprobe-py-wheels 'softprobe[langchain]' opentelemetry-exporter-otlp-proto-grpc` after unpacking the corresponding archive under `offline/`. Bring the framework and other application dependencies with your application. Point the SDK's OTLP exporter at the Blackbox server on your network.
+
+For zero-code capture, extract `obi` from the archive for the agent host and point `SP_OBI_BIN` at that executable when you run `blackbox run --agent obi --offline`.
+
 ## Verification
 
 `make test` runs the Rust suite. On Linux, `make e2e` builds the Blackbox image and runs the [capture suite](e2e/) against all three supported storage and workspace configurations. Use `make e2e STORAGE_MODE=postgres-shared` to run one mode or set `BLACKBOX_IMAGE` to test a specific image.
