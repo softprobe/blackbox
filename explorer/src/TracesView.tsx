@@ -2,6 +2,10 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "
 import type { AgentRecord } from "./productData";
 import type { TimeRangeValue } from "./sessionRange";
 import {
+  queryExplicitlyReferencesReplay,
+  type ReplayTrafficFilter,
+} from "./spUnifiedTrace";
+import {
   composeTraceQlQuery,
   decomposeTraceQlQuery,
   isTraceIdHex,
@@ -9,6 +13,7 @@ import {
   type TempoSearchSummary,
   type TraceChipFilters,
 } from "./tempoApi";
+import { useT } from "./i18n";
 import { TimeRangePicker } from "./TimeRangePicker";
 
 type SortDirection = "ascending" | "descending";
@@ -58,6 +63,7 @@ const TracesResultsTable = memo(
     onOpenTrace,
     onOpenSession,
   }: TracesResultsTableProps) {
+    const t = useT();
     const captionId = useId();
     const tableRef = useRef<HTMLTableElement>(null);
     const tbodyRef = useRef<HTMLTableSectionElement>(null);
@@ -138,25 +144,25 @@ const TracesResultsTable = memo(
           </caption>
           <thead>
             <tr>
-              <th scope="col">Trace &amp; root operation</th>
+              <th scope="col">{t("trc.colTraceOp")}</th>
               <th scope="col" data-sort-col="service" data-type="text">
                 <button
                   type="button"
                   className="traces-sort-btn"
-                  onClick={(e) => handleHeaderSort(e.currentTarget, "Services")}
+                  onClick={(e) => handleHeaderSort(e.currentTarget, t("trc.colServices"))}
                 >
-                  Services
+                  {t("trc.colServices")}
                   <span className="traces-sort-icon" aria-hidden="true" />
                 </button>
               </th>
-              <th scope="col">Session correlation</th>
+              <th scope="col">{t("trc.colSession")}</th>
               <th scope="col" data-sort-col="spans" data-type="number">
                 <button
                   type="button"
                   className="traces-sort-btn"
-                  onClick={(e) => handleHeaderSort(e.currentTarget, "Spans")}
+                  onClick={(e) => handleHeaderSort(e.currentTarget, t("trc.colSpans"))}
                 >
-                  Spans
+                  {t("trc.colSpans")}
                   <span className="traces-sort-icon" aria-hidden="true" />
                 </button>
               </th>
@@ -164,9 +170,9 @@ const TracesResultsTable = memo(
                 <button
                   type="button"
                   className="traces-sort-btn"
-                  onClick={(e) => handleHeaderSort(e.currentTarget, "Duration")}
+                  onClick={(e) => handleHeaderSort(e.currentTarget, t("trc.colDuration"))}
                 >
-                  Duration
+                  {t("trc.colDuration")}
                   <span className="traces-sort-icon" aria-hidden="true" />
                 </button>
               </th>
@@ -179,9 +185,9 @@ const TracesResultsTable = memo(
                 <button
                   type="button"
                   className="traces-sort-btn"
-                  onClick={(e) => handleHeaderSort(e.currentTarget, "Timestamp")}
+                  onClick={(e) => handleHeaderSort(e.currentTarget, t("trc.colTimestamp"))}
                 >
-                  Timestamp
+                  {t("trc.colTimestamp")}
                   <span className="traces-sort-icon" aria-hidden="true" />
                 </button>
               </th>
@@ -209,6 +215,21 @@ const TracesResultsTable = memo(
                       <span className="traces-op-title">
                         <span className="traces-svc-badge">{item.rootServiceName}</span>
                         <span className="traces-op-name">{item.rootTraceName}</span>
+                        {item.isReplay ? (
+                          <span
+                            className="traces-badge traces-badge--replay"
+                            title={
+                              [
+                                item.spMode ? `mode=${item.spMode}` : null,
+                                item.replayId ? `rid=${item.replayId}` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ") || "Arex replay trace"
+                            }
+                          >
+                            {t("trc.replay")}
+                          </span>
+                        ) : null}
                         {item.errorCount > 0 ? (
                           <span className="tag danger">{item.errorCount} err</span>
                         ) : null}
@@ -216,7 +237,7 @@ const TracesResultsTable = memo(
                       <span className="traces-id-line mono">{item.traceId.slice(0, 16)}…</span>
                     </button>
                   </th>
-                  <td data-label="Services" data-value={item.rootServiceName}>
+                  <td data-label={t("trc.colServices")} data-value={item.rootServiceName}>
                     <div className="traces-service-pills">
                       {item.services.map((svc) => (
                         <span
@@ -228,7 +249,7 @@ const TracesResultsTable = memo(
                       ))}
                     </div>
                   </td>
-                  <td data-label="Session">
+                  <td data-label={t("trc.session")}>
                     {sessionId ? (
                       <button
                         type="button"
@@ -239,16 +260,16 @@ const TracesResultsTable = memo(
                       </button>
                     ) : item.orphanParentSpanId ? (
                       <span className="traces-badge traces-badge--orphan">
-                        Orphan parent ({item.orphanParentSpanId.slice(0, 8)})
+                        {t("trc.orphanParent", { id: item.orphanParentSpanId.slice(0, 8) })}
                       </span>
                     ) : (
-                      <span className="traces-badge traces-badge--unassigned">Unassigned</span>
+                      <span className="traces-badge traces-badge--unassigned">{t("trc.unassigned")}</span>
                     )}
                   </td>
-                  <td data-label="Spans" data-value={String(item.spanCount)} className="mono">
+                  <td data-label={t("trc.colSpans")} data-value={String(item.spanCount)} className="mono">
                     {item.spanCount}
                   </td>
-                  <td data-label="Duration" data-value={String(item.durationMs)} className="mono">
+                  <td data-label={t("trc.colDuration")} data-value={String(item.durationMs)} className="mono">
                     <div className="traces-dur-cell">
                       <span>{formatDurationMs(item.durationMs)}</span>
                       <span className="traces-dur-bar">
@@ -262,7 +283,7 @@ const TracesResultsTable = memo(
                     </div>
                   </td>
                   <td
-                    data-label="Timestamp"
+                    data-label={t("trc.colTimestamp")}
                     data-value={String(item.startTimeMs)}
                     className="mono traces-time-cell"
                   >
@@ -289,6 +310,7 @@ export type TracesRunSearchArgs = {
   timeRange: TimeRangeValue;
   minDuration?: string;
   maxDuration?: string;
+  replayTraffic?: ReplayTrafficFilter;
 };
 
 type TracesViewProps = {
@@ -299,8 +321,10 @@ type TracesViewProps = {
   initialTimeRange?: TimeRangeValue;
   timeRange?: TimeRangeValue;
   minDuration?: string;
+  replayTraffic?: ReplayTrafficFilter;
   onTimeRangeChange?: (timeRange: TimeRangeValue) => void;
   onMinDurationChange?: (minDuration: string) => void;
+  onReplayTrafficChange?: (replayTraffic: ReplayTrafficFilter) => void;
   loading: boolean;
   error: string | null;
   onRunSearch: (args: TracesRunSearchArgs) => void;
@@ -318,14 +342,17 @@ export function TracesView({
   initialTimeRange = DEFAULT_TRACE_TIME_RANGE,
   timeRange: controlledTimeRange,
   minDuration: controlledMinDuration,
+  replayTraffic: controlledReplayTraffic,
   onTimeRangeChange,
   onMinDurationChange,
+  onReplayTrafficChange,
   loading,
   error,
   onRunSearch,
   onOpenTrace,
   onOpenSession,
 }: TracesViewProps) {
+  const t = useT();
   const formHeadingId = useId();
   const queryInputId = useId();
   const queryErrorId = useId();
@@ -344,10 +371,13 @@ export function TracesView({
   const [uncontrolledTimeRange, setUncontrolledTimeRange] =
     useState<TimeRangeValue>(initialTimeRange);
   const [uncontrolledMinDuration, setUncontrolledMinDuration] = useState("");
+  const [uncontrolledReplayTraffic, setUncontrolledReplayTraffic] =
+    useState<ReplayTrafficFilter>("recorded");
   const [chips, setChips] = useState<TraceChipFilters>(initialDecomposed.chips);
 
   const timeRange = controlledTimeRange ?? uncontrolledTimeRange;
   const minDuration = controlledMinDuration ?? uncontrolledMinDuration;
+  const replayTraffic = controlledReplayTraffic ?? uncontrolledReplayTraffic;
 
   function updateTimeRange(nextTimeRange: TimeRangeValue) {
     if (controlledTimeRange === undefined) setUncontrolledTimeRange(nextTimeRange);
@@ -357,6 +387,11 @@ export function TracesView({
   function updateMinDuration(nextMinDur: string) {
     if (controlledMinDuration === undefined) setUncontrolledMinDuration(nextMinDur);
     onMinDurationChange?.(nextMinDur);
+  }
+
+  function updateReplayTraffic(nextReplay: ReplayTrafficFilter) {
+    if (controlledReplayTraffic === undefined) setUncontrolledReplayTraffic(nextReplay);
+    onReplayTrafficChange?.(nextReplay);
   }
 
   const onOpenTraceRef = useRef(onOpenTrace);
@@ -416,7 +451,7 @@ export function TracesView({
         .sort((a, b) => b.startTimeMs - a.startTimeMs)
         .map(
           (i) =>
-            `${i.traceId}:${i.startTimeMs}:${i.durationMs}:${i.spanCount}:${i.matchedSpanIds.join(",")}:${i.errorCount}:${i.sessionId ?? ""}:${i.orphanParentSpanId ?? ""}`,
+            `${i.traceId}:${i.startTimeMs}:${i.durationMs}:${i.spanCount}:${i.matchedSpanIds.join(",")}:${i.errorCount}:${i.sessionId ?? ""}:${i.orphanParentSpanId ?? ""}:${i.isReplay ? "1" : "0"}`,
         )
         .join("|"),
     [items],
@@ -427,6 +462,7 @@ export function TracesView({
     nextRawQuery: string,
     nextTimeRange: TimeRangeValue,
     nextMinDur: string,
+    nextReplayTraffic: ReplayTrafficFilter = replayTraffic,
   ) {
     const trimmed = nextRawQuery.trim();
     const candidateId = trimmed.toLowerCase();
@@ -442,10 +478,18 @@ export function TracesView({
     }
     setQueryError(null);
     const effectiveQuery = composeTraceQlQuery(nextChips, validation.normalized);
+    const resolvedReplayTraffic: ReplayTrafficFilter =
+      nextReplayTraffic === "recorded" && queryExplicitlyReferencesReplay(effectiveQuery)
+        ? "all"
+        : nextReplayTraffic;
+    if (resolvedReplayTraffic !== nextReplayTraffic) {
+      updateReplayTraffic(resolvedReplayTraffic);
+    }
     onRunSearch({
       query: effectiveQuery,
       timeRange: nextTimeRange,
       minDuration: nextMinDur.trim() || undefined,
+      replayTraffic: resolvedReplayTraffic,
     });
   }
 
@@ -480,9 +524,9 @@ export function TracesView({
     <div className="page traces-page">
       <div className="page-head">
         <div>
-          <h1 id={formHeadingId}>Traces</h1>
+          <h1 id={formHeadingId}>{t("trc.title")}</h1>
           <div className="page-sub">
-            Query Tempo TraceQL across correlated sessions, baggage-recovered spans, and unassigned backend traces.
+            {t("trc.sub")}
           </div>
         </div>
         <div className="page-head-actions">
@@ -492,7 +536,7 @@ export function TracesView({
               updateTimeRange(next);
               triggerSearch(chips, queryText, next, minDuration);
             }}
-            ariaLabel="Trace time range"
+            ariaLabel={t("trp.traceAria")}
             align="right"
           />
         </div>
@@ -511,7 +555,7 @@ export function TracesView({
           <div className="traces-query-row">
             <div className="traces-query-field">
               <label htmlFor={queryInputId} className="traces-field-label">
-                TraceQL query or 32-char trace ID
+                {t("trc.queryLabel")}
               </label>
               <input
                 ref={queryInputRef}
@@ -573,7 +617,7 @@ export function TracesView({
 
             <div className="traces-min-dur-field">
               <label htmlFor={minDurId} className="traces-field-label">
-                Min duration
+                {t("trc.minDur")}
               </label>
               <input
                 id={minDurId}
@@ -591,14 +635,14 @@ export function TracesView({
 
             <div className="traces-submit-wrap">
               <button type="submit" className="btn btn--primary traces-run-btn" disabled={loading}>
-                {loading ? "Searching…" : "Run query"}
+                {loading ? t("trc.searching") : t("trc.runQuery")}
               </button>
             </div>
           </div>
 
           <div className="traces-filter-bar">
-            <div className="traces-chip-set" role="group" aria-label="Status filter">
-              <span className="traces-chip-label">Status</span>
+            <div className="traces-chip-set" role="group" aria-label={t("trc.status")}>
+              <span className="traces-chip-label">{t("trc.status")}</span>
               <button
                 type="button"
                 className={`traces-chip ${chips.status !== "errors" ? "is-active" : ""}`}
@@ -609,7 +653,7 @@ export function TracesView({
                   triggerSearch(next, queryText, timeRange, minDuration);
                 }}
               >
-                All
+                {t("ui.all")}
               </button>
               <button
                 type="button"
@@ -621,7 +665,7 @@ export function TracesView({
                   triggerSearch(next, queryText, timeRange, minDuration);
                 }}
               >
-                Errors
+                {t("trc.errors")}
               </button>
               <button
                 type="button"
@@ -633,12 +677,12 @@ export function TracesView({
                   triggerSearch(chips, queryText, timeRange, nextMin);
                 }}
               >
-                Slow (&ge;100ms)
+                {t("trc.slow")}
               </button>
             </div>
 
-            <div className="traces-chip-set" role="group" aria-label="Session correlation filter">
-              <span className="traces-chip-label">Session</span>
+            <div className="traces-chip-set" role="group" aria-label={t("trc.colSession")}>
+              <span className="traces-chip-label">{t("trc.session")}</span>
               {(["all", "assigned", "unassigned"] as const).map((state) => (
                 <button
                   key={state}
@@ -651,14 +695,32 @@ export function TracesView({
                     triggerSearch(next, queryText, timeRange, minDuration);
                   }}
                 >
-                  {state === "all" ? "All" : state === "assigned" ? "Assigned" : "Unassigned"}
+                  {state === "all" ? t("ui.all") : state === "assigned" ? t("trc.assigned") : t("trc.unassigned")}
+                </button>
+              ))}
+            </div>
+
+            <div className="traces-chip-set" role="group" aria-label={t("trc.trafficAria")}>
+              <span className="traces-chip-label">{t("trc.traffic")}</span>
+              {(["recorded", "all", "replay"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={`traces-chip ${replayTraffic === mode ? "is-active" : ""}`}
+                  aria-pressed={replayTraffic === mode}
+                  onClick={() => {
+                    updateReplayTraffic(mode);
+                    triggerSearch(chips, queryText, timeRange, minDuration, mode);
+                  }}
+                >
+                  {mode === "recorded" ? t("trc.recorded") : mode === "all" ? t("ui.all") : t("trc.replay")}
                 </button>
               ))}
             </div>
 
             <div className="traces-select-inline">
               <label htmlFor={serviceSelectId} className="traces-chip-label">
-                Service
+                {t("trc.service")}
               </label>
               <select
                 id={serviceSelectId}
@@ -671,7 +733,7 @@ export function TracesView({
                   triggerSearch(next, queryText, timeRange, minDuration);
                 }}
               >
-                <option value="">All services</option>
+                <option value="">{t("trc.allServices")}</option>
                 {distinctServices.map((svc) => (
                   <option key={svc} value={svc}>
                     {svc}
@@ -683,7 +745,7 @@ export function TracesView({
             {agents.length > 0 ? (
               <div className="traces-select-inline">
                 <label htmlFor={agentSelectId} className="traces-chip-label">
-                  Agent
+                  {t("trc.agent")}
                 </label>
                 <select
                   id={agentSelectId}
@@ -696,7 +758,7 @@ export function TracesView({
                     triggerSearch(next, queryText, timeRange, minDuration);
                   }}
                 >
-                  <option value="">All agents</option>
+                  <option value="">{t("trc.allAgents")}</option>
                   {agents.map((agent) => (
                     <option key={agent.id} value={agent.name}>
                       {agent.name}
@@ -708,8 +770,8 @@ export function TracesView({
           </div>
 
           {knownTags.length > 0 ? (
-            <div className="traces-tag-hints" aria-label="Discovered Tempo tags">
-              <span className="traces-chip-label">Insert tag</span>
+            <div className="traces-tag-hints" aria-label={t("trc.insertTag")}>
+              <span className="traces-chip-label">{t("trc.insertTag")}</span>
               {knownTags.slice(0, 8).map((tag) => (
                 <button
                   key={tag}
@@ -722,7 +784,7 @@ export function TracesView({
               ))}
               {effectivePreview !== queryText.trim() ? (
                 <span className="traces-effective-query mono">
-                  Effective: {effectivePreview}
+                  {t("trc.effective", { q: effectivePreview })}
                 </span>
               ) : null}
             </div>
@@ -732,16 +794,16 @@ export function TracesView({
 
       {error ? (
         <div className="errbar" role="alert">
-          <span className="errbar__t">Trace query failed</span>
+          <span className="errbar__t">{t("trc.queryFailed")}</span>
           <span className="errbar__d">{error}</span>
         </div>
       ) : null}
 
       {items.length > 0 ? (
-        <div className="traces-scatter-strip" aria-label="Trace latency distribution">
+        <div className="traces-scatter-strip" aria-label={t("trc.latencyDist", { n: items.length })}>
           <div className="traces-scatter-head">
-            <span>Latency distribution ({items.length} traces)</span>
-            <span className="mono">peak {formatDurationMs(maxDurationMs)}</span>
+            <span>{t("trc.latencyDist", { n: items.length })}</span>
+            <span className="mono">{t("trc.peak", { d: formatDurationMs(maxDurationMs) })}</span>
           </div>
           <div className="traces-scatter-plot">
             {items.map((item) => {
@@ -773,9 +835,9 @@ export function TracesView({
 
       {items.length === 0 && !loading ? (
         <div className="empty-state">
-          <b>No traces matched this TraceQL query</b>
+          <b>{t("trc.emptyTitle")}</b>
           <span>
-            Widen the time window or run <code>{"{}"}</code> to inspect all recent traces, including unassigned OBI spans.
+            {t("trc.emptySubBefore")}<code>{"{}"}</code>{t("trc.emptySubAfter")}
           </span>
         </div>
       ) : (

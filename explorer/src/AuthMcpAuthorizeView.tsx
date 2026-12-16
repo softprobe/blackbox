@@ -9,6 +9,7 @@ import {
   signInWithEmailPassword,
   signInWithGoogle,
 } from "./auth/supabaseBrowser";
+import { useT } from "./i18n";
 
 type AuthorizeQuery = {
   client_id: string;
@@ -40,11 +41,12 @@ function parseQuery(): AuthorizeQuery | { error: string } {
     code_challenge_method,
     state,
     resource,
-    client_name: q.get("client_name")?.trim() || "Coding agent",
+    client_name: q.get("client_name")?.trim() || "",
   };
 }
 
 export function AuthMcpAuthorizeView() {
+  const t = useT();
   const parsed = useMemo(() => parseQuery(), []);
   const [error, setError] = useState("");
   const [status, setStatus] = useState<"working" | "need-login" | "ready" | "redirecting">(
@@ -170,38 +172,38 @@ export function AuthMcpAuthorizeView() {
     }
   }
 
-  const clientLabel = queryOk ? parsed.client_name || "Coding agent" : "Coding agent";
+  const clientLabel = queryOk ? parsed.client_name || t("auth.codingAgent") : t("auth.codingAgent");
 
   return (
-    <div className="signup-view" aria-label="MCP authorize">
+    <div className="signup-view" aria-label={t("auth.mcpAria")}>
       <main className="signup-shell">
         <section className="signup-card">
-          <div className="signup-kicker">Blackbox MCP</div>
+          <div className="signup-kicker">{t("nav.blackboxMcp")}</div>
           <h1>
             {status === "redirecting"
-              ? "Returning to your agent…"
+              ? t("auth.mcpRedirecting")
               : status === "ready"
-                  ? "Allow access?"
+                  ? t("auth.mcpAllowTitle")
                   : status === "need-login"
-                    ? "Sign in to Softprobe"
-                    : "Preparing…"}
+                    ? t("auth.cliNeedLogin")
+                    : t("auth.mcpPreparing")}
           </h1>
           <p className="signup-lead">
             {status === "ready"
-              ? `${clientLabel} can read sessions and manage Agents in Explorer, including retrieving Ingestion Keys.`
+              ? t("auth.mcpAllowLead", { client: clientLabel })
               : status === "need-login"
-                  ? "Sign in so your coding agent can use Blackbox MCP tools."
-                  : "Connecting Blackbox MCP authorization."}
+                  ? t("auth.mcpLoginLead")
+                  : t("auth.mcpConnecting")}
           </p>
           {error ? <p className="signup-error">{error}</p> : null}
           {status === "need-login" && queryOk ? (
             <>
               <button type="button" className="signup-primary" onClick={() => void onGoogle()}>
-                Continue with Google
+                {t("auth.google")}
               </button>
               <form className="signup-form" onSubmit={(e) => void onEmail(e)}>
                 <label>
-                  Email
+                  {t("auth.email")}
                   <input
                     type="email"
                     value={email}
@@ -211,7 +213,7 @@ export function AuthMcpAuthorizeView() {
                   />
                 </label>
                 <label>
-                  Password
+                  {t("auth.password")}
                   <input
                     type="password"
                     value={password}
@@ -220,17 +222,17 @@ export function AuthMcpAuthorizeView() {
                     autoComplete="current-password"
                   />
                 </label>
-                <button type="submit" className="signup-secondary">Log in</button>
+                <button type="submit" className="signup-secondary">{t("auth.loginBtn")}</button>
               </form>
             </>
           ) : null}
           {status === "ready" && queryOk ? (
             <div className="signup-actions" style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap" }}>
               <button type="button" className="signup-primary" onClick={() => void onApprove()}>
-                Allow
+                {t("auth.allow")}
               </button>
               <button type="button" className="signup-secondary" onClick={onDeny}>
-                Deny
+                {t("auth.deny")}
               </button>
             </div>
           ) : null}

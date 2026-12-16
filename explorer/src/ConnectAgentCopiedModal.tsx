@@ -1,4 +1,5 @@
 import { AGENT_QA_OPENCODE_DOCS_URL } from "./connectAgentPrompt";
+import { useT } from "./i18n";
 
 type ConnectAgentCopiedModalProps = {
   open: boolean;
@@ -15,6 +16,7 @@ export function ConnectAgentCopiedModal({
   onClose,
   onFinishedSetup,
 }: ConnectAgentCopiedModalProps) {
+  const t = useT();
   if (!open) return null;
 
   return (
@@ -28,12 +30,12 @@ export function ConnectAgentCopiedModal({
         style={{ maxWidth: 480 }}
       >
         <div className="modal-head">
-          <h2 id="connectAgentCopiedTitle">Instructions copied</h2>
+          <h2 id="connectAgentCopiedTitle">{t("onb.copiedModalTitle")}</h2>
           <button
             type="button"
             className="icon-btn"
             style={{ marginLeft: "auto" }}
-            aria-label="Close"
+            aria-label={t("ui.close")}
             disabled={checking}
             onClick={onClose}
           >
@@ -42,10 +44,10 @@ export function ConnectAgentCopiedModal({
         </div>
         <div className="modal-body">
           <p className="modal-intro" style={{ marginTop: 0 }}>
-            Paste the prompt into an OpenCode chat and let the agent finish writing config.
+            {t("onb.copiedModalP1")}
           </p>
           <p className="modal-intro" style={{ marginBottom: 0 }}>
-            When it finishes, restart OpenCode yourself, then come back here to continue.
+            {t("onb.copiedModalP2")}
           </p>
         </div>
         <div className="modal-foot" style={{ flexWrap: "wrap", gap: 8, alignItems: "center" }}>
@@ -55,10 +57,10 @@ export function ConnectAgentCopiedModal({
             rel="noreferrer"
             style={{ marginRight: "auto" }}
           >
-            Having trouble?
+            {t("onb.havingTrouble")}
           </a>
           <button type="button" className="btn" disabled={checking} onClick={onClose}>
-            I&apos;ll come back later
+            {t("onb.comeBackLater")}
           </button>
           <button
             type="button"
@@ -66,7 +68,7 @@ export function ConnectAgentCopiedModal({
             disabled={checking}
             onClick={onFinishedSetup}
           >
-            {checking ? "Checking…" : "I've finished setup"}
+            {checking ? t("onb.checking") : t("onb.finishedSetup")}
           </button>
         </div>
       </div>

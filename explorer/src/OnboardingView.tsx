@@ -4,6 +4,7 @@ import { SoftprobeWordmark } from "./brand/SoftprobeWordmark";
 import { ConnectAgentCopiedModal } from "./ConnectAgentCopiedModal";
 import { ConnectAgentStep } from "./ConnectAgentStep";
 import { CreateAgentStep } from "./CreateAgentStep";
+import { useT } from "./i18n";
 import type { AgentRecord } from "./productData";
 import { useAgentConnectFlow } from "./useAgentConnectFlow";
 
@@ -28,6 +29,7 @@ export function OnboardingView({
   onComplete,
   onAgentSaved,
 }: OnboardingViewProps) {
+  const t = useT();
   const [stage, setStage] = useState<OnboardingStage>(existingAgent ? "connect" : "create");
   const [finishing, setFinishing] = useState(false);
   const [finishError, setFinishError] = useState("");
@@ -72,18 +74,18 @@ export function OnboardingView({
   }
 
   return (
-    <div id="onboardingView" className="onboarding-view" aria-label="Softprobe workspace setup">
+    <div id="onboardingView" className="onboarding-view" aria-label={t("onb.workspaceSetup")}>
       <main className="onboarding-shell">
         <header className="onboarding-top">
           <SoftprobeWordmark className="onboarding-logo" />
           <button type="button" className="btn ghost small onboarding-exit" onClick={onExit}>
-            Exit setup
+            {t("onb.exitSetup")}
           </button>
         </header>
 
         <div className="onboarding-layout">
-          <aside className="onboarding-progress" aria-label="Setup progress">
-            <div className="onboarding-progress-label">Workspace setup</div>
+          <aside className="onboarding-progress" aria-label={t("onb.setupProgressAria")}>
+            <div className="onboarding-progress-label">{t("onb.workspaceSetup")}</div>
 
             <button
               type="button"
@@ -92,8 +94,8 @@ export function OnboardingView({
             >
               <span className="onboarding-progress-number">{createDone ? "✓" : "1"}</span>
               <span>
-                  <b>Create Blackbox Agent</b>
-                  <small>App type</small>
+                  <b>{t("onb.createTitle")}</b>
+                  <small>{t("onb.step1Sub")}</small>
               </span>
             </button>
 
@@ -105,8 +107,8 @@ export function OnboardingView({
             >
                 <span className="onboarding-progress-number">{connectDone ? "✓" : "2"}</span>
               <span>
-                  <b>Connect coding client</b>
-                  <small>MCP, OAuth &amp; setup prompt</small>
+                  <b>{t("onb.step2Title")}</b>
+                  <small>{t("onb.step2Sub")}</small>
               </span>
             </button>
           </aside>
@@ -155,8 +157,8 @@ export function OnboardingView({
                 onVerify={() => void flow.verifyConnection()}
                 onBack={() => setStage("create")}
                 onContinueVerified={finishing ? undefined : () => void finishSetup()}
-                verifiedContinueLabel="Finish setup"
-                verifiedHint="Capture is verified. Finish setup to start using Softprobe."
+                verifiedContinueLabel={t("onb.finishSetup")}
+                verifiedHint={t("onb.verifiedHintDefault")}
                 workspaceName={workspace.name}
                 stepIndex={stepIndex}
                 stepTotal={2}

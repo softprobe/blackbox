@@ -88,6 +88,8 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 
 The native archive includes the signed DuckDB extensions for SQLite and local Parquet. You can start the local server and ingest and query traces without an internet connection.
 
+The [Explorer SPA and telemetry contracts](explorer/) live in this repository. For frontend development, run `pnpm install --frozen-lockfile` and `pnpm dev` in `explorer/` with a local Blackbox server on port 8090. Use `pnpm typecheck` and `pnpm test` for frontend checks, then run `make e2e` at the repository root to verify the embedded UI in the Blackbox image.
+
 ## Verification
 
 `make test` runs the Rust suite. On Linux, `make e2e` builds the Blackbox image and runs the [capture suite](e2e/) against all three supported storage and workspace configurations. Use `make e2e STORAGE_MODE=postgres-shared` to run one mode or set `BLACKBOX_IMAGE` to test a specific image.

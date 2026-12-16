@@ -14,6 +14,7 @@ from typing import Callable, TypeVar
 
 import httpx
 import pytest
+from playwright.sync_api import expect, sync_playwright
 
 from clients import AuthSession, McpClient, TheLakeClient
 from conftest import BlackboxEnv
@@ -405,6 +406,65 @@ def _ingest_test_span(
     )
     response.raise_for_status()
     return span_id
+
+
+def test_embedded_explorer_labels_sql_and_language(local_stack: LocalBlackboxStack) -> None:
+    session_id = str(uuid.uuid4())
+    trace_id = uuid.uuid4().hex
+    with httpx.Client(timeout=15.0) as client:
+        span_id = _ingest_test_span(
+            client, local_stack.direct_thelake_url,
+            {"Authorization": f"Bearer {local_stack.agent_api_key}"},
+            trace_id, session_id,
+        )
+        reader = TheLakeClient(local_stack.direct_thelake_url, "", client=client)
+        assert {span["span_id"] for span in reader.poll_session_spans(session_id)} == {span_id}
+
+    with sync_playwright() as playwright, playwright.chromium.launch() as browser:
+        page = browser.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        session_url = f"{local_stack.explorer_url}/?productSession={session_id}"
+        page.goto(session_url)
+
+        labels = page.get_by_role("tab", name="Labels", exact=True)
+        labels.click()
+        page.get_by_text("Manage labels", exact=True).click()
+        form = page.get_by_role("form", name="Create label")
+        label_name = f"Review {session_id}"
+        form.get_by_label("Label name").fill(label_name)
+        form.locator("select[name=type]").select_option("text")
+        form.get_by_role("button", name="Create label").click()
+        card = page.locator("details.session-label-card").filter(has_text=label_name)
+        card.locator(":scope > summary").click()
+        card.locator("textarea[name=value]").fill("Verified from persisted telemetry")
+        card.get_by_role("button", name="Save label").click()
+        expect(card.get_by_role("status")).to_have_text("Saved.")
+
+        page.goto(session_url)
+        labels.click()
+        expect(card.locator(":scope > summary")).to_contain_text("Verified from persisted telemetry", timeout=30_000)
+
+        page.get_by_role("button", name="SQL", exact=True).click()
+        if local_stack.storage_mode == "postgres-shared":
+            page.get_by_role("button", name="Run", exact=True).click()
+            expect(page.get_by_text("SQL is not available for your workspace.", exact=False)).to_be_visible()
+        else:
+            query = (
+                f"SELECT span_id FROM traces WHERE session_id = '{session_id}' "
+                "AND timestamp >= CAST((now() AT TIME ZONE 'UTC') - INTERVAL 1 HOUR AS TIMESTAMP_NS) "
+                "AND timestamp < CAST(now() AT TIME ZONE 'UTC' AS TIMESTAMP_NS) LIMIT 10"
+            )
+            page.get_by_role("textbox", name="SQL", exact=True).fill(query)
+            page.get_by_role("button", name="Run", exact=True).click()
+            expect(page.get_by_role("gridcell", name=span_id, exact=True)).to_be_visible(timeout=30_000)
+
+        page.get_by_role("button", name="Settings", exact=True).click()
+        page.get_by_role("button", name="中文", exact=True).click()
+        expect(page.get_by_role("button", name="SQL 查询", exact=True)).to_be_visible()
+        page.reload()
+        expect(page.get_by_role("button", name="SQL 查询", exact=True)).to_be_visible()
+        assert not errors, f"Uncaught Explorer page errors: {errors}"
 
 
 def test_trace_persistence_and_ingestion_after_restart(storage_mode: str, blackbox_image: str) -> None:

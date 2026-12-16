@@ -1,5 +1,9 @@
 import type { SpanDetail, SpanSummary } from "./api";
 import {
+  isArexReplaySpan,
+  resolveTraceEffectiveParents,
+} from "./spUnifiedTrace";
+import {
   completionOf,
   deriveRounds,
   isThought,
@@ -29,7 +33,7 @@ import {
   type RetrievedDocument,
 } from "./spanSemantics";
 
-export type SessionViewMode = "trajectory" | "trace" | "evidence" | "e2e" | "replay";
+export type SessionViewMode = "trajectory" | "trace" | "evidence" | "e2e" | "replay" | "labels";
 
 export const SESSION_VIEW_MODES: SessionViewMode[] = [
   "trajectory",
@@ -37,6 +41,7 @@ export const SESSION_VIEW_MODES: SessionViewMode[] = [
   "evidence",
   "e2e",
   "replay",
+  "labels",
 ];
 
 export function parseSessionViewMode(raw: string | null | undefined): SessionViewMode {
@@ -45,7 +50,8 @@ export function parseSessionViewMode(raw: string | null | undefined): SessionVie
     raw === "evidence" ||
     raw === "trajectory" ||
     raw === "e2e" ||
-    raw === "replay"
+    raw === "replay" ||
+    raw === "labels"
   ) {
     return raw;
   }
@@ -1161,29 +1167,143 @@ function narrativeForTurn(
   return items.map((i) => i.node);
 }
 
+export type BuildSessionTrajectoryOptions = {
+  includeReplaySpans?: boolean;
+};
+
+function compareSessionSpansChronologically(a: SpanSummary, b: SpanSummary): number {
+  const ta = Date.parse(a.start_time);
+  const tb = Date.parse(b.start_time);
+  const aValid = Number.isFinite(ta);
+  const bValid = Number.isFinite(tb);
+  if (aValid && bValid && ta !== tb) return ta - tb;
+  if (aValid !== bValid) return aValid ? -1 : 1;
+  return a.span_id.localeCompare(b.span_id);
+}
+
 export function buildSessionTrajectory(
   spans: SpanSummary[],
   details: Map<string, SpanDetail> = new Map(),
+  options?: BuildSessionTrajectoryOptions,
 ): SessionTrajectory {
   const byId = new Map<string, TrajectoryNode>();
   if (spans.length === 0) {
     return { turns: [], narrative: [], traceRoots: [], byId, roundCount: 0 };
   }
 
-  const chronological = [...spans].sort(
+  const rawChronological = [...spans].sort(
     (a, b) => Date.parse(a.start_time) - Date.parse(b.start_time),
   );
 
-  const mergedDetails = new Map<string, SpanDetail>(details);
-  for (const s of chronological) {
-    if (!mergedDetails.has(s.span_id)) {
+  const rawDetails = new Map<string, SpanDetail>(details);
+  for (const s of rawChronological) {
+    if (!rawDetails.has(s.span_id)) {
       const inline = s as Partial<SpanDetail>;
       if (inline.attributes || inline.events) {
-        mergedDetails.set(s.span_id, {
+        rawDetails.set(s.span_id, {
           ...s,
           attributes: inline.attributes ?? {},
           events: inline.events ?? [],
         });
+      }
+    }
+  }
+
+  const includeReplay = Boolean(options?.includeReplaySpans);
+  const replayKeys = new Set<string>();
+  const addReplayKey = (traceId: string, spanId: string) => {
+    replayKeys.add(`${traceId}:${spanId}`);
+    if (/^[0-9a-fA-F]{16}$/.test(spanId)) {
+      replayKeys.add(`${traceId}:${spanId.toLowerCase()}`);
+    }
+  };
+  const hasReplayKey = (traceId: string, spanId: string) => {
+    const trimmed = spanId.trim();
+    if (!trimmed) return false;
+    if (replayKeys.has(`${traceId}:${trimmed}`)) return true;
+    return /^[0-9a-fA-F]{16}$/.test(trimmed) && replayKeys.has(`${traceId}:${trimmed.toLowerCase()}`);
+  };
+  if (!includeReplay) {
+    for (const s of rawChronological) {
+      if (isArexReplaySpan(s as Partial<SpanDetail>, rawDetails.get(s.span_id))) {
+        addReplayKey(s.trace_id, s.span_id);
+      }
+    }
+  }
+  const filteredChronological = includeReplay
+    ? rawChronological
+    : rawChronological.filter((s) => {
+        if (hasReplayKey(s.trace_id, s.span_id)) return false;
+        if (
+          effectiveSpanType(s, rawDetails.get(s.span_id)) === "http_body" &&
+          s.parent_span_id &&
+          hasReplayKey(s.trace_id, s.parent_span_id)
+        ) {
+          return false;
+        }
+        return true;
+      });
+  if (filteredChronological.length === 0) {
+    return { turns: [], narrative: [], traceRoots: [], byId, roundCount: 0 };
+  }
+
+  // Stitch cross-language parent links (sp.upstream.sid / sp.upstream.span_id) per trace
+  // on shallow copies so downstream turn/round/ancestor walks stay consistent without mutating inputs.
+  const spansByTrace = new Map<string, SpanSummary[]>();
+  const tracesBySpanId = new Map<string, Set<string>>();
+  for (const s of filteredChronological) {
+    const list = spansByTrace.get(s.trace_id) ?? [];
+    list.push(s);
+    spansByTrace.set(s.trace_id, list);
+    const tset = tracesBySpanId.get(s.span_id) ?? new Set<string>();
+    tset.add(s.trace_id);
+    tracesBySpanId.set(s.span_id, tset);
+  }
+  const stitchedParentByKey = new Map<string, string | null>();
+  for (const [traceId, traceSpans] of spansByTrace.entries()) {
+    const idsInTrace = new Set(traceSpans.map((s) => s.span_id));
+    const resolved = resolveTraceEffectiveParents(traceSpans, {
+      getId: (s) => s.span_id,
+      getParentId: (s) => s.parent_span_id,
+      getAttributes: (s) =>
+        rawDetails.get(s.span_id)?.attributes ??
+        (s as Partial<SpanDetail>).attributes,
+      compareChronologically: compareSessionSpansChronologically,
+    });
+    for (const s of traceSpans) {
+      const hit = resolved.get(s.span_id);
+      const rawParent = s.parent_span_id ?? null;
+      if (hit) {
+        if (hit.parentId !== rawParent) {
+          stitchedParentByKey.set(`${traceId}:${s.span_id}`, hit.parentId);
+        }
+      } else if (rawParent !== null) {
+        const trimmed = rawParent.trim();
+        const isInvalidOrCycleBroken =
+          !trimmed ||
+          /^0{16}$/.test(trimmed) ||
+          trimmed === s.span_id ||
+          idsInTrace.has(trimmed) ||
+          tracesBySpanId.has(trimmed);
+        if (isInvalidOrCycleBroken) {
+          stitchedParentByKey.set(`${traceId}:${s.span_id}`, null);
+        }
+      }
+    }
+  }
+
+  const chronological = filteredChronological.map((s) => {
+    const stitched = stitchedParentByKey.get(`${s.trace_id}:${s.span_id}`);
+    return stitched !== undefined ? { ...s, parent_span_id: stitched } : s;
+  });
+
+  const mergedDetails = new Map<string, SpanDetail>(rawDetails);
+  for (const s of chronological) {
+    const stitched = stitchedParentByKey.get(`${s.trace_id}:${s.span_id}`);
+    if (stitched !== undefined) {
+      const existing = mergedDetails.get(s.span_id);
+      if (existing) {
+        mergedDetails.set(s.span_id, { ...existing, parent_span_id: stitched });
       }
     }
   }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   disconnectSlack,
   fetchSlackChannels,
@@ -9,6 +9,7 @@ import {
   type SlackIntegrationStatus,
 } from "./api";
 import { SlackMark } from "./brand/SlackMark";
+import { useT } from "./i18n";
 
 type IntegrationsViewProps = {
   workspaceId: string;
@@ -18,6 +19,9 @@ type ModalKind = "setup" | "manage" | null;
 type SetupStep = "invite" | "channel";
 
 export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
+  const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [status, setStatus] = useState<SlackIntegrationStatus | null>(null);
   const [channels, setChannels] = useState<SlackChannelOption[]>([]);
   const [selectedChannelId, setSelectedChannelId] = useState("");
@@ -87,7 +91,7 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
     const slack = params.get("slack");
     if (slack !== "error" && slack !== "connected") return;
     if (slack === "error") {
-      setError(params.get("reason") || "Slack authorization failed");
+      setError(params.get("reason") || tRef.current("int.slackAuthFailed"));
     }
     params.delete("slack");
     params.delete("reason");
@@ -178,11 +182,8 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
     <div className="page">
       <div className="page-head">
         <div>
-          <h1>Integrations</h1>
-          <div className="page-sub">
-            Manage shared connections used by Softprobe. Slack channels are configured per Agent;
-            set a workspace default here as fallback.
-          </div>
+          <h1>{t("int.title")}</h1>
+          <div className="page-sub">{t("int.sub")}</div>
         </div>
       </div>
 
@@ -195,7 +196,7 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
 
       <div className="section-head">
         <h2>Slack</h2>
-        <span>workspace connection</span>
+        <span>{t("int.slackWsConn")}</span>
       </div>
 
       <div className="integration-list">
@@ -207,39 +208,39 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
             <h3>Slack</h3>
             <p>
               {loading
-                ? "Loading…"
+                ? t("ui.loading")
                 : connected
                   ? (
                     <>
-                      Workspace: <strong>{status?.team_name || status?.team_id || "Connected"}</strong>
+                      {t("int.slackWorkspace")}<strong>{status?.team_name || status?.team_id || t("int.statusConnected")}</strong>
                       <br />
-                      Default channel:{" "}
+                      {t("int.slackDefaultChannel")}
                       <strong>
                         {status?.default_channel_name
                           ? `#${status.default_channel_name}`
-                          : status?.default_channel_id || "Not set"}
+                          : status?.default_channel_id || t("ui.notSet")}
                       </strong>
                       {needsDefault ? (
                         <>
                           <br />
                           <span style={{ color: "var(--muted)" }}>
-                            Finish setup to choose where Findings are posted.
+                            {t("int.slackFinishHint")}
                           </span>
                         </>
                       ) : null}
                     </>
                   )
-                  : "Connect Softprobe to your Slack workspace to send Findings alerts."}
+                  : t("int.slackConnectDesc")}
             </p>
           </div>
           <div className="integration-data">
             <span className={`tag ${connected ? (needsDefault ? "warning" : "success") : "warning"}`}>
-              {loading ? "…" : connected ? (needsDefault ? "Setup needed" : "Connected") : "Not connected"}
+              {loading ? "…" : connected ? (needsDefault ? t("int.statusSetupNeeded") : t("int.statusConnected")) : t("int.statusNotConnected")}
             </span>
             {connected && status?.installed_at ? (
               <>
                 <br />
-                connected {new Date(status.installed_at).toLocaleDateString()}
+                {t("int.connectedOn", { date: new Date(status.installed_at).toLocaleDateString() })}
               </>
             ) : null}
           </div>
@@ -248,11 +249,11 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
               <>
                 {needsDefault ? (
                   <button type="button" className="btn primary small" onClick={openSetup}>
-                    Finish setup
+                    {t("int.finishSetup")}
                   </button>
                 ) : null}
                 <button type="button" className="btn small" onClick={openManage}>
-                  Manage connection
+                  {t("int.manageConn")}
                 </button>
               </>
             ) : (
@@ -262,12 +263,13 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
                 disabled={busy || !workspaceId || loading}
                 onClick={() => void handleConnect()}
               >
-                {busy ? "Redirecting…" : "Connect Slack"}
+                {busy ? t("int.redirecting") : t("int.connectSlack")}
               </button>
             )}
           </div>
         </div>
       </div>
+
 
       {modal === "setup" && connected ? (
         <>
@@ -275,9 +277,9 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
           <div className="modal open" role="dialog" aria-modal="true" style={{ maxWidth: 520 }}>
             <div className="modal-head">
               <div>
-                <div className="caps">Slack setup</div>
+                <div className="caps">{t("int.setupCap")}</div>
                 <h2 style={{ marginTop: 4 }}>
-                  {justConnected ? "Softprobe is connected" : "Finish Slack setup"}
+                  {justConnected ? t("int.setupConnectedTitle") : t("int.setupFinishTitle")}
                 </h2>
               </div>
               <button
@@ -300,46 +302,39 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
                 }}
               >
                 <span className={setupStep === "invite" ? "tag warning" : "tag success"}>
-                  1. Invite
+                  {t("int.stepInvite")}
                 </span>
                 <span className={setupStep === "channel" ? "tag warning" : "tag"}>
-                  2. Default channel
+                  {t("int.stepChannel")}
                 </span>
               </div>
 
               {setupStep === "invite" ? (
                 <>
-                  <p style={{ marginTop: 0, lineHeight: 1.5 }}>
-                    Softprobe can only post in channels it has been invited to. In Slack:
-                  </p>
+                  <p style={{ marginTop: 0, lineHeight: 1.5 }}>{t("int.inviteIntro")}</p>
                   <ol style={{ margin: "0 0 14px", paddingLeft: 20, lineHeight: 1.6, fontSize: 14 }}>
-                    <li>Open the channel that should receive Findings (for example <code>#agent-alerts</code>).</li>
+                    <li>{t("int.inviteLi1Before")}<code>#agent-alerts</code>{t("int.inviteLi1After")}</li>
                     <li>
-                      Type <code>/invite @Softprobe</code> and send, or use channel details → Integrations →
-                      Add apps.
+                      {t("int.inviteLi2Before")}<code>/invite @Softprobe</code>{t("int.inviteLi2After")}
                     </li>
-                    <li>Come back here and refresh the channel list.</li>
+                    <li>{t("int.inviteLi3")}</li>
                   </ol>
                   {channels.length > 0 ? (
                     <p className="field-help" style={{ marginBottom: 12 }}>
-                      Softprobe can already see {channels.length} channel
-                      {channels.length === 1 ? "" : "s"}. Continue to pick a default, or invite more
-                      first.
+                      {t("int.channelsSeen", { n: channels.length })}
                     </p>
                   ) : (
                     <p className="field-help" style={{ marginBottom: 12 }}>
-                      No channels yet — invite Softprobe, then refresh.
+                      {t("int.noChannelsYet")}
                     </p>
                   )}
                 </>
               ) : (
                 <>
-                  <p style={{ marginTop: 0, lineHeight: 1.5 }}>
-                    Choose the workspace default channel for Findings. Agents can override this later.
-                  </p>
+                  <p style={{ marginTop: 0, lineHeight: 1.5 }}>{t("int.channelIntro")}</p>
                   <div className="field" style={{ marginBottom: 12 }}>
                     <label htmlFor="setupDefaultSlackChannel" className="signup-label">
-                      Default Findings channel
+                      {t("int.defaultChannelLabel")}
                     </label>
                     <select
                       id="setupDefaultSlackChannel"
@@ -347,7 +342,7 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
                       value={selectedChannelId}
                       onChange={(e) => setSelectedChannelId(e.target.value)}
                     >
-                      <option value="">Select a channel</option>
+                      <option value="">{t("int.selectChannel")}</option>
                       {channels.map((ch) => (
                         <option key={ch.id} value={ch.id}>
                           #{ch.name}
@@ -355,13 +350,9 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
                       ))}
                     </select>
                     {channels.length === 0 ? (
-                      <small className="field-help">
-                        Still empty — go back and invite Softprobe, then refresh.
-                      </small>
+                      <small className="field-help">{t("int.stillEmpty")}</small>
                     ) : (
-                      <small className="field-help">
-                        Missing a channel? Invite Softprobe in Slack, then refresh the list.
-                      </small>
+                      <small className="field-help">{t("int.missingChannelHint")}</small>
                     )}
                   </div>
                 </>
@@ -374,11 +365,11 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
                 disabled={refreshingChannels}
                 onClick={() => void handleRefreshChannels()}
               >
-                {refreshingChannels ? "Refreshing…" : "Refresh channels"}
+                {refreshingChannels ? t("ui.refreshing") : t("int.refreshChannels")}
               </button>
               {setupStep === "channel" ? (
                 <button type="button" className="btn" onClick={() => setSetupStep("invite")}>
-                  ← Back
+                  {t("ui.back")}
                 </button>
               ) : null}
               {setupStep === "invite" ? (
@@ -388,7 +379,7 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
                   disabled={channels.length === 0}
                   onClick={() => setSetupStep("channel")}
                 >
-                  Continue
+                  {t("ui.continue")}
                 </button>
               ) : (
                 <button
@@ -397,7 +388,7 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
                   disabled={saving || !selectedChannelId}
                   onClick={() => void handleSaveDefault()}
                 >
-                  {saving ? "Saving…" : "Save default channel"}
+                  {saving ? t("ui.saving") : t("int.saveDefaultChannel")}
                 </button>
               )}
             </div>
@@ -411,9 +402,9 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
           <div className="modal open" role="dialog" aria-modal="true" style={{ maxWidth: 480 }}>
             <div className="modal-head">
               <div>
-                <div className="caps">Workspace connection</div>
+                <div className="caps">{t("int.manageCap")}</div>
                 <h2 style={{ marginTop: 4 }}>
-                  Slack · {status?.team_name || status?.team_id || "Connected"}
+                  Slack · {status?.team_name || status?.team_id || t("int.statusConnected")}
                 </h2>
               </div>
               <button
@@ -439,18 +430,18 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
                 }}
               >
                 <span className={`tag ${needsDefault ? "warning" : "success"}`}>
-                  {needsDefault ? "Setup needed" : "Connected"}
+                  {needsDefault ? t("int.statusSetupNeeded") : t("int.statusConnected")}
                 </span>
                 <span style={{ fontSize: 12 }}>
                   {status?.bot_token_prefix
-                    ? `Bot token ${status.bot_token_prefix}`
-                    : "Softprobe bot installed"}
+                    ? t("int.botTokenPrefix", { prefix: status.bot_token_prefix })
+                    : t("int.botInstalled")}
                 </span>
               </div>
 
               <div className="field" style={{ marginBottom: 12 }}>
                 <label htmlFor="defaultSlackChannel" className="signup-label">
-                  Default Findings channel
+                  {t("int.defaultChannelLabel")}
                 </label>
                 <select
                   id="defaultSlackChannel"
@@ -458,21 +449,18 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
                   value={selectedChannelId}
                   onChange={(e) => setSelectedChannelId(e.target.value)}
                 >
-                  <option value="">Select a channel</option>
+                  <option value="">{t("int.selectChannel")}</option>
                   {channels.map((ch) => (
                     <option key={ch.id} value={ch.id}>
                       #{ch.name}
                     </option>
                   ))}
                 </select>
-                <small className="field-help">
-                  Invite Softprobe in Slack first, then refresh if a channel is missing.
-                </small>
+                <small className="field-help">{t("int.inviteFirstHint")}</small>
               </div>
 
               <p style={{ color: "var(--muted)", fontSize: 12, lineHeight: 1.5, margin: 0 }}>
-                Reconnect if Slack access is revoked or bot app scopes are updated in your
-                workspace.
+                {t("int.reconnectHint")}
               </p>
             </div>
             <div className="modal-foot" style={{ flexWrap: "wrap", gap: 8 }}>
@@ -482,7 +470,7 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
                 disabled={refreshingChannels}
                 onClick={() => void handleRefreshChannels()}
               >
-                {refreshingChannels ? "Refreshing…" : "Refresh channels"}
+                {refreshingChannels ? t("ui.refreshing") : t("int.refreshChannels")}
               </button>
               <button
                 type="button"
@@ -490,7 +478,7 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
                 disabled={busy}
                 onClick={() => void handleDisconnect()}
               >
-                {busy ? "Working…" : "Disconnect"}
+                {busy ? t("ui.working") : t("int.disconnect")}
               </button>
               <button
                 type="button"
@@ -498,7 +486,7 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
                 disabled={busy}
                 onClick={() => void handleConnect()}
               >
-                Reconnect
+                {t("int.reconnect")}
               </button>
               <button
                 type="button"
@@ -506,7 +494,7 @@ export function IntegrationsView({ workspaceId }: IntegrationsViewProps) {
                 disabled={saving || !selectedChannelId}
                 onClick={() => void handleSaveDefault()}
               >
-                {saving ? "Saving…" : "Save default channel"}
+                {saving ? t("ui.saving") : t("int.saveDefaultChannel")}
               </button>
             </div>
           </div>

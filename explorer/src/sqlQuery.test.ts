@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { ApiError } from "./api";
 import { SqlView } from "./SqlView";
 import {
   exportRecords,
@@ -9,7 +10,10 @@ import {
   recordsToJsonl,
   resultToCsv,
   sqlCellText,
+  SQL_VARIANT_CAST_HINT,
+  sqlFailureMessage,
 } from "./sqlQuery";
+import { DUCKLAKE_TABLES, ducklakeSqlSchema } from "./sqlSchema";
 
 const lakeBody = {
   columns: ["session_id", "payload"],
@@ -82,14 +86,80 @@ describe("sql cell text", () => {
   });
 });
 
+describe("sqlFailureMessage", () => {
+  it("replaces a forbidden SQL response with the workspace message", () => {
+    const forbidden = new ApiError(
+      "shared-scope raw SQL is forbidden",
+      "forbidden",
+      403,
+      "POST",
+      "/v1/query/sql",
+    );
+    expect(sqlFailureMessage(forbidden)).toBe("SQL is not available for your workspace.");
+    expect(sqlFailureMessage({ status: 403, kind: "server" })).toBe(
+      "SQL is not available for your workspace.",
+    );
+    expect(sqlFailureMessage({ kind: "forbidden", status: 401 })).toBe(
+      "SQL is not available for your workspace.",
+    );
+  });
+
+  it("keeps other query failures", () => {
+    expect(sqlFailureMessage(new Error("syntax error"))).toBe("syntax error");
+    expect(sqlFailureMessage("nope")).toBe("Query failed");
+  });
+
+  it("adds a CAST hint when duckdb-rs cannot decode VARIANT result columns", () => {
+    const raw =
+      "Query execution failed: Conversion error from type Variant at index: 11, decoding Variant columns is not supported";
+    const message = sqlFailureMessage(new Error(raw));
+    expect(message).toContain(raw);
+    expect(message).toContain(SQL_VARIANT_CAST_HINT);
+    expect(message).toContain("CAST(col AS JSON)");
+  });
+});
+
+describe("DuckLake schema helper", () => {
+  it("lists scores, score_configs, traces, and logs with the starter score columns", () => {
+    expect(DUCKLAKE_TABLES.map((table) => table.name)).toEqual([
+      "scores",
+      "score_configs",
+      "traces",
+      "logs",
+    ]);
+    const scores = ducklakeSqlSchema().scores ?? [];
+    expect(scores).toEqual(expect.arrayContaining([
+      "session_id",
+      "trace_id",
+      "span_id",
+      "name",
+      "data_type",
+      "numeric_value",
+      "string_value",
+      "boolean_value",
+      "source",
+      "comment",
+      "timestamp",
+    ]));
+  });
+});
+
 describe("SqlView", () => {
-  it("shows the SQL heading, Run, and the starter query before a run", () => {
+  it("shows the SQL heading, Run, exports, and the schema before a run", () => {
     const html = renderToStaticMarkup(createElement(SqlView));
     expect(html).toContain("<h1>SQL</h1>");
     expect(html).toContain(">Run<");
-    expect(html).toContain("FROM scores");
-    expect(html).toContain("INTERVAL 7 DAY");
-    expect(html).toContain("LIMIT 500");
+    expect(html).toContain("Export JSONL");
+    expect(html).toContain("Export CSV");
+    expect(html).toContain("aria-label=\"Schema\"");
+    expect(html).toContain("traces");
+    expect(html).toContain("logs");
+    expect(html).toContain(">scores<");
+    expect(html).toContain("score_configs");
+    expect(html).toContain("session_id");
+    expect(html).toContain("numeric_value");
+    expect(html).toContain("No results yet");
+    expect(html).toContain("sql-empty-table");
     expect(html).not.toContain("MuiDataGrid");
   });
 });

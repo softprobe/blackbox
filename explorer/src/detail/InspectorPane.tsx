@@ -417,7 +417,7 @@ export function InspectorPane({
 
         {systemInstructionsText ? (
           <details className="v62-reason">
-            <summary>System instructions</summary>
+            <summary>{t("psd.systemInstructions")}</summary>
             <pre className="v62-rawjson">{pretty(systemInstructionsText, 2400)}</pre>
           </details>
         ) : null}

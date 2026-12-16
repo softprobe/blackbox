@@ -1,14 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { trackAuthCompletion } from "./analytics";
 import { applyPendingUtmMetadata, exchangeAuthCode, signOut } from "./auth/supabaseBrowser";
 import { acceptWorkspaceInvite, listWorkspaces, loadSelectedWorkspaceId, persistSelectedWorkspaceId } from "./auth/workspaces";
 import type { WorkspaceView } from "./auth/workspaceView";
+import { useT } from "./i18n";
 
 type AuthCallbackViewProps = {
   onReady: (workspace: WorkspaceView | null) => void;
 };
 
 export function AuthCallbackView({ onReady }: AuthCallbackViewProps) {
+  const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [error, setError] = useState("");
   const [inviteToken, setInviteToken] = useState<string | null>(null);
 
@@ -21,7 +25,7 @@ export function AuthCallbackView({ onReady }: AuthCallbackViewProps) {
         const session = await exchangeAuthCode(window.location.href);
         if (cancelled) return;
         if (!session?.access_token) {
-          throw new Error("Sign-in did not produce a session. Try again from the signup page.");
+          throw new Error(tRef.current("auth.cbNoSession"));
         }
         trackAuthCompletion(session, { invite: Boolean(invite) });
         // Best-effort: Google OAuth cannot set user_metadata at sign-in time.
@@ -64,13 +68,13 @@ export function AuthCallbackView({ onReady }: AuthCallbackViewProps) {
   }, [onReady]);
 
   return (
-    <div className="signup-view" aria-label="Completing sign-in">
+    <div className="signup-view" aria-label={t("auth.cbAria")}>
       <main className="signup-shell">
         <section className="signup-card">
-          <div className="signup-kicker">Signing in</div>
-          <h1>{error ? "Sign-in failed" : "Finishing sign-in…"}</h1>
+          <div className="signup-kicker">{t("auth.cbKicker")}</div>
+          <h1>{error ? t("auth.cbFailed") : t("auth.cbFinishing")}</h1>
           <p className="signup-lead">
-            {error || "Completing your Softprobe login."}
+            {error || t("auth.cbLead")}
           </p>
           {error ? (
             inviteToken && /different email|invited account/i.test(error) ? (
@@ -83,11 +87,11 @@ export function AuthCallbackView({ onReady }: AuthCallbackViewProps) {
                   });
                 }}
               >
-                Sign in with another account
+                {t("auth.switchAccount")}
               </button>
             ) : (
               <button type="button" className="btn primary signup-primary" onClick={() => { window.location.href = "/"; }}>
-                Back to signup
+                {t("auth.backToSignup")}
               </button>
             )
           ) : null}

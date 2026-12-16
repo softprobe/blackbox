@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 mimalloc = "0.1"
-softprobe_runtime = { package = "thelake", git = "https://github.com/softprobe/thelake.git", rev = "81b9bbf5d682d0e2b631ae9d029bd7c30de240d4" }
+softprobe_runtime = { package = "thelake", git = "https://github.com/softprobe/thelake.git", rev = "02473ef6468815dbe789dbb7dacafed56ab90cfe" }
 # Caret range so resolution stays on the newest DuckDB crate compatible with
 # thelake (floor 1.20001.0, DuckDB 2.0.1). Do not pin an older exact version.
 duckdb = "1.20001.0"

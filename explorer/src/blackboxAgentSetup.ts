@@ -5,6 +5,7 @@ export const BLACKBOX_FRAMEWORKS = [
   "langchain",
   "vercel-ai",
   "opencode",
+  "pi",
   "mobile-e2e",
   "mobile-otel",
 ] as const;
@@ -18,6 +19,14 @@ export function normalizeBlackboxFramework(value: string | null | undefined): Bl
   if (normalized === "langchain" || normalized === "langgraph") return "langchain";
   if (normalized === "vercel-ai" || normalized === "vercel-ai-sdk") return "vercel-ai";
   if (normalized === "opencode" || normalized === "open-code") return "opencode";
+  if (
+    normalized === "pi" ||
+    normalized === "pi-coding-agent" ||
+    normalized === "@softprobe/pi" ||
+    normalized === "@earendil-works/pi-coding-agent"
+  ) {
+    return "pi";
+  }
   if (
     normalized === "mobile-e2e" ||
     normalized === "e2e-mobile" ||
@@ -47,6 +56,7 @@ export function blackboxFrameworkLabel(framework: BlackboxFramework): string {
     langchain: "LangChain",
     "vercel-ai": "Vercel AI",
     opencode: "OpenCode",
+    pi: "Pi",
     "mobile-e2e": "Mobile app (Zero-SDK agent.act)",
     "mobile-otel": "Mobile app (OpenTelemetry SDK)",
   }[framework];
@@ -69,12 +79,28 @@ export function blackboxMcpEnvironmentForOrigin(origin: string): BlackboxMcpEnvi
   }
 }
 
+export function isSelfHostedExplorerOrigin(originOrUrl: string): boolean {
+  try {
+    const host = new URL(originOrUrl).hostname.toLowerCase();
+    return (
+      host !== new URL(DEFAULT_EXPLORER_ORIGIN).hostname.toLowerCase() &&
+      host !== new URL(STAGING_EXPLORER_ORIGIN).hostname.toLowerCase()
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function currentExplorerOrigin(): string {
   if (typeof window !== "undefined" && window.location?.origin) {
-    const origin = window.location.origin;
+    const origin = window.location.origin.replace(/\/+$/, "");
     if (blackboxMcpEnvironmentForOrigin(origin) === "staging") return STAGING_EXPLORER_ORIGIN;
     try {
-      if (new URL(origin).hostname === new URL(DEFAULT_EXPLORER_ORIGIN).hostname) return DEFAULT_EXPLORER_ORIGIN;
+      const parsed = new URL(origin);
+      if (parsed.hostname === new URL(DEFAULT_EXPLORER_ORIGIN).hostname) return DEFAULT_EXPLORER_ORIGIN;
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return origin;
+      }
     } catch {}
   }
   return DEFAULT_EXPLORER_ORIGIN;
@@ -120,89 +146,127 @@ type AgentInstructionBuilder = (ctx: {
   serverName: string;
   mcpUrl: string;
   isStaging: boolean;
+  isSelfHosted: boolean;
 }) => Omit<BlackboxMcpAgentInstruction, "id">;
 
 const AGENT_INSTRUCTION_BUILDERS: Record<BlackboxMcpAgent, AgentInstructionBuilder> = {
-  "claude-code": ({ serverName, mcpUrl, isStaging }) => ({
-    label: "Claude Code",
-    setupTitle: isStaging ? "Claude Code MCP setup" : "Claude Code plugin setup",
-    setup: isStaging
-      ? `claude mcp remove ${serverName} 2>/dev/null; claude mcp add --transport http ${serverName} ${mcpUrl}`
-      : "claude plugin marketplace add softprobe/softprobe-plugin && claude plugin install softprobe-blackbox@softprobe",
-    setupDescription: isStaging
-      ? "Run this command in your terminal to register the staging Blackbox MCP server in Claude Code."
-      : "Install the Softprobe Blackbox plugin from the softprobe/softprobe-plugin marketplace (or run /plugin install softprobe-blackbox@softprobe inside Claude Code).",
-    signInTitle: "Claude Code MCP sign-in",
-    signInCommand: "/mcp",
-    signInDescription:
-      "Run /mcp in Claude Code and authorize Blackbox with your Explorer account in the browser.",
-  }),
-  cursor: ({ serverName, mcpUrl, isStaging }) => ({
-    label: "Cursor",
-    setupTitle: isStaging ? "Cursor MCP setup" : "Cursor plugin setup",
-    setup: isStaging
-      ? `{"mcpServers":{"${serverName}":{"url":"${mcpUrl}"}}}`
-      : "/add-plugin softprobe-blackbox@softprobe",
-    setupDescription: isStaging
-      ? "Save this JSON configuration in .cursor/mcp.json (workspace) or ~/.cursor/mcp.json (global)."
-      : "Run /add-plugin in Cursor Chat (or open Cursor Settings → Plugins) and install softprobe-blackbox@softprobe from softprobe/softprobe-plugin.",
-    signInTitle: "Cursor MCP sign-in",
-    signInCommand: `agent mcp enable ${serverName} && agent mcp login ${serverName}`,
-    signInDescription: `Run agent mcp enable ${serverName} && agent mcp login ${serverName} (or open Cursor MCP settings) and authorize Blackbox with your Explorer account in the browser.`,
-  }),
-  codex: ({ serverName, mcpUrl, isStaging }) => ({
-    label: "Codex",
-    setupTitle: isStaging ? "Codex MCP setup" : "Codex plugin setup",
-    setup: isStaging
-      ? `codex mcp add ${serverName} --url ${mcpUrl}`
-      : "codex marketplace add softprobe/softprobe-plugin && codex plugin install softprobe-blackbox@softprobe",
-    setupDescription: isStaging
-      ? "Run this command in your terminal to register the staging Blackbox MCP server in Codex."
-      : "Add the softprobe/softprobe-plugin marketplace and install softprobe-blackbox@softprobe in Codex (or use /plugins in the Codex TUI).",
-    signInTitle: "Codex MCP sign-in",
-    signInCommand: `codex mcp login ${serverName}`,
-    signInDescription: `Run codex mcp login ${serverName} and authorize Blackbox with your Explorer account in the browser.`,
-  }),
-  vscode: ({ serverName, mcpUrl, isStaging }) => ({
-    label: "VS Code",
-    setupTitle: isStaging ? "VS Code MCP setup" : "VS Code plugin setup",
-    setup: isStaging
-      ? `{"servers":{"${serverName}":{"type":"http","url":"${mcpUrl}"}}}`
-      : "Chat: Install Plugin from Source → https://github.com/softprobe/softprobe-plugin",
-    setupDescription: isStaging
-      ? "Save this JSON configuration in .vscode/mcp.json (workspace) or run MCP: Add Server in the VS Code Command Palette."
-      : "Open the VS Code Command Palette, run Chat: Install Plugin from Source, and enter https://github.com/softprobe/softprobe-plugin.",
-    signInTitle: "VS Code MCP sign-in",
-    signInCommand: "MCP: List Servers",
-    signInDescription: `Open the VS Code Command Palette, run MCP: List Servers, select ${serverName}, and authorize Blackbox with your Explorer account in the browser.`,
-  }),
-  "gemini-cli": ({ serverName, mcpUrl, isStaging }) => ({
-    label: "Gemini CLI",
-    setupTitle: isStaging ? "Gemini CLI MCP setup" : "Gemini CLI extension setup",
-    setup: isStaging
-      ? `gemini mcp add --transport http ${serverName} ${mcpUrl}`
-      : "gemini extensions install https://github.com/softprobe/softprobe-plugin",
-    setupDescription: isStaging
-      ? "Run this command in your terminal to register the staging Blackbox MCP server in Gemini CLI."
-      : "Run this command in your terminal to install the Softprobe Blackbox extension in Gemini CLI.",
-    signInTitle: "Gemini CLI MCP sign-in",
-    signInCommand: `/mcp auth ${serverName}`,
-    signInDescription: `Run /mcp auth ${serverName} in Gemini CLI and authorize Blackbox with your Explorer account in the browser.`,
-  }),
-  opencode: ({ serverName, mcpUrl, isStaging }) => ({
-    label: "OpenCode",
-    setupTitle: isStaging ? "OpenCode MCP setup" : "OpenCode plugin setup",
-    setup: isStaging
-      ? `opencode mcp add ${serverName} --url ${mcpUrl}`
-      : "opencode plugin add @softprobe/opencode-blackbox",
-    setupDescription: isStaging
-      ? "Run this command from the project directory where you want to use the staging Blackbox MCP server."
-      : "Run this command in your terminal to install the @softprobe/opencode-blackbox plugin globally in OpenCode. It registers the hosted Blackbox MCP server.",
-    signInTitle: "OpenCode MCP sign-in",
-    signInCommand: `opencode mcp auth ${serverName}`,
-    signInDescription: `Run opencode mcp auth ${serverName} and authorize Blackbox with your Explorer account in the browser.`,
-  }),
-  antigravity: ({ serverName, mcpUrl }) => ({
+  "claude-code": ({ serverName, mcpUrl, isStaging, isSelfHosted }) => {
+    const direct = isStaging || isSelfHosted;
+    return {
+      label: "Claude Code",
+      setupTitle: direct ? "Claude Code MCP setup" : "Claude Code plugin setup",
+      setup: direct
+        ? `claude mcp remove ${serverName} 2>/dev/null; claude mcp add --transport http ${serverName} ${mcpUrl}`
+        : "claude plugin marketplace add softprobe/softprobe-plugin && claude plugin install softprobe-blackbox@softprobe",
+      setupDescription: isSelfHosted
+        ? "Run this command in your terminal to connect Claude Code directly to your intranet Blackbox MCP server (no internet or plugin marketplace needed)."
+        : isStaging
+          ? "Run this command in your terminal to register the staging Blackbox MCP server in Claude Code."
+          : "Install the Softprobe Blackbox plugin from the softprobe/softprobe-plugin marketplace (or run /plugin install softprobe-blackbox@softprobe inside Claude Code).",
+      signInTitle: "Claude Code MCP sign-in",
+      signInCommand: "/mcp",
+      signInDescription: isSelfHosted
+        ? "No OAuth sign-in required with local authentication — run /mcp in Claude Code to verify the connection."
+        : "Run /mcp in Claude Code and authorize Blackbox with your Explorer account in the browser.",
+    };
+  },
+  cursor: ({ serverName, mcpUrl, isStaging, isSelfHosted }) => {
+    const direct = isStaging || isSelfHosted;
+    return {
+      label: "Cursor",
+      setupTitle: direct ? "Cursor MCP setup" : "Cursor plugin setup",
+      setup: direct
+        ? `{"mcpServers":{"${serverName}":{"url":"${mcpUrl}"}}}`
+        : "/add-plugin softprobe-blackbox@softprobe",
+      setupDescription: direct
+        ? "Save this JSON configuration in .cursor/mcp.json (workspace) or ~/.cursor/mcp.json (global)."
+        : "Run /add-plugin in Cursor Chat (or open Cursor Settings → Plugins) and install softprobe-blackbox@softprobe from softprobe/softprobe-plugin.",
+      signInTitle: "Cursor MCP sign-in",
+      signInCommand: isSelfHosted ? `agent mcp enable ${serverName}` : `agent mcp enable ${serverName} && agent mcp login ${serverName}`,
+      signInDescription: isSelfHosted
+        ? `No OAuth sign-in required with local authentication — enable ${serverName} in Cursor MCP settings.`
+        : `Run agent mcp enable ${serverName} && agent mcp login ${serverName} (or open Cursor MCP settings) and authorize Blackbox with your Explorer account in the browser.`,
+    };
+  },
+  codex: ({ serverName, mcpUrl, isStaging, isSelfHosted }) => {
+    const direct = isStaging || isSelfHosted;
+    return {
+      label: "Codex",
+      setupTitle: direct ? "Codex MCP setup" : "Codex plugin setup",
+      setup: direct
+        ? `codex mcp add ${serverName} --url ${mcpUrl}`
+        : "codex marketplace add softprobe/softprobe-plugin && codex plugin install softprobe-blackbox@softprobe",
+      setupDescription: isSelfHosted
+        ? "Run this command in your terminal to connect Codex directly to your intranet Blackbox MCP server (no internet needed)."
+        : isStaging
+          ? "Run this command in your terminal to register the staging Blackbox MCP server in Codex."
+          : "Add the softprobe/softprobe-plugin marketplace and install softprobe-blackbox@softprobe in Codex (or use /plugins in the Codex TUI).",
+      signInTitle: "Codex MCP sign-in",
+      signInCommand: isSelfHosted ? "codex mcp list" : `codex mcp login ${serverName}`,
+      signInDescription: isSelfHosted
+        ? "No OAuth sign-in required with local authentication — run codex mcp list to verify the server."
+        : `Run codex mcp login ${serverName} and authorize Blackbox with your Explorer account in the browser.`,
+    };
+  },
+  vscode: ({ serverName, mcpUrl, isStaging, isSelfHosted }) => {
+    const direct = isStaging || isSelfHosted;
+    return {
+      label: "VS Code",
+      setupTitle: direct ? "VS Code MCP setup" : "VS Code plugin setup",
+      setup: direct
+        ? `{"servers":{"${serverName}":{"type":"http","url":"${mcpUrl}"}}}`
+        : "Chat: Install Plugin from Source → https://github.com/softprobe/softprobe-plugin",
+      setupDescription: direct
+        ? "Save this JSON configuration in .vscode/mcp.json (workspace) or run MCP: Add Server in the VS Code Command Palette."
+        : "Open the VS Code Command Palette, run Chat: Install Plugin from Source, and enter https://github.com/softprobe/softprobe-plugin.",
+      signInTitle: "VS Code MCP sign-in",
+      signInCommand: "MCP: List Servers",
+      signInDescription: isSelfHosted
+        ? `No OAuth sign-in required with local authentication — open MCP: List Servers and start ${serverName}.`
+        : `Open the VS Code Command Palette, run MCP: List Servers, select ${serverName}, and authorize Blackbox with your Explorer account in the browser.`,
+    };
+  },
+  "gemini-cli": ({ serverName, mcpUrl, isStaging, isSelfHosted }) => {
+    const direct = isStaging || isSelfHosted;
+    return {
+      label: "Gemini CLI",
+      setupTitle: direct ? "Gemini CLI MCP setup" : "Gemini CLI extension setup",
+      setup: direct
+        ? `gemini mcp add --transport http ${serverName} ${mcpUrl}`
+        : "gemini extensions install https://github.com/softprobe/softprobe-plugin",
+      setupDescription: isSelfHosted
+        ? "Run this command in your terminal to connect Gemini CLI directly to your intranet Blackbox MCP server."
+        : isStaging
+          ? "Run this command in your terminal to register the staging Blackbox MCP server in Gemini CLI."
+          : "Run this command in your terminal to install the Softprobe Blackbox extension in Gemini CLI.",
+      signInTitle: "Gemini CLI MCP sign-in",
+      signInCommand: isSelfHosted ? "/mcp" : `/mcp auth ${serverName}`,
+      signInDescription: isSelfHosted
+        ? "No OAuth sign-in required with local authentication — run /mcp in Gemini CLI to verify."
+        : `Run /mcp auth ${serverName} in Gemini CLI and authorize Blackbox with your Explorer account in the browser.`,
+    };
+  },
+  opencode: ({ serverName, mcpUrl, isStaging, isSelfHosted }) => {
+    const direct = isStaging || isSelfHosted;
+    return {
+      label: "OpenCode",
+      setupTitle: direct ? "OpenCode MCP setup" : "OpenCode plugin setup",
+      setup: direct
+        ? `opencode mcp add ${serverName} --url ${mcpUrl}`
+        : "opencode plugin add @softprobe/opencode-blackbox",
+      setupDescription: isSelfHosted
+        ? "Run this command from your project directory to connect OpenCode directly to your intranet Blackbox MCP server (no npm/internet needed)."
+        : isStaging
+          ? "Run this command from the project directory where you want to use the staging Blackbox MCP server."
+          : "Run this command in your terminal to install the @softprobe/opencode-blackbox plugin globally in OpenCode. It registers the hosted Blackbox MCP server.",
+      signInTitle: "OpenCode MCP sign-in",
+      signInCommand: isSelfHosted ? "opencode mcp list" : `opencode mcp auth ${serverName}`,
+      signInDescription: isSelfHosted
+        ? "No OAuth sign-in required with local authentication — run opencode mcp list to verify."
+        : `Run opencode mcp auth ${serverName} and authorize Blackbox with your Explorer account in the browser.`,
+    };
+  },
+  antigravity: ({ serverName, mcpUrl, isSelfHosted }) => ({
     label: "Antigravity",
     setupTitle: "Antigravity MCP setup",
     setup: `{"mcpServers":{"${serverName}":{"url":"${mcpUrl}"}}}`,
@@ -210,21 +274,28 @@ const AGENT_INSTRUCTION_BUILDERS: Record<BlackboxMcpAgent, AgentInstructionBuild
       "Save this JSON configuration in ~/.gemini/config/mcp_config.json (global) or .agents/mcp_config.json (workspace).",
     signInTitle: "Antigravity MCP sign-in",
     signInCommand: "/mcp",
-    signInDescription: `Run /mcp in Antigravity (agy), select ${serverName}, and choose Authenticate to authorize Blackbox with your Explorer account in the browser.`,
+    signInDescription: isSelfHosted
+      ? "No OAuth sign-in required with local authentication — run /mcp in Antigravity to verify."
+      : `Run /mcp in Antigravity (agy), select ${serverName}, and choose Authenticate to authorize Blackbox with your Explorer account in the browser.`,
   }),
-  windsurf: ({ serverName, mcpUrl, isStaging }) => ({
-    label: "Windsurf",
-    setupTitle: isStaging ? "Windsurf MCP setup" : "Windsurf plugin setup",
-    setup: isStaging
-      ? `{"mcpServers":{"${serverName}":{"serverUrl":"${mcpUrl}"}}}`
-      : "softprobe/softprobe-plugin",
-    setupDescription: isStaging
-      ? "Save this JSON configuration in ~/.codeium/windsurf/mcp_config.json (or open Windsurf MCP settings)."
-      : "Open the Windsurf Plugin Store and install softprobe-blackbox@softprobe from softprobe/softprobe-plugin.",
-    signInTitle: "Windsurf MCP sign-in",
-    signInCommand: "Windsurf Settings → Cascade → Plugins / MCP",
-    signInDescription: `Open Windsurf MCP settings, select ${serverName}, and authorize Blackbox with your Explorer account in the browser.`,
-  }),
+  windsurf: ({ serverName, mcpUrl, isStaging, isSelfHosted }) => {
+    const direct = isStaging || isSelfHosted;
+    return {
+      label: "Windsurf",
+      setupTitle: direct ? "Windsurf MCP setup" : "Windsurf plugin setup",
+      setup: direct
+        ? `{"mcpServers":{"${serverName}":{"serverUrl":"${mcpUrl}"}}}`
+        : "softprobe/softprobe-plugin",
+      setupDescription: direct
+        ? "Save this JSON configuration in ~/.codeium/windsurf/mcp_config.json (or open Windsurf MCP settings)."
+        : "Open the Windsurf Plugin Store and install softprobe-blackbox@softprobe from softprobe/softprobe-plugin.",
+      signInTitle: "Windsurf MCP sign-in",
+      signInCommand: "Windsurf Settings → Cascade → Plugins / MCP",
+      signInDescription: isSelfHosted
+        ? `No OAuth sign-in required with local authentication — verify ${serverName} is connected in Windsurf MCP settings.`
+        : `Open Windsurf MCP settings, select ${serverName}, and authorize Blackbox with your Explorer account in the browser.`,
+    };
+  },
 };
 
 export function getBlackboxMcpAgentInstruction(
@@ -233,9 +304,10 @@ export function getBlackboxMcpAgentInstruction(
 ): BlackboxMcpAgentInstruction {
   const serverName = mcpServerNameForUrl(mcpUrl);
   const isStaging = mcpUrl.startsWith(STAGING_EXPLORER_ORIGIN);
+  const isSelfHosted = isSelfHostedExplorerOrigin(mcpUrl);
   return {
     id: agent,
-    ...AGENT_INSTRUCTION_BUILDERS[agent]({ serverName, mcpUrl, isStaging }),
+    ...AGENT_INSTRUCTION_BUILDERS[agent]({ serverName, mcpUrl, isStaging, isSelfHosted }),
   };
 }
 
@@ -287,23 +359,26 @@ function resolveExplorerOrigin(explorerOrigin?: string): string {
 }
 
 function buildObiSetupSection(traceEndpoint: string): string[] {
+  const obiInstallBlock = [
+        "Install the official OpenTelemetry OBI v1.0.0 Linux binary in the backend container or host:",
+        "```bash",
+        'ARCH="$(uname -m)"',
+        'case "$ARCH" in',
+        '  x86_64|amd64) ARCH="amd64" ;;',
+        '  aarch64|arm64) ARCH="arm64" ;;',
+        "esac",
+        'curl -fsSL -O "https://github.com/open-telemetry/opentelemetry-ebpf-instrumentation/releases/download/v1.0.0/obi-v1.0.0-linux-${ARCH}.tar.gz"',
+        'curl -fsSL -O "https://github.com/open-telemetry/opentelemetry-ebpf-instrumentation/releases/download/v1.0.0/SHA256SUMS"',
+        'grep "obi-v1.0.0-linux-${ARCH}.tar.gz" SHA256SUMS | sha256sum -c -',
+        'sudo tar -xzf "obi-v1.0.0-linux-${ARCH}.tar.gz" -C /usr/local/bin obi',
+        "sudo chmod 0755 /usr/local/bin/obi",
+        "```",
+      ];
   return [
     "### Step 4: Configure Official OpenTelemetry OBI v1.0.0 (`obi.yaml`)",
     "Inspect the existing Docker, Kubernetes, VM, or process deployment configuration. Add the official OpenTelemetry OBI v1.0.0 binary/configuration to that deployment, exporting to the OTLP trace endpoint above with the same Ingestion Key. Store the key in the deployment's secret store (`${INGESTION_KEY}`) and never commit the literal key into `obi.yaml` or server config files. Do not create a parallel deployment or build a Softprobe OBI fork.",
     "",
-    "Install the official OpenTelemetry OBI v1.0.0 Linux binary in the backend container or host:",
-    "```bash",
-    'ARCH="$(uname -m)"',
-    'case "$ARCH" in',
-    '  x86_64|amd64) ARCH="amd64" ;;',
-    '  aarch64|arm64) ARCH="arm64" ;;',
-    "esac",
-    'curl -fsSL -O "https://github.com/open-telemetry/opentelemetry-ebpf-instrumentation/releases/download/v1.0.0/obi-v1.0.0-linux-${ARCH}.tar.gz"',
-    'curl -fsSL -O "https://github.com/open-telemetry/opentelemetry-ebpf-instrumentation/releases/download/v1.0.0/SHA256SUMS"',
-    'grep "obi-v1.0.0-linux-${ARCH}.tar.gz" SHA256SUMS | sha256sum -c -',
-    'sudo tar -xzf "obi-v1.0.0-linux-${ARCH}.tar.gz" -C /usr/local/bin obi',
-    "sudo chmod 0755 /usr/local/bin/obi",
-    "```",
+    ...obiInstallBlock,
     "",
     "Create `obi.yaml` tailored to the backend's actual `open_ports`, runtime (`nodejs`, `go`, or `java`), allowlisted HTTP routes, and sensitive JSON paths:",
     "```yaml",
@@ -396,7 +471,7 @@ function buildObiSetupSection(traceEndpoint: string): string[] {
 function buildMobileHostAgentPrompt(options: BlackboxSetupPromptOptions): string {
   const framework = blackboxFrameworkLabel(options.framework);
   const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
-  const exporterBase = `${explorerOrigin}/api/thelake`;
+  const exporterBase = explorerOrigin;
   const traceEndpoint = `${exporterBase}/v1/traces`;
   const mcpUrl = `${explorerOrigin}/mcp`;
   const mobilePlatform = options.mobilePlatform ?? "android";
@@ -427,10 +502,10 @@ function buildMobileHostAgentPrompt(options: BlackboxSetupPromptOptions): string
     "- Identify the Android `applicationId` or iOS `PRODUCT_BUNDLE_IDENTIFIER`, how the mobile app configures its API base URL at launch, and the backend listener port(s).",
     "",
     "### Step 2: Configure Zero-SDK Mobile `agent.act` (`@softprobe/e2e/mobile`)",
-    "Install `@softprobe/e2e` and `e2e` as devDependencies, then create `e2e.config.ts`:",
+    ...(["Install `@softprobe/e2e` and `e2e` as devDependencies, then create `e2e.config.ts`:"]),
     "",
     "```ts",
-    'import type { E2EConfig } from "e2e";',
+    ...(['import type { E2EConfig } from "e2e";']),
     "import {",
     "  mobileTools,",
     "  softprobeCachedAgent,",
@@ -508,7 +583,7 @@ function buildMobileHostAgentPrompt(options: BlackboxSetupPromptOptions): string
 function buildMobileOtelSdkPrompt(options: BlackboxSetupPromptOptions): string {
   const framework = blackboxFrameworkLabel(options.framework);
   const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
-  const exporterBase = `${explorerOrigin}/api/thelake`;
+  const exporterBase = explorerOrigin;
   const traceEndpoint = `${exporterBase}/v1/traces`;
   const mcpUrl = `${explorerOrigin}/mcp`;
 
@@ -541,6 +616,7 @@ function buildMobileOtelSdkPrompt(options: BlackboxSetupPromptOptions): string {
     "### Step 2: Install the Matching OpenTelemetry Mobile Extension",
     "",
     "#### Option A — React Native / Expo (`@softprobe/react-native` on `@opentelemetry/sdk-trace-base`)",
+    ...([]),
     "Call `initSoftprobeReactNative` at startup (or call `installSoftprobeReactNative({ tracerProvider, platform, ... })` on an existing `BasicTracerProvider` from `@opentelemetry/sdk-trace-base`) to enable semantic UI action capture (`captureSemanticActions`) with `secrets-only` input redaction:",
     "```ts",
     'import { Platform } from "react-native";',
@@ -628,12 +704,102 @@ export function buildBlackboxMobileSetupPrompt(options: BlackboxMobileSetupPromp
   });
 }
 
+function buildPiSetupPrompt(options: BlackboxSetupPromptOptions): string {
+  const framework = blackboxFrameworkLabel(options.framework);
+  const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
+  const exporterBase = explorerOrigin;
+  const traceEndpoint = `${exporterBase}/v1/traces`;
+  const mcpUrl = `${explorerOrigin}/mcp`;
+  const ingestionKey = options.ingestionKey ?? options.apiKey ?? "";
+
+  const cliInstallLines = [
+        "Install the published Softprobe Pi extension:",
+        "```bash",
+        "pi install npm:@softprobe/pi",
+        "```",
+      ];
+
+  const embeddedInstallLine = "Install `@softprobe/pi` and `@earendil-works/pi-coding-agent` in your application, export the OTLP environment variables from Option A above in the host process before calling `createAgentSession` / `bindExtensions`, add `softprobePi` to `DefaultResourceLoader`, and emit `session_shutdown` before `dispose()` so buffered spans flush cleanly:";
+
+  return [
+    `Set up Softprobe Blackbox session capture for "${options.agentName}" (${framework}, environment: \`${options.environment}\`).`,
+    "",
+    "## How Softprobe Pi Works",
+    `The \`@softprobe/pi\` extension for \`@earendil-works/pi-coding-agent\` (\`^1.8.0\`, Node.js \`>= 22.19\`) exports Pi coding-agent sessions over OTLP HTTP/JSON into Softprobe Explorer (\`${explorerOrigin}\`):`,
+    "1. **Session grouping**: Uses Pi's existing session ID (`sp.session.id`) so every turn in a Pi conversation lands in one correlated Session.",
+    "2. **Agent, LLM, and tool spans**: Records `pi.turn` (`agent`), `pi.generation` (`generation`, including prompts, completions, usage, cost, response model/ID, and thinking blocks when supplied), and tool call spans (`tool`, including arguments, results, and `error` status on failures). Note: current `@softprobe/pi` releases always emit `service.name=\"pi\"` and `agent.name=\"pi\"` (not overridable via environment variables).",
+    "3. **Privacy & redaction**: Captures prompts, assistant messages, and tool inputs/outputs. Structured sensitive keys are redacted by `@softprobe/tracing`, but secrets embedded in free text are not reliably removed — only enable it where session content may be sent to your Blackbox workspace.",
+    "",
+    "## Ingestion Key Scope (Ingest-Only)",
+    `- **Agent Name**: \`${options.agentName}\``,
+    `- **Environment**: \`${options.environment}\``,
+    `- **App Integration**: ${framework}`,
+    `- **Ingestion Key**: \`${ingestionKey}\``,
+    `- **Explorer HTTP Base URL**: \`${exporterBase}\``,
+    `- **OTLP HTTP Trace Endpoint**: \`${traceEndpoint}\``,
+    "",
+    "**Ingestion Key rules**:",
+    `- The Ingestion Key (\`${ingestionKey}\`) is **strictly ingest-only** (\`capabilities: ["ingest"]\`). Store it in \`INGESTION_KEY\` via your secret mechanism; never commit keys to git.`,
+    `- Calling any Explorer read, session search, or agent management endpoint with this \`spk_...\` key returns \`403 Forbidden\`. To search or verify captured Sessions, always use the Blackbox MCP server (\`${mcpUrl}\`) authenticated via your Explorer OAuth account.`,
+    "- Keep all telemetry on the Explorer HTTP proxy; do not send it directly to TheLake.",
+    "",
+    "## Setup Instructions",
+    "### Step 1: Verify Prerequisites",
+    "- Confirm Pi `1.8.0` (`@earendil-works/pi-coding-agent@^1.8.0`) and Node.js `22.19` or later are available, and configure your model provider.",
+    "",
+    "### Step 2: Install `@softprobe/pi` and Configure OTLP Environment",
+    "",
+    "#### Option A — Pi CLI",
+    ...cliInstallLines,
+    "",
+    "Export the OTLP trace configuration in the shell that starts Pi (replace the placeholder with your Ingestion Key above and restart Pi after changing environment variables):",
+    "```bash",
+    'export INGESTION_KEY="<Ingestion Key>"',
+    `export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="${traceEndpoint}"`,
+    'export OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer ${INGESTION_KEY}"',
+    'export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL="http/json"',
+    `export OTEL_RESOURCE_ATTRIBUTES="deployment.environment.name=${options.environment}"`,
+    "```",
+    "",
+    "#### Option B — Embedded Pi SDK",
+    embeddedInstallLine,
+    "```ts",
+    'import { createAgentSession, DefaultResourceLoader, getAgentDir } from "@earendil-works/pi-coding-agent";',
+    'import softprobePi from "@softprobe/pi";',
+    "",
+    "const resourceLoader = new DefaultResourceLoader({",
+    "  cwd: process.cwd(),",
+    "  agentDir: getAgentDir(),",
+    "  extensionFactories: [softprobePi],",
+    "});",
+    "await resourceLoader.reload();",
+    "const { session } = await createAgentSession({ resourceLoader });",
+    "",
+    "try {",
+    "  await session.bindExtensions({});",
+    '  await session.prompt("Use the shell to print hello world.");',
+    "} finally {",
+    "  try {",
+    '    await session.extensionRunner?.emit({ type: "session_shutdown", reason: "quit" });',
+    "  } finally {",
+    "    session.dispose();",
+    "  }",
+    "}",
+    "```",
+    "",
+    "### Step 3: Run a Synthetic Pi Session and Verify via Blackbox MCP",
+    "1. Start Pi (or run your embedded Pi host) and send a synthetic prompt that exercises a tool, such as `Use the shell to print hello world, then tell me what it printed.`. Do not send real customer data or raw secrets.",
+    `2. Use Blackbox MCP's Session inspection tools (\`${mcpUrl}\`, OAuth user access — never the Ingestion Key) to search Sessions (note: current \`@softprobe/pi\` releases always emit \`service.name="pi"\` and \`agent.name="pi"\`), call \`get_session_spans\`, and verify that \`pi.turn\` (\`agent\`), \`pi.generation\` (\`generation\`), and \`tool\` spans appear in Trajectory in one Session. Report the Session ID, span types, and any missing evidence.`,
+    "3. Do not claim verification from configuration alone.",
+  ].join("\n");
+}
+
 function frameworkInstructions(
-  framework: Exclude<BlackboxFramework, "mobile-e2e" | "mobile-otel">,
+  framework: Exclude<BlackboxFramework, "pi" | "mobile-e2e" | "mobile-otel">,
   options: BlackboxSetupPromptOptions,
 ): string[] {
   const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
-  const exporterBase = `${explorerOrigin}/api/thelake`;
+  const exporterBase = explorerOrigin;
   const traceEndpoint = `${exporterBase}/v1/traces`;
   switch (framework) {
     case "web":
@@ -674,6 +840,9 @@ function frameworkInstructions(
 }
 
 export function buildBlackboxSetupPrompt(options: BlackboxSetupPromptOptions): string {
+  if (options.framework === "pi") {
+    return buildPiSetupPrompt(options);
+  }
   if (options.framework === "mobile-e2e") {
     return buildMobileHostAgentPrompt(options);
   }
@@ -682,7 +851,7 @@ export function buildBlackboxSetupPrompt(options: BlackboxSetupPromptOptions): s
   }
   const framework = blackboxFrameworkLabel(options.framework);
   const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
-  const exporterBase = `${explorerOrigin}/api/thelake`;
+  const exporterBase = explorerOrigin;
   const traceEndpoint = `${exporterBase}/v1/traces`;
   const mcpUrl = `${explorerOrigin}/mcp`;
   return [
@@ -720,6 +889,7 @@ export function buildBlackboxSetupPrompt(options: BlackboxSetupPromptOptions): s
     "",
     "### Step 2: Configure Browser Capture (`@softprobe/web-record`)",
     `Configure browser capture with the published \`@softprobe/web-record\` SDK. Add \`@softprobe/web-record\` to the frontend package dependencies and initialize \`RecordSdk.init\` once in the browser entrypoint before API requests with the Workspace Ingestion Key, OTLP endpoint \`${traceEndpoint}\`, environment \`${options.environment}\`, semantic UI action capture (\`captureSemanticActions: true\`, \`inputCapture: "secrets-only"\`), and the allowlisted \`httpBodyCapture.routes\` found in this app's code. Do not add a second app ID.`,
+    ...([]),
     "",
     "```ts",
     'import { RecordSdk } from "@softprobe/web-record";',
@@ -780,13 +950,68 @@ function isUiActionSpan(span: Pick<SpanDetail, "span_type" | "attributes">): boo
   );
 }
 
+export function resolveBlackboxVerificationAgentNames(
+  framework: BlackboxFramework,
+  displayName: string,
+): string[] {
+  const names: string[] = [];
+  const trimmed = displayName.trim();
+  if (trimmed) names.push(trimmed);
+  if (framework === "pi" && !names.includes("pi")) {
+    names.push("pi");
+  }
+  return names;
+}
+
+export async function probeBlackboxAgentVerification(args: {
+  framework: BlackboxFramework;
+  displayName: string;
+  searchSessions: (agentName: string) => Promise<Array<{ session_id?: string | null }>>;
+  fetchSession: (
+    sessionId: string,
+  ) => Promise<{ spans: Array<Pick<SpanDetail, "span_type" | "attributes">> } | null>;
+}): Promise<{ verified: true } | { verified: false; missing: string[] }> {
+  const candidateNames = resolveBlackboxVerificationAgentNames(args.framework, args.displayName);
+  const seenSessionIds = new Set<string>();
+  let missing: string[] = ["Session"];
+  for (const candidateName of candidateNames) {
+    const items = await args.searchSessions(candidateName);
+    for (const item of items) {
+      if (!item.session_id || seenSessionIds.has(item.session_id)) continue;
+      seenSessionIds.add(item.session_id);
+      const session = await args.fetchSession(item.session_id);
+      const evidence = hasBlackboxSessionEvidence(args.framework, session);
+      if (evidence.verified) return { verified: true };
+      missing = evidence.missing;
+    }
+  }
+  return { verified: false, missing };
+}
+
+export function formatBlackboxVerifyFallback(
+  framework: BlackboxFramework,
+  agentName: string,
+  unassignedTraceCount: number,
+  webFallback: string | null,
+): string | null {
+  if (framework === "pi") {
+    if (unassignedTraceCount > 0) {
+      return `Pi traces are arriving for "${agentName}" (${unassignedTraceCount} unassigned trace${unassignedTraceCount === 1 ? "" : "s"}), without a Session ID yet. Open Inspect -> Traces to inspect them, and check that @softprobe/pi ran with session_start and flushed via session_shutdown.`;
+    }
+    return null;
+  }
+  return webFallback;
+}
+
 export function hasBlackboxSessionEvidence(
   framework: BlackboxFramework,
   session: { spans: Array<Pick<SpanDetail, "span_type" | "attributes">> } | null,
 ): { verified: true } | { verified: false; missing: string[] } {
   const spans = session?.spans ?? [];
   const missing: string[] = [];
-  if (!spans.some(isHttpSpan)) missing.push("HTTP span");
+  if (framework !== "pi" && !spans.some(isHttpSpan)) {
+    missing.push("HTTP span");
+  }
   if (framework === "mobile-e2e" || framework === "mobile-otel") {
     if (!spans.some(isUiActionSpan)) {
       missing.push("mobile UI action span");
@@ -852,7 +1077,9 @@ export function auditBlackboxSetupRepo(
       /traceparent/i.test(backendFiles),
     obiConfigValidStructure:
       obiFileContent.includes('file_format: "1.0"') &&
-      (obiFileContent.includes("https://explorer.softprobe.ai/api/thelake/v1/traces") ||
+      (obiFileContent.includes("https://explorer.softprobe.ai/v1/traces") ||
+        obiFileContent.includes("https://explorer-staging.softprobe.ai/v1/traces") ||
+        obiFileContent.includes("https://explorer.softprobe.ai/api/thelake/v1/traces") ||
         obiFileContent.includes("https://explorer-staging.softprobe.ai/api/thelake/v1/traces")) &&
       obiFileContent.includes('version: "2.0"') &&
       obiFileContent.includes(expected.backendPort) &&

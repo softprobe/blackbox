@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { UserProfileView } from "./auth/userProfile";
 import type { WorkspaceView } from "./auth/workspaceView";
 import { SoftprobeMark, SoftprobeWordmark } from "./brand/SoftprobeWordmark";
+import { useT } from "./i18n";
 
 export type ProductScreen =
   | "findings"
@@ -36,6 +37,7 @@ export function Sidebar({
   onSelectWorkspace,
   canManageMembers = true,
 }: SidebarProps) {
+  const t = useT();
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem("softprobe.sidebar.collapsed.v1") === "1"; }
     catch { return false; }
@@ -46,7 +48,7 @@ export function Sidebar({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const popoverId = `${useId()}-workspace-popover`;
   const triggerId = `${popoverId}-trigger`;
-  const workspaceName = workspace?.name ?? "Workspace";
+  const workspaceName = workspace?.name ?? t("nav.workspace");
   const workspaceInitials = workspace?.initials ?? "WS";
   const canSwitchWorkspace = Boolean(workspace?.id && onSelectWorkspace && workspaces.length > 1);
 
@@ -65,20 +67,20 @@ export function Sidebar({
     try {
       await onSelectWorkspace(nextWorkspaceId);
     } catch (error) {
-      setWorkspaceSwitchError(error instanceof Error ? error.message : "Unable to switch workspace");
+      setWorkspaceSwitchError(error instanceof Error ? error.message : t("nav.switchWsError"));
     } finally {
       setWorkspaceSwitching(false);
     }
   }
 
   return (
-    <aside id="product-sidebar" className={`sidebar${collapsed ? " is-collapsed" : ""}`} aria-label="Product navigation">
+    <aside id="product-sidebar" className={`sidebar${collapsed ? " is-collapsed" : ""}`} aria-label={t("nav.productAria")}>
       <div className="brand">
         <SoftprobeWordmark className="brand-logo-full" />
         <SoftprobeMark className="brand-logo-icon" />
         <button type="button" className="sidebar-toggle" aria-controls="product-sidebar"
-          aria-expanded={!collapsed} aria-label={collapsed ? "Expand navigation" : "Collapse navigation"}
-          title={collapsed ? "Expand navigation" : "Collapse navigation"} onClick={() => {
+          aria-expanded={!collapsed} aria-label={collapsed ? t("nav.expand") : t("nav.collapse")}
+          title={collapsed ? t("nav.expand") : t("nav.collapse")} onClick={() => {
             const next = !collapsed;
             setCollapsed(next);
             try { localStorage.setItem("softprobe.sidebar.collapsed.v1", next ? "1" : "0"); } catch { /* optional preference */ }
@@ -88,12 +90,12 @@ export function Sidebar({
       </div>
 
       <nav className="nav">
-        <div className="nav-label">Inspect</div>
+        <div className="nav-label">{t("nav.group.inspect")}</div>
 
         <button
           type="button"
           className={`nav-item ${activeScreen === "findings" ? "active" : ""}`}
-          aria-label="Findings" data-label="Findings" aria-current={activeScreen === "findings" ? "page" : undefined}
+          aria-label={t("nav.findings")} data-label={t("nav.findings")} aria-current={activeScreen === "findings" ? "page" : undefined}
           onClick={() => onNavigate("findings")}
         >
           <span className="nav-icon">
@@ -102,14 +104,14 @@ export function Sidebar({
               <path d="M7.5 10h5" />
             </svg>
           </span>
-          <span>Findings</span>
+          <span>{t("nav.findings")}</span>
           {findingsCount > 0 ? <span className="nav-count">{findingsCount}</span> : null}
         </button>
 
         <button
           type="button"
           className={`nav-item ${activeScreen === "sessions" ? "active" : ""}`}
-          aria-label="Sessions" data-label="Sessions" aria-current={activeScreen === "sessions" ? "page" : undefined}
+          aria-label={t("nav.sessions")} data-label={t("nav.sessions")} aria-current={activeScreen === "sessions" ? "page" : undefined}
           onClick={() => onNavigate("sessions")}
         >
           <span className="nav-icon">
@@ -120,13 +122,13 @@ export function Sidebar({
               <circle cx="3.5" cy="15" r=".7" />
             </svg>
           </span>
-          <span>Sessions</span>
+          <span>{t("nav.sessions")}</span>
         </button>
 
         <button
           type="button"
           className={`nav-item ${activeScreen === "sql" ? "active" : ""}`}
-          aria-label="SQL" data-label="SQL" aria-current={activeScreen === "sql" ? "page" : undefined}
+          aria-label={t("nav.sql")} data-label={t("nav.sql")} aria-current={activeScreen === "sql" ? "page" : undefined}
           onClick={() => onNavigate("sql")}
         >
           <span className="nav-icon">
@@ -135,13 +137,13 @@ export function Sidebar({
               <path d="M7 8 4.8 10 7 12M10 12h3.5" />
             </svg>
           </span>
-          <span>SQL</span>
+          <span>{t("nav.sql")}</span>
         </button>
 
         <button
           type="button"
           className={`nav-item ${activeScreen === "traces" ? "active" : ""}`}
-          aria-label="Traces" data-label="Traces" aria-current={activeScreen === "traces" ? "page" : undefined}
+          aria-label={t("nav.traces")} data-label={t("nav.traces")} aria-current={activeScreen === "traces" ? "page" : undefined}
           onClick={() => onNavigate("traces")}
         >
           <span className="nav-icon">
@@ -152,15 +154,15 @@ export function Sidebar({
               <circle cx="9.5" cy="14.5" r="1.2" />
             </svg>
           </span>
-          <span>Traces</span>
+          <span>{t("nav.traces")}</span>
         </button>
 
-        <div className="nav-label manage-label">Manage</div>
+        <div className="nav-label manage-label">{t("nav.group.manage")}</div>
 
         <button
           type="button"
           className={`nav-item ${activeScreen === "agents" ? "active" : ""}`}
-          aria-label="Agents" data-label="Agents" aria-current={activeScreen === "agents" ? "page" : undefined}
+          aria-label={t("nav.agents")} data-label={t("nav.agents")} aria-current={activeScreen === "agents" ? "page" : undefined}
           onClick={() => onNavigate("agents")}
         >
           <span className="nav-icon">
@@ -169,13 +171,13 @@ export function Sidebar({
               <path d="M4.5 17c.5-3 2.4-4.5 5.5-4.5s5 1.5 5.5 4.5" />
             </svg>
           </span>
-          <span>Agents</span>
+          <span>{t("nav.agents")}</span>
         </button>
 
         <button
           type="button"
           className={`nav-item ${activeScreen === "policies" ? "active" : ""}`}
-          aria-label="Policies" data-label="Policies" aria-current={activeScreen === "policies" ? "page" : undefined}
+          aria-label={t("nav.policies")} data-label={t("nav.policies")} aria-current={activeScreen === "policies" ? "page" : undefined}
           onClick={() => onNavigate("policies")}
         >
           <span className="nav-icon">
@@ -184,13 +186,13 @@ export function Sidebar({
               <path d="M12 2.5v3h3M8 9h4M8 12h4" />
             </svg>
           </span>
-          <span>Policies</span>
+          <span>{t("nav.policies")}</span>
         </button>
 
         <button
           type="button"
           className={`nav-item ${activeScreen === "integrations" ? "active" : ""}`}
-          aria-label="Integrations" data-label="Integrations" aria-current={activeScreen === "integrations" ? "page" : undefined}
+          aria-label={t("nav.integrations")} data-label={t("nav.integrations")} aria-current={activeScreen === "integrations" ? "page" : undefined}
           onClick={() => onNavigate("integrations")}
         >
           <span className="nav-icon">
@@ -198,13 +200,13 @@ export function Sidebar({
               <path d="M7.5 6.5 5 4M12.5 6.5 15 4M10 6.5v5M7 11.5h6v2a3 3 0 0 1-6 0v-2ZM10 16.5V18" />
             </svg>
           </span>
-          <span>Integrations</span>
+          <span>{t("nav.integrations")}</span>
         </button>
 
         <button
           type="button"
           className={`nav-item ${activeScreen === "blackbox-mcp" ? "active" : ""}`}
-          aria-label="Blackbox MCP" data-label="Blackbox MCP" aria-current={activeScreen === "blackbox-mcp" ? "page" : undefined}
+          aria-label={t("nav.blackboxMcp")} data-label={t("nav.blackboxMcp")} aria-current={activeScreen === "blackbox-mcp" ? "page" : undefined}
           onClick={() => onNavigate("blackbox-mcp")}
         >
           <span className="nav-icon">
@@ -212,14 +214,14 @@ export function Sidebar({
               <path d="M6.5 4.5h7M6.5 15.5h7M4.5 7v6M15.5 7v6M6.5 4.5a2 2 0 1 0-4 0 2 2 0 0 0 4 0ZM17.5 4.5a2 2 0 1 0-4 0 2 2 0 0 0 4 0ZM6.5 15.5a2 2 0 1 0-4 0 2 2 0 0 0 4 0ZM17.5 15.5a2 2 0 1 0-4 0 2 2 0 0 0 4 0Z" />
             </svg>
           </span>
-          <span>Blackbox MCP</span>
+          <span>{t("nav.blackboxMcp")}</span>
         </button>
 
         {canManageMembers ? (
           <button
             type="button"
             className={`nav-item ${activeScreen === "members" ? "active" : ""}`}
-            aria-label="Members" data-label="Members" aria-current={activeScreen === "members" ? "page" : undefined}
+            aria-label={t("nav.members")} data-label={t("nav.members")} aria-current={activeScreen === "members" ? "page" : undefined}
             onClick={() => onNavigate("members")}
           >
             <span className="nav-icon">
@@ -229,14 +231,14 @@ export function Sidebar({
                 <path d="M13 4.5a2.2 2.2 0 0 1 0 4.2M14 12c2 .2 3.2 1.4 3.5 4" />
               </svg>
             </span>
-            <span>Members</span>
+            <span>{t("nav.members")}</span>
           </button>
         ) : null}
 
         <button
           type="button"
           className={`nav-item ${activeScreen === "settings" ? "active" : ""}`}
-          aria-label="Settings" data-label="Settings" aria-current={activeScreen === "settings" ? "page" : undefined}
+          aria-label={t("nav.settings")} data-label={t("nav.settings")} aria-current={activeScreen === "settings" ? "page" : undefined}
           onClick={() => onNavigate("settings")}
         >
           <span className="nav-icon">
@@ -245,7 +247,7 @@ export function Sidebar({
               <circle cx="10" cy="10" r="2.2" />
             </svg>
           </span>
-          <span>Settings</span>
+          <span>{t("nav.settings")}</span>
         </button>
       </nav>
 
@@ -256,7 +258,7 @@ export function Sidebar({
           className={`workspace-trigger${workspacePopoverOpen ? " is-open" : ""}`}
           data-label={workspaceName}
           title={workspaceName}
-          aria-label="Open account and workspace menu"
+          aria-label={t("nav.openWsMenu")}
           aria-controls={popoverId}
           aria-expanded={workspacePopoverOpen}
           aria-busy={workspaceSwitching}
@@ -277,8 +279,8 @@ export function Sidebar({
           {...({ popover: "auto" } as Record<string, string>)}
         >
           {userProfile ? (
-            <section className="workspace-popover-section" aria-label="Your profile">
-              <h2 className="workspace-popover-heading">Your profile</h2>
+            <section className="workspace-popover-section" aria-label={t("nav.yourProfile")}>
+              <h2 className="workspace-popover-heading">{t("nav.yourProfile")}</h2>
               <div className="workspace-popover-profile">
                 <span className="workspace-popover-avatar" aria-hidden="true">{userProfile.initials}</span>
                 <div className="workspace-popover-copy">
@@ -290,8 +292,8 @@ export function Sidebar({
           ) : null}
 
           {workspace ? (
-            <section className="workspace-popover-section" aria-label="Current workspace">
-              <h2 className="workspace-popover-heading">Current workspace</h2>
+            <section className="workspace-popover-section" aria-label={t("nav.currentWorkspace")}>
+              <h2 className="workspace-popover-heading">{t("nav.currentWorkspace")}</h2>
               <div className="workspace-popover-profile">
                 <span className="workspace-popover-avatar" aria-hidden="true">{workspace.initials}</span>
                 <div className="workspace-popover-copy">
@@ -303,8 +305,8 @@ export function Sidebar({
           ) : null}
 
           {canSwitchWorkspace ? (
-            <section className="workspace-popover-section" aria-label="Switch workspace">
-              <h2 className="workspace-popover-heading">Switch workspace</h2>
+            <section className="workspace-popover-section" aria-label={t("nav.switchWorkspace")}>
+              <h2 className="workspace-popover-heading">{t("nav.switchWorkspace")}</h2>
               <div className="workspace-options">
                 {workspaces.map((item) => {
                   const isCurrent = item.id === workspace?.id;
@@ -323,7 +325,7 @@ export function Sidebar({
                         <strong>{item.name}</strong>
                         {item.role ? <span className="workspace-role">{item.role}</span> : null}
                       </span>
-                      {isCurrent ? <span className="workspace-option-current">Current</span> : null}
+                      {isCurrent ? <span className="workspace-option-current">{t("nav.current")}</span> : null}
                     </button>
                   );
                 })}

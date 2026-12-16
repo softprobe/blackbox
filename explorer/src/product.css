@@ -2,12 +2,12 @@
    Softprobe Product Design System — Ported from Softprobe MVP UI Prototype
 
    Tokens live on `.product-shell` (not :root / body.spd) so they do not fight
-   the explorer design-system light-dark() palette. Without this, dark OS theme
-   makes --surface/--ink dark while --canvas stays cream → white-on-white code.
+   the explorer design-system light-dark() palette. Dark OS / data-theme must
+   flip the whole shell pair together; partial flips (light --canvas + dark
+   --ink) make primary CTAs and code panes white-on-white.
    ========================================================================== */
 
 .product-shell {
-  /* Lock prototype to light cream; ignore OS / html[data-theme] dark. */
   color-scheme: light;
   --canvas: #F4F1EA;
   --sidebar: #F0ECE2;
@@ -47,6 +47,7 @@
   color: var(--ink);
 }
 
+/* Dark shell tokens: explicit app theme OR OS dark while theme follows system. */
 .spd[data-theme="dark"] .product-shell,
 html[data-theme="dark"] .product-shell {
   color-scheme: dark;
@@ -68,6 +69,8 @@ html[data-theme="dark"] .product-shell {
   --accent: #d48b68;
   --accent-solid: #d48b68;
   --accent-on: #121316;
+  --success: #3d9a6a;
+  --warning: #d28c14;
   --danger-bg: rgba(220, 60, 48, 0.15);
   --warning-bg: rgba(210, 140, 20, 0.15);
   --success-bg: rgba(40, 160, 100, 0.15);
@@ -77,14 +80,59 @@ html[data-theme="dark"] .product-shell {
   --active: rgba(255, 255, 255, 0.07);
 }
 
+@media (prefers-color-scheme: dark) {
+  .spd:not([data-theme="light"]) .product-shell {
+    color-scheme: dark;
+    --canvas: #121316;
+    --sidebar: #16171b;
+    --surface: #1a1b20;
+    --surface-2: #22232a;
+    --surface-3: #2a2b33;
+    --ink: #eceef2;
+    --ink-2: #8d92a0;
+    --ink-3: #6e7382;
+    --body: #c5c9d3;
+    --muted: #8d92a0;
+    --quiet: #6e7382;
+    --faint: #505462;
+    --border: #2e303b;
+    --border-soft: #262732;
+    --border-strong: #3a3c48;
+    --accent: #d48b68;
+    --accent-solid: #d48b68;
+    --accent-on: #121316;
+    --success: #3d9a6a;
+    --warning: #d28c14;
+    --danger-bg: rgba(220, 60, 48, 0.15);
+    --warning-bg: rgba(210, 140, 20, 0.15);
+    --success-bg: rgba(40, 160, 100, 0.15);
+    --bg: var(--canvas);
+    --panel: var(--surface);
+    --hover: rgba(255, 255, 255, 0.04);
+    --active: rgba(255, 255, 255, 0.07);
+  }
+}
+
 .spd[data-theme="dark"] .product-shell .product-main,
 html[data-theme="dark"] .product-shell .product-main {
   background-image: radial-gradient(#262732 1px, transparent 1px);
 }
 
+@media (prefers-color-scheme: dark) {
+  .spd:not([data-theme="light"]) .product-shell .product-main {
+    background-image: radial-gradient(#262732 1px, transparent 1px);
+  }
+}
+
 .spd[data-theme="dark"] .product-shell .product-topbar,
 html[data-theme="dark"] .product-shell .product-topbar {
   background: rgba(18, 19, 22, 0.94);
+}
+
+@media (prefers-color-scheme: dark) {
+  .spd:not([data-theme="light"]) .product-shell .product-topbar {
+    background: rgba(18, 19, 22, 0.94);
+  }
 }
 
 .product-shell .mono {
@@ -129,6 +177,8 @@ html[data-theme="dark"] .product-shell .product-topbar {
   border-color: var(--border-strong);
 }
 
+/* Filled primary keeps ink/canvas. Re-state fill on :hover so the generic
+   `.btn:hover { background: surface }` rule cannot wash text+fill to one tone. */
 .product-shell .btn.primary,
 .product-shell .btn--primary {
   background: var(--ink);
@@ -138,7 +188,12 @@ html[data-theme="dark"] .product-shell .product-topbar {
 }
 
 .product-shell .btn.primary:hover,
-.product-shell .btn--primary:hover {
+.product-shell .btn--primary:hover,
+.product-shell .btn.primary:focus-visible,
+.product-shell .btn--primary:focus-visible {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--canvas);
   filter: brightness(1.18);
 }
 
@@ -832,6 +887,8 @@ html[data-theme="dark"] .product-shell .product-topbar {
   background: var(--surface);
   border-radius: 3px;
   overflow: visible;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .session-table-toolbar {
@@ -839,6 +896,7 @@ html[data-theme="dark"] .product-shell .product-topbar {
   z-index: 6;
   min-height: 45px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 7px 14px;
@@ -1053,18 +1111,25 @@ html[data-theme="dark"] .product-shell .product-topbar {
 .session-toolbar-actions {
   margin-left: auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .session-id-find {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .session-id-input {
   width: 220px;
+  max-width: 100%;
+  min-width: 0;
   box-sizing: border-box;
   min-height: 28px;
   padding: 4px 8px;
@@ -1074,6 +1139,51 @@ html[data-theme="dark"] .product-shell .product-topbar {
   color: var(--ink);
   font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .session-table-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+
+  .session-filter-summary {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .session-toolbar-actions {
+    margin-left: 0;
+    width: 100%;
+    min-width: 0;
+    gap: 6px;
+  }
+
+  .session-id-find {
+    flex: 1 1 160px;
+    min-width: 0;
+  }
+
+  .session-id-input {
+    flex: 1 1 auto;
+    width: 0;
+    min-width: 96px;
+  }
+
+  .session-toolbar-actions .filter-wrap {
+    flex-shrink: 0;
+  }
+
+  .session-filter-trigger {
+    white-space: nowrap;
+  }
+
+  .filter-menu,
+  .trp-popover {
+    max-width: calc(100vw - 32px);
+  }
 }
 
 .session-id-input:focus {
@@ -4098,6 +4208,7 @@ select.input:focus,
 .onboarding-framework-label span{font:9.5px 'IBM Plex Mono',monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--quiet)}
 .onboarding-frameworks{display:grid;grid-template-columns:repeat(2,1fr);padding:4px;border:1px solid var(--border);border-radius:3px;background:var(--canvas);margin-bottom:18px}
 .onboarding-framework{min-height:66px;border:0;border-radius:2px;background:transparent;padding:11px 12px;text-align:left;cursor:pointer;color:var(--muted)}
+.onboarding-framework.full-span{grid-column:1 / -1}
 .onboarding-framework.active{background:var(--surface);color:var(--ink);box-shadow:0 2px 10px rgba(20,19,15,.09),0 0 0 1px var(--ink)}
 .onboarding-framework[disabled]{opacity:.55;cursor:default}
 .onboarding-framework b{display:block;font-size:12.5px}
@@ -4738,6 +4849,12 @@ th[aria-sort="descending"] .traces-sort-icon::before {
   color: var(--muted);
 }
 
+.traces-badge--replay {
+  background: var(--info-bg);
+  border: 1px solid color-mix(in oklab, var(--info) 35%, var(--border));
+  color: var(--info);
+}
+
 .traces-dur-cell {
   display: flex;
   flex-direction: column;
@@ -4960,6 +5077,8 @@ th[aria-sort="descending"] .traces-sort-icon::before {
 }
 
 .trace-graph-panel {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-block-size: 520px;
   height: calc(100vh - 140px);
@@ -5114,6 +5233,34 @@ th[aria-sort="descending"] .traces-sort-icon::before {
   color: var(--accent);
   font-size: 10px;
   flex-shrink: 0;
+}
+
+.trace-wf-stitch-badge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.trace-wf-replay-badge {
+  background: var(--info-bg);
+  border: 1px solid color-mix(in oklab, var(--info) 35%, var(--border));
+  color: var(--info);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.trace-replay-toggle.is-active {
+  background: var(--info-bg);
+  border-color: var(--info);
+  color: var(--info);
+}
+
+.trace-replay-empty {
+  margin: 24px 16px;
 }
 
 .trace-wf-row__timeline {
@@ -5312,13 +5459,22 @@ th[aria-sort="descending"] .traces-sort-icon::before {
   }
 }
 
+.sql-page .sql-work {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 240px;
+  gap: 12px;
+  align-items: stretch;
+}
+
 .sql-page .sql-editor {
   display: block;
   box-sizing: border-box;
   width: 100%;
-  min-height: 180px;
+  min-height: 220px;
+  max-height: 420px;
   margin: 0;
-  padding: 12px;
+  padding: 0;
+  overflow: auto;
   resize: vertical;
   border: 1px solid var(--border);
   border-radius: 2px;
@@ -5327,6 +5483,124 @@ th[aria-sort="descending"] .traces-sort-icon::before {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12.5px;
   line-height: 1.5;
+}
+
+.sql-page .sql-editor:focus-within {
+  border-color: var(--accent);
+}
+
+.sql-page .sql-editor .cm-editor {
+  min-height: 220px;
+  background: transparent;
+}
+
+.sql-page .sql-editor .cm-editor.cm-focused {
+  outline: none;
+}
+
+.sql-page .tok-keyword {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sql-page .tok-string,
+.sql-page .tok-string2 {
+  color: var(--success);
+}
+
+.sql-page .tok-number {
+  color: var(--warning);
+}
+
+.sql-page .tok-comment {
+  color: var(--faint);
+  font-style: italic;
+}
+
+.sql-page .tok-operator,
+.sql-page .tok-punctuation {
+  color: var(--ink-2);
+}
+
+.sql-page .sql-schema {
+  box-sizing: border-box;
+  max-height: 420px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+}
+
+.sql-page .sql-schema__title {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 10px 0;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.sql-page .sql-schema__hint {
+  position: sticky;
+  top: 28px;
+  z-index: 1;
+  margin: 0;
+  padding: 2px 10px 8px;
+  background: var(--surface-2);
+  color: var(--faint);
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.sql-page .sql-schema__table,
+.sql-page .sql-schema__col {
+  display: flex;
+  width: 100%;
+  margin: 0;
+  padding: 4px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sql-page .sql-schema__table {
+  font-weight: 600;
+}
+
+.sql-page .sql-schema__col {
+  color: var(--ink-2);
+  padding-left: 16px;
+}
+
+.sql-page .sql-schema__table:hover,
+.sql-page .sql-schema__col:hover {
+  background: var(--hover);
+}
+
+.sql-page .sql-schema__type {
+  margin-left: auto;
+  padding-left: 8px;
+  color: var(--faint);
+}
+
+@media (max-width: 960px) {
+  .sql-page .sql-work {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .sql-page .sql-toolbar {
@@ -5358,11 +5632,126 @@ th[aria-sort="descending"] .traces-sort-icon::before {
   margin: 0;
   font-size: 13px;
   font-weight: 600;
+  white-space: pre-wrap;
+}
+
+.sql-page .errbox__hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: pre-wrap;
 }
 
 .sql-page .sql-grid {
   height: 60vh;
-  min-height: 240px;
-  border: 1px solid var(--border-soft);
+  min-height: 280px;
+  border: 1px solid var(--border);
   background: var(--surface);
 }
+
+.sql-page .sql-grid .MuiDataGrid-root {
+  --DataGrid-rowBorderColor: var(--border-soft);
+}
+
+.sql-page .sql-grid .MuiDataGrid-columnHeader,
+.sql-page .sql-grid .MuiDataGrid-cell {
+  border-color: var(--border-soft);
+}
+
+.sql-page .sql-grid .MuiDataGrid-footerContainer {
+  min-height: 44px;
+  background: var(--surface-2);
+}
+
+.sql-page .sql-grid--empty {
+  position: relative;
+  overflow: hidden;
+}
+
+.sql-page .sql-empty-table {
+  width: 100%;
+  height: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.sql-page .sql-empty-table th,
+.sql-page .sql-empty-table td {
+  border-bottom: 1px solid var(--border-soft);
+  border-right: 1px solid var(--border-soft);
+  height: 36px;
+  padding: 0 12px;
+  text-align: left;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+.sql-page .sql-empty-table th {
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
+.sql-page .sql-empty-table th:last-child,
+.sql-page .sql-empty-table td:last-child {
+  border-right: 0;
+}
+
+.sql-page .sql-empty-table__msg {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 6px;
+  text-align: center;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent 0%, color-mix(in oklab, var(--surface) 72%, transparent) 42%, var(--surface) 100%);
+}
+
+.sql-page .sql-empty-table__msg b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.sql-page .sql-empty-table__msg span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.session-label-tab { flex: 1; min-height: 0; overflow: auto; }
+.session-label-tab[hidden] { display: none; }
+.session-labels-content { max-width: 760px; margin: 0 auto; padding: 24px; background: var(--surface); color: var(--ink); text-align: left; }
+.session-label-current { font-weight: 600; color: var(--success) !important; }
+.session-label-header { padding-bottom: 14px; border-bottom: 1px solid var(--border-soft); }
+.session-label-eyebrow { font: 10px var(--mono); letter-spacing: .1em; color: var(--accent); }
+.session-labels-content .session-label-header h2 { margin: 5px 0; font-size: 18px; letter-spacing: -.02em; }
+.session-labels-content .session-label-header p { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.session-labels-content h3 { margin: 20px 0 8px; font-size: 12px; color: var(--ink-2); }
+.session-labels-content > details { margin-top: 12px; }
+.session-labels-content > details > summary, .session-label-context > summary { cursor: pointer; color: var(--ink-2); font-size: 12px; }
+.session-label-card { margin: 7px 0; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); }
+.session-label-card > summary { cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 11px 12px; list-style: none; }
+.session-label-card > summary::-webkit-details-marker { display: none; }
+.session-label-card > summary::after { content: "+"; color: var(--muted); font-size: 16px; }
+.session-label-card[open] > summary::after { content: "−"; }
+.session-label-card > summary span:first-child { min-width: 0; flex: 1; }
+.session-label-card > summary small { display: block; margin-top: 3px; color: var(--muted); line-height: 1.4; }
+.session-label-kind { color: var(--muted); font: 10px var(--mono); white-space: nowrap; }
+.session-label-field { display: grid; gap: 9px; padding: 12px; border-top: 1px solid var(--border-soft); }
+.session-label-field label { display: block; color: var(--body); font-size: 12px; }
+.session-label-field-title { color: var(--muted); font-size: 11px; }
+.session-label-field input:not([type="radio"]):not([type="checkbox"]), .session-label-field select, .session-label-field textarea { display: block; width: 100%; margin-top: 5px; font: inherit; padding: 8px; color: var(--ink); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 4px; }
+.session-label-field textarea { min-height: 62px; resize: vertical; }
+.session-label-field input[type="radio"] { margin-right: 6px; accent-color: var(--accent); }
+.session-label-context { padding: 4px 0; }
+.session-label-context > label { margin-top: 9px; }
+.session-label-link { border: 0; padding: 6px 0; background: none; color: var(--accent); cursor: pointer; text-align: left; font: inherit; }
+.product-shell .session-label-save { justify-self: start; padding: 6px 12px; background: var(--ink); border-color: var(--ink); color: var(--surface); }
+.session-label-field p, .session-label-history p { margin: 0; }
+.session-label-history { padding: 10px 0; border-bottom: 1px solid var(--border-soft); overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; }
+.view-mode-switch { flex-wrap: nowrap; overflow-x: auto; }
+.view-mode-switch > button { flex: none; }

@@ -8,9 +8,11 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use futures_util::stream::{self, StreamExt};
+use regex::Regex;
 use serde_json::{json, Map, Value};
 use softprobe_runtime::softprobe_assertion::ASSERTION_HEADER;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 use tower::ServiceExt;
 use url::form_urlencoded;
 use uuid::Uuid;
@@ -52,7 +54,7 @@ fn blackbox_tool_defs() -> Vec<Value> {
             tool_def("get_session_spans", "List spans belonging to session_id with HTTP body coalescing and normalized titles.", json!({"type":"object","properties":{"session_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"service":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200},"cursor":{"type":"string"},"workspace_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}), true, false, true, false),
             tool_def("search_spans", "Search spans across the active workspace within a bounded UTC time window.", json!({"type":"object","properties":{"from_time":{"type":"string"},"to_time":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"service":{"type":"string","description":"Exact service name"},"session_id":{"type":"string"},"trace_id":{"type":"string"},"span_types":{"type":"string"},"span_type":{"type":"string"},"model_name":{"type":"string"},"user_id":{"type":"string"},"name":{"type":"string","description":"Exact stored span name"},"status":{"type":"string","description":"OTLP status: unset, ok, or error"},"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
             tool_def("get_span", "Fetch full attributes, input, output, and coalesced HTTP body payloads for one span_id.", json!({"type":"object","properties":{"span_id":{"type":"string"},"session_id":{"type":"string"},"trace_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"workspace_id":{"type":"string"}},"required":["span_id"],"additionalProperties":false}), true, false, true, false),
-            tool_def("search_traces", "Search traces via Tempo TraceQL filters and time range.", json!({"type":"object","properties":{"query":{"type":"string"},"from_time":{"type":"string"},"to_time":{"type":"string"},"min_duration":{"type":"string"},"max_duration":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"start":{"type":"string"},"end":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
+            tool_def("search_traces", "Search traces via Tempo TraceQL filters and time range. Replay traces are excluded by default.", json!({"type":"object","properties":{"query":{"type":"string"},"include_replay":{"type":"boolean","description":"Include Arex replay alongside recorded traffic."},"from_time":{"type":"string"},"to_time":{"type":"string"},"min_duration":{"type":"string"},"max_duration":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"start":{"type":"string"},"end":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
             tool_def("list_trace_tags", "List available trace search tag names.", json!({"type":"object","properties":{"from_time":{"type":"string"},"to_time":{"type":"string"},"start":{"type":"string"},"end":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
             tool_def("list_trace_tag_values", "List observed values for a specific trace search tag name.", json!({"type":"object","properties":{"tag":{"type":"string"},"from_time":{"type":"string"},"to_time":{"type":"string"},"start":{"type":"string"},"end":{"type":"string"},"workspace_id":{"type":"string"}},"required":["tag"],"additionalProperties":false}), true, false, true, false),
             tool_def("get_trace", "Retrieve all spans in one trace_id with HTTP body spans coalesced.", json!({"type":"object","properties":{"trace_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"workspace_id":{"type":"string"}},"required":["trace_id"],"additionalProperties":false}), true, false, true, false),
@@ -688,6 +690,66 @@ fn resolve_tempo_epoch_bounds(args: &Value) -> (i64, i64) {
     (start_sec, end_sec)
 }
 
+const REPLAY_ID_ATTRIBUTES: [&str; 4] = [
+    "sp.replay.id",
+    "sp.replay_id",
+    "record_replay_id",
+    "sp.record.replay_id",
+];
+const EXCLUDE_REPLAY: &str = concat!(
+    r#".sp.replay.id !~ ".+" && .sp.replay_id !~ ".+" "#,
+    r#"&& .record_replay_id !~ ".+" && .sp.record.replay_id !~ ".+" "#,
+    r#"&& .sp.mode !~ "(?i)^(replay|full-replay)$""#,
+);
+
+fn recorded_trace_query(query: &str) -> Option<String> {
+    static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""(?:[^"\\]|\\.)*""#).unwrap());
+    static REPLAY_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?:^|[\s({&|])(?:\.|span\.|resource\.)",
+            r"(?:sp\.replay\.id|sp\.replay_id|record_replay_id|sp\.record\.replay_id|sp\.mode)",
+            r"(?:[\s=!<>~)}]|$)",
+        ))
+        .unwrap()
+    });
+
+    let unquoted = QUOTED.replace_all(query, " ");
+    if REPLAY_FIELD.is_match(&unquoted) {
+        return None;
+    }
+    let inner = query.strip_prefix('{')?.strip_suffix('}')?.trim();
+    if inner.is_empty() {
+        return Some(format!("{{ {EXCLUDE_REPLAY} }}"));
+    }
+    Some(format!("{{ ({inner}) && {EXCLUDE_REPLAY} }}"))
+}
+
+fn exclude_replay_trace_summaries(body: &mut Value) {
+    let Some(traces) = body.get_mut("traces").and_then(Value::as_array_mut) else {
+        return;
+    };
+    traces.retain(|trace| {
+        let Some(spans) = trace.pointer("/spanSet/spans").and_then(Value::as_array) else {
+            return true;
+        };
+        !spans.iter().any(|span| {
+            let attrs = parse_attr_map(span);
+            REPLAY_ID_ATTRIBUTES.iter().any(|key| {
+                attrs
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.trim().is_empty())
+            }) || attrs
+                .get("sp.mode")
+                .and_then(Value::as_str)
+                .is_some_and(|mode| {
+                    let mode = mode.trim();
+                    mode.eq_ignore_ascii_case("replay") || mode.eq_ignore_ascii_case("full-replay")
+                })
+        })
+    });
+}
+
 fn parse_tempo_tag_values(body: &Value) -> Vec<String> {
     let Some(arr) = body.get("tagValues").and_then(Value::as_array) else {
         return Vec::new();
@@ -1314,6 +1376,11 @@ pub async fn execute_mcp_tool(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("{}");
+            let include_replay = args.get("include_replay").and_then(Value::as_bool) == Some(true);
+            let recorded_query = (!include_replay)
+                .then(|| recorded_trace_query(raw_query))
+                .flatten();
+            let query = recorded_query.as_deref().unwrap_or(raw_query);
             let limit = args
                 .get("limit")
                 .and_then(Value::as_u64)
@@ -1321,7 +1388,7 @@ pub async fn execute_mcp_tool(
                 .clamp(1, 100);
             let mut qs = format!(
                 "q={}&start={start_sec}&end={end_sec}&limit={limit}",
-                enc(raw_query)
+                enc(query)
             );
             if let Some(min_dur) = args
                 .get("min_duration")
@@ -1339,9 +1406,12 @@ pub async fn execute_mcp_tool(
             {
                 qs.push_str(&format!("&maxDuration={}", enc(max_dur)));
             }
-            let (ok, _, body) =
+            let (ok, _, mut body) =
                 thelake_query_call(state, ctx, Method::GET, &format!("/api/search?{qs}"), None)
                     .await;
+            if ok && recorded_query.is_some() {
+                exclude_replay_trace_summaries(&mut body);
+            }
             (ok, body)
         }
         "list_trace_tags" => {
@@ -2013,6 +2083,27 @@ mod tests {
         "get_session_semantic_actions",
         "list_lisa_instances",
     ];
+
+    #[test]
+    fn trace_search_preserves_explicit_replay_and_filters_mixed_summaries() {
+        assert_eq!(
+            recorded_trace_query("{}"),
+            Some(format!("{{ {EXCLUDE_REPLAY} }}"))
+        );
+        assert!(recorded_trace_query(r#"{ .url = "/docs/sp.replay.id" }"#).is_some());
+        assert!(recorded_trace_query(r#"{ span.sp.replay.id = "abc" }"#).is_none());
+
+        let mut result = json!({"traces": [
+            {"traceID":"recorded", "spanSet":{"spans":[{"attributes":[]}]}},
+            {"traceID":"replay", "spanSet":{"spans":[
+                {"attributes":[]},
+                {"attributes":[{"key":"sp.mode","value":{"stringValue":"full-replay"}}]}
+            ]}}
+        ]});
+        exclude_replay_trace_summaries(&mut result);
+        assert_eq!(result["traces"].as_array().unwrap().len(), 1);
+        assert_eq!(result["traces"][0]["traceID"], "recorded");
+    }
 
     #[test]
     fn mcp_tools_list_exposes_exactly_25_blackbox_tools_without_arex_federation() {

@@ -30,9 +30,22 @@ describe("ProductSessionDetailView mobile badges and export surface removal", ()
         onFindingPublished={vi.fn()}
       />,
     );
-    expect(html).toContain('role="tab" aria-selected="true" class="btn small active">Trajectory</button>');
-    expect(html).toContain('role="tab" aria-selected="false" class="btn small">Graph</button>');
+    expect(html).toMatch(/role="tab" aria-selected="true"[^>]*>Trajectory<\/button>/);
+    expect(html).toMatch(/role="tab" aria-selected="false"[^>]*>Graph<\/button>/);
     expect(html).not.toMatch(/role="tab"[^>]*>\s*(Trace|Evidence)<\/button>/);
+  });
+
+  it("exposes labeling in the product session view when configured", () => {
+    const html = renderToStaticMarkup(<ProductSessionDetailView
+      session={baseSession} spans={[]} findings={{}} config={{ baseUrl: "", softprobeApiKey: "" }}
+      onSelectFinding={vi.fn()} onFindingUpdated={vi.fn()} workspaceId="ws-123"
+      onSelectStep={vi.fn()} onViewModeChange={vi.fn()} onBack={vi.fn()} onFindingPublished={vi.fn()}
+    />);
+    expect(html).toContain(">Labels<");
+    expect(html).toContain("What happened?");
+    expect(html).toContain("What should have happened?");
+    expect(html).not.toContain("Label session</summary>");
+    expect(html).toContain('aria-labelledby="session-view-labels"');
   });
 
   it("renders iOS/Android and Host Agent/OTel SDK badges for mobile ui_action sessions without any static Generate E2E test button", () => {

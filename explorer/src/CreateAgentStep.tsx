@@ -7,6 +7,7 @@ import {
   blackboxFrameworkLabel,
   type BlackboxFramework,
 } from "./blackboxAgentSetup";
+import { useT } from "./i18n";
 
 export type CreateAgentStepProps = {
   idPrefix: string;
@@ -48,36 +49,40 @@ export function CreateAgentStep({
   workspaceName,
   stepIndex = 1,
   stepTotal = 2,
-  title = "Create your first Agent",
-  lead = "Create a Blackbox Agent for your app. Choose whether it uses an AI framework.",
-  createLabel = "Create Blackbox Agent",
+  title,
+  lead,
+  createLabel,
 }: CreateAgentStepProps) {
+  const t = useT();
+  const resolvedTitle = title ?? t("onb.createFirstTitle");
+  const resolvedLead = lead ?? t("onb.createFirstLead");
+  const resolvedCreateLabel = createLabel ?? t("onb.createTitle");
   return (
     <div className="onboarding-stage">
       <div className="onboarding-kicker">
-        Step {stepIndex} of {stepTotal}
+        {t("onb.stepOf", { i: stepIndex, n: stepTotal })}
         {workspaceName ? ` · ${workspaceName}` : ""}
       </div>
-      <h1>{title}</h1>
-      <p className="onboarding-lead">{lead}</p>
+      <h1>{resolvedTitle}</h1>
+      <p className="onboarding-lead">{resolvedLead}</p>
 
       <div className="onboarding-fields">
         <div>
           <label className="signup-label" htmlFor={`${idPrefix}AgentName`}>
-            Agent name
+            {t("onb.agentName")}
           </label>
           <input
             id={`${idPrefix}AgentName`}
             className="signup-input"
             value={agentName}
-            placeholder="e.g. support-refund-agent"
+            placeholder={t("onb.agentNamePh")}
             disabled={agentLocked}
             onChange={(e) => onAgentNameChange(e.target.value)}
           />
         </div>
         <div>
           <label className="signup-label" htmlFor={`${idPrefix}Environment`}>
-            Environment
+            {t("onb.environment")}
           </label>
           <select
             id={`${idPrefix}Environment`}
@@ -96,29 +101,31 @@ export function CreateAgentStep({
       </div>
 
       <div className="onboarding-framework-label">
-        <span>App integration</span>
-        <small>Choose the app's framework.</small>
+        <span>{t("onb.appIntegration")}</span>
+        <small>{t("onb.chooseFramework")}</small>
       </div>
-      <div className="onboarding-frameworks" role="radiogroup" aria-label="Agent framework">
+      <div className="onboarding-frameworks" role="radiogroup" aria-label={t("onb.appIntegration")}>
         {BLACKBOX_FRAMEWORKS.map((choice) => (
           <button
             key={choice}
             type="button"
             role="radio"
             aria-checked={framework === choice}
-            className={`onboarding-framework${framework === choice ? " active" : ""}`}
+            className={`onboarding-framework${framework === choice ? " active" : ""}${choice === "web" ? " full-span" : ""}`}
             disabled={agentLocked}
             onClick={() => onFrameworkChange(choice)}
           >
             <b>{blackboxFrameworkLabel(choice)}</b>
             <small>
               {choice === "web"
-                ? "Browser + backend HTTP"
-                : choice === "mobile-e2e"
-                  ? "iOS & Android zero-SDK host capture"
-                  : choice === "mobile-otel"
-                    ? "React Native, Android & Swift OTel"
-                    : "Browser + backend + LLM/tool spans"}
+                ? t("onb.fw.web")
+                : choice === "pi"
+                  ? t("onb.fw.pi")
+                  : choice === "mobile-e2e"
+                    ? t("onb.fw.mobileE2e")
+                    : choice === "mobile-otel"
+                      ? t("onb.fw.mobileOtel")
+                      : t("onb.fw.default")}
             </small>
           </button>
         ))}
@@ -133,7 +140,7 @@ export function CreateAgentStep({
       <div className="onboarding-actions">
         {agentLocked && onContinue ? (
           <button type="button" className="btn primary primary-action" onClick={onContinue}>
-            Continue to Connect
+            {t("onb.continueConnect")}
           </button>
         ) : (
           <button
@@ -142,7 +149,7 @@ export function CreateAgentStep({
             disabled={!nameReady || creating}
             onClick={onCreate}
           >
-            {creating ? "Creating…" : createLabel}
+            {creating ? t("ui.creating") : resolvedCreateLabel}
           </button>
         )}
       </div>

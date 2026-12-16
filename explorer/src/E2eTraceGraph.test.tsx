@@ -612,4 +612,58 @@ describe("E2eSpanDetails drawer", () => {
     expect(detailsHtml).toContain(">Android<");
     expect(detailsHtml).toContain(">Host Agent<");
   });
+
+  it("renders pi.turn as Agent Turn and pi.generation as LLM call with plum service tone", () => {
+    const turnSpan: E2eSpanInput = {
+      trace_id: "tr-pi-graph",
+      span_id: "pi-turn-1",
+      name: "pi.turn",
+      span_type: "agent",
+      service_name: "pi",
+      start_time: "2026-12-07T10:00:00.000Z",
+      end_time: "2026-12-07T10:00:02.000Z",
+      attributes: { "sp.observation.type": "agent" },
+    };
+    const genSpan: E2eSpanInput = {
+      trace_id: "tr-pi-graph",
+      span_id: "pi-gen-1",
+      parent_span_id: "pi-turn-1",
+      name: "pi.generation",
+      span_type: "generation",
+      service_name: "pi",
+      start_time: "2026-12-07T10:00:00.200Z",
+      end_time: "2026-12-07T10:00:01.800Z",
+      attributes: { "sp.observation.type": "generation" },
+    };
+    const turnDetails = renderToStaticMarkup(
+      <E2eSpanDetails
+        span={turnSpan}
+        children={[genSpan]}
+        sessionSpans={[turnSpan, genSpan]}
+        onSelect={() => {}}
+      />,
+    );
+    expect(turnDetails).toContain("Agent Turn");
+    expect(turnDetails).toContain("LLM call");
+    expect(turnDetails).not.toContain(">pi.turn<");
+    expect(turnDetails).not.toContain(">pi.generation<");
+
+    const forest = buildE2eForest([turnSpan, genSpan]);
+    const counts = shownChildCounts(forest, USER_ID);
+    const visible = visibleSpanIds(forest, new Set(), USER_ID);
+    const laidOut = layoutE2eGraph(
+      forest,
+      visible,
+      counts,
+      new Set(),
+      undefined,
+      undefined,
+      undefined,
+      () => {},
+    );
+    const genNode = laidOut.nodes.find((n) => n.id === spanNodeId("tr-pi-graph", "pi-gen-1"));
+    expect(genNode?.data.title).toBe("LLM call");
+    const cardHtml = renderToStaticMarkup(<E2eNodeCard data={genNode!.data} />);
+    expect(cardHtml).toContain('data-service-tone="plum"');
+  });
 });

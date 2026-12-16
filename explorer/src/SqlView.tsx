@@ -2,17 +2,21 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent }
 import { ThemeProvider, createTheme } from "@mui/material/styles";
 import { DataGrid, type GridColDef } from "@mui/x-data-grid";
 import { ApiError, executeSqlQuery } from "./api";
+import { useT } from "./i18n";
+import { SqlEditor, type SqlEditorHandle } from "./SqlEditor";
 import {
   exportRecords,
   readStoredSql,
   recordsToJsonl,
   resultToCsv,
   sqlCellText,
+  sqlFailureMessage,
   visibleSqlResult,
   writeStoredSql,
   type SqlQueryResult,
   type SqlRun,
 } from "./sqlQuery";
+import { DUCKLAKE_TABLES } from "./sqlSchema";
 
 const sqlGridTheme = createTheme({
   palette: {
@@ -38,6 +42,44 @@ function downloadText(filename: string, contents: string, type: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
+const SQL_PAGE_SIZE_OPTIONS = [25, 50, 100, 250] as const;
+const SQL_DEFAULT_PAGE_SIZE = 50;
+
+const SQL_EMPTY_COLUMNS = ["column_a", "column_b", "column_c", "column_d"] as const;
+const SQL_EMPTY_ROW_COUNT = 8;
+
+function SqlResultEmpty() {
+  const t = useT();
+  return (
+    <div className="sql-grid sql-grid--empty" aria-label={t("sql.resultsAria")}>
+      <table className="sql-empty-table">
+        <thead>
+          <tr>
+            {SQL_EMPTY_COLUMNS.map((name) => (
+              <th key={name} scope="col">
+                {name}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {Array.from({ length: SQL_EMPTY_ROW_COUNT }, (_, row) => (
+            <tr key={row}>
+              {SQL_EMPTY_COLUMNS.map((name) => (
+                <td key={`${row}-${name}`} />
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="sql-empty-table__msg">
+        <b>{t("sql.emptyTitle")}</b>
+        <span>{t("sql.emptySub")}</span>
+      </div>
+    </div>
+  );
+}
+
 function SqlResultGrid({ result }: { result: SqlQueryResult }) {
   const columns: GridColDef[] = result.columns.map((name, index) => ({
     field: `c${index}`,
@@ -56,12 +98,37 @@ function SqlResultGrid({ result }: { result: SqlQueryResult }) {
     <div className="sql-grid">
       <ThemeProvider theme={sqlGridTheme}>
         <DataGrid
+          key={`${result.columns.join("\0")}:${result.rows.length}`}
           rows={rows}
           columns={columns}
           disableRowSelectionOnClick
-          hideFooter
           density="compact"
-          sx={{ border: "none", height: "100%" }}
+          pagination
+          pageSizeOptions={[...SQL_PAGE_SIZE_OPTIONS]}
+          initialState={{
+            pagination: {
+              paginationModel: { page: 0, pageSize: SQL_DEFAULT_PAGE_SIZE },
+            },
+          }}
+          showCellVerticalBorder
+          showColumnVerticalBorder
+          sx={{
+            height: "100%",
+            border: "1px solid",
+            borderColor: "divider",
+            "& .MuiDataGrid-columnHeaders": {
+              borderBottom: "1px solid",
+              borderColor: "divider",
+              backgroundColor: "background.paper",
+            },
+            "& .MuiDataGrid-cell": {
+              borderColor: "divider",
+            },
+            "& .MuiDataGrid-footerContainer": {
+              borderTop: "1px solid",
+              borderColor: "divider",
+            },
+          }}
         />
       </ThemeProvider>
     </div>
@@ -69,9 +136,11 @@ function SqlResultGrid({ result }: { result: SqlQueryResult }) {
 }
 
 export function SqlView() {
+  const t = useT();
   const [sql, setSql] = useState(readStoredSql);
   const [run, setRun] = useState<SqlRun>({ status: "idle" });
   const abortRef = useRef<AbortController | null>(null);
+  const editorRef = useRef<SqlEditorHandle>(null);
   const visible = visibleSqlResult(run);
   const blank = sql.trim() === "";
   const canExport = visible != null && visible.columns.length > 0;
@@ -96,8 +165,7 @@ export function SqlView() {
     } catch (err) {
       if (controller.signal.aborted) return;
       if (err instanceof ApiError && err.kind === "aborted") return;
-      const message = err instanceof Error ? err.message : "Query failed";
-      setRun({ status: "error", message, previous });
+      setRun({ status: "error", message: sqlFailureMessage(err), previous });
     }
   }
 
@@ -112,19 +180,43 @@ export function SqlView() {
     <div className="page sql-page" onKeyDown={onKeyDown}>
       <div className="page-head">
         <div>
-          <h1>SQL</h1>
+          <h1>{t("sql.title")}</h1>
           <div className="page-sub">
-            Run a DuckDB query on this workspace and export the rows as an eval dataset.
+            {t("sql.sub")}
           </div>
         </div>
       </div>
-      <textarea
-        className="sql-editor"
-        aria-label="SQL"
-        spellCheck={false}
-        value={sql}
-        onChange={(event) => setSql(event.target.value)}
-      />
+      <div className="sql-work">
+        <SqlEditor ref={editorRef} value={sql} onChange={setSql} onRun={() => void runQuery()} />
+        <aside className="sql-schema" aria-label={t("sql.schema")}>
+          <div className="sql-schema__title">{t("sql.schema")}</div>
+          <p className="sql-schema__hint">
+            {t("sql.schemaHint")}
+          </p>
+          {DUCKLAKE_TABLES.map((table) => (
+            <div key={table.name} className="sql-schema__group">
+              <button
+                type="button"
+                className="sql-schema__table"
+                onClick={() => editorRef.current?.insertTable(table.name)}
+              >
+                {table.name}
+              </button>
+              {table.columns.map((column) => (
+                <button
+                  key={column.name}
+                  type="button"
+                  className="sql-schema__col"
+                  onClick={() => editorRef.current?.insert(`${table.name}.${column.name}`)}
+                >
+                  <span>{column.name}</span>
+                  <span className="sql-schema__type">{column.type}</span>
+                </button>
+              ))}
+            </div>
+          ))}
+        </aside>
+      </div>
       <div className="sql-toolbar">
         <button
           type="button"
@@ -132,7 +224,7 @@ export function SqlView() {
           disabled={run.status === "running" || blank}
           onClick={() => void runQuery()}
         >
-          Run
+          {t("sql.run")}
         </button>
         <button
           type="button"
@@ -143,7 +235,7 @@ export function SqlView() {
             downloadText("eval-dataset.jsonl", recordsToJsonl(exportRecords(visible)), "application/x-ndjson");
           }}
         >
-          Export JSONL
+          {t("sql.exportJsonl")}
         </button>
         <button
           type="button"
@@ -154,16 +246,30 @@ export function SqlView() {
             downloadText("eval-dataset.csv", resultToCsv(visible), "text/csv;charset=utf-8");
           }}
         >
-          Export CSV
+          {t("sql.exportCsv")}
         </button>
-        <span className="sql-row-count">{visible?.rows.length ?? 0} rows</span>
+        <span className="sql-row-count">
+          {visible
+            ? visible.rows.length === 1
+              ? t("sql.rowSingle", { n: visible.rows.length.toLocaleString() })
+              : t("sql.rowsCount", { n: visible.rows.length.toLocaleString() })
+            : t("sql.rowsCount", { n: 0 })}
+        </span>
       </div>
       {run.status === "error" ? (
         <div className="errbox" role="alert">
-          <div className="errbox__t">{run.message}</div>
+          {run.message.split("\n\n").map((part, index) => (
+            <div key={index} className={index === 0 ? "errbox__t" : "errbox__hint"}>
+              {part}
+            </div>
+          ))}
         </div>
       ) : null}
-      {visible && visible.columns.length > 0 ? <SqlResultGrid result={visible} /> : null}
+      {visible && visible.columns.length > 0 ? (
+        <SqlResultGrid result={visible} />
+      ) : (
+        <SqlResultEmpty />
+      )}
     </div>
   );
 }

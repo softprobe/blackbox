@@ -5,6 +5,8 @@ import { planAgentPolicyChanges, policyAppliesToAgent } from "./agentPolicyAssig
 import { CopyButton } from "./CopyButton";
 import { ProductDialog } from "./ProductDialog";
 import { copyAgentIngestionKey, copyWorkspaceIngestionKey } from "./agentIngestionKey";
+import { preserveAgentCaptureOnUpdate } from "./workspaceAgents";
+import { useT } from "./i18n";
 
 type IngestionKeyCopyStatus =
   | { agentId: string; state: "loading" }
@@ -16,13 +18,15 @@ type AgentsViewProps = {
   workspaceId?: string;
   loadError?: string | null;
   onUpdateAgents: React.Dispatch<React.SetStateAction<AgentRecord[]>>;
+  onRefreshAgents?: () => void | Promise<void>;
   onConnectAgent: () => void;
   onConnectExistingAgent?: (agent: AgentRecord) => void;
   onDisconnect?: (id: string) => void | Promise<void>;
   onViewAgentSessions?: (agentName: string) => void;
 };
 
-export function AgentsView({ agents, workspaceId, loadError, onUpdateAgents, onConnectAgent, onConnectExistingAgent, onDisconnect, onViewAgentSessions }: AgentsViewProps) {
+export function AgentsView({ agents, workspaceId, loadError, onUpdateAgents, onRefreshAgents, onConnectAgent, onConnectExistingAgent, onDisconnect, onViewAgentSessions }: AgentsViewProps) {
+  const t = useT();
   const [policies, setPolicies] = useState<PolicyRecord[]>([]);
   const [policiesLoading, setPoliciesLoading] = useState(true);
   const [policiesError, setPoliciesError] = useState("");
@@ -39,6 +43,12 @@ export function AgentsView({ agents, workspaceId, loadError, onUpdateAgents, onC
   const [error, setError] = useState("");
   const menuRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const onRefreshAgentsRef = useRef(onRefreshAgents);
+  onRefreshAgentsRef.current = onRefreshAgents;
+
+  useEffect(() => {
+    void onRefreshAgentsRef.current?.();
+  }, [workspaceId]);
 
   async function loadPolicies() {
     setPoliciesLoading(true);
@@ -128,7 +138,11 @@ export function AgentsView({ agents, workspaceId, loadError, onUpdateAgents, onC
           const res = await upsertAgentApi(undefined, { ...dialog.agent, slack: channelId || null }, workspaceId);
           updatedAgent = res.agent;
         }
-        onUpdateAgents((prev) => prev.map((a) => a.id === updatedAgent.id ? updatedAgent : a));
+        onUpdateAgents((prev) =>
+          prev.map((a) =>
+            a.id === updatedAgent.id ? preserveAgentCaptureOnUpdate(a, updatedAgent) : a,
+          ),
+        );
       } else if (dialog.kind === "policies") {
         const changes = planAgentPolicyChanges(policies, dialog.agent, selectedPolicies);
         for (const change of changes) {
@@ -136,7 +150,7 @@ export function AgentsView({ agents, workspaceId, loadError, onUpdateAgents, onC
           setPolicies((prev) => prev.map((p) => p.id === policy.id ? policy : p));
         }
       } else {
-        if (!onDisconnect) throw new Error("Disconnect is unavailable.");
+        if (!onDisconnect) throw new Error(t("ag.disconnectUnavailable"));
         await onDisconnect(dialog.agent.id);
       }
       closeDialog();
@@ -150,27 +164,27 @@ export function AgentsView({ agents, workspaceId, loadError, onUpdateAgents, onC
     ? ingestionKeyCopyStatus
     : null;
   const channelLabel = (value: string | null) => {
-    if (!value) return "Workspace default";
+    if (!value) return t("ag.wsDefault");
     const channel = channels.find((item) => item.id === value);
     return channel ? `#${channel.name}` : value;
   };
 
   return <div className="page">
-    <div className="page-head"><div><h1>Agents</h1><div className="page-sub">Discovered Agents from telemetry (<code>agent.name</code>), assigned Policies, and Slack channels.</div></div>
-      <div className="page-head-actions"><button type="button" className="btn primary" onClick={onConnectAgent}>+ Setup telemetry</button></div>
+    <div className="page-head"><div><h1>{t("ag.title")}</h1><div className="page-sub">{t("ag.subBefore")}<code>agent.name</code>{t("ag.subAfter")}</div></div>
+      <div className="page-head-actions"><button type="button" className="btn primary" onClick={onConnectAgent}>{t("ag.setupTelemetry")}</button></div>
     </div>
-    {loadError ? <div className="errbar" role="alert">Could not refresh Agents. {loadError}</div> : null}
-    {policiesError ? <div className="errbar" role="alert">Could not load Policy assignments. {policiesError}<button type="button" className="btn small" onClick={() => void loadPolicies()}>Retry</button></div> : null}
+    {loadError ? <div className="errbar" role="alert">{t("ag.refreshError", { err: loadError })}</div> : null}
+    {policiesError ? <div className="errbar" role="alert">{t("ag.policyLoadError", { err: policiesError })}<button type="button" className="btn small" onClick={() => void loadPolicies()}>{t("ui.retry")}</button></div> : null}
     <div className="agent-table agent-table-full">
-      <div className="agent-head"><div>Agent</div><div>Capture</div><div>Assigned Policies</div><div>Slack channel</div><div>Actions</div></div>
-      {agents.length === 0 ? <div className="empty-state"><b>No Agents discovered yet</b><span>Send OTLP traces with your Workspace Ingestion Key and <code>agent.name</code> (or <code>SOFTPROBE_AGENT_NAME</code>).</span></div> : agents.map((agent) => {
+      <div className="agent-head"><div>{t("ag.colAgent")}</div><div>{t("ag.colCapture")}</div><div>{t("ag.colPolicies")}</div><div>{t("ag.colSlack")}</div><div>{t("ag.colActions")}</div></div>
+      {agents.length === 0 ? <div className="empty-state"><b>{t("ag.emptyTitle")}</b><span>{t("ag.emptySubBefore")}<code>agent.name</code>{t("ag.emptySubMid")}<code>SOFTPROBE_AGENT_NAME</code>{t("ag.emptySubAfter")}</span></div> : agents.map((agent) => {
         const assigned = policies.filter((p) => p.status !== "archived" && policyAppliesToAgent(p, agent));
         return <div className="agent-row" key={agent.id}>
           <div><div className="agent-name">{agent.name}</div><div className="agent-sub">{agent.id} · {agent.framework} · {agent.environment}</div></div>
-          <div>{agent.capture === "receiving" ? <><div className="capture-primary">Receiving data</div>{agent.lastCapture ? <span className="capture-meta">Last capture {agent.lastCapture}</span> : null}</> : <span className={`tag ${agent.capture === "disconnected" ? "neutral" : "warning"}`}>{agent.capture === "disconnected" ? "Disconnected" : "Awaiting Session"}</span>}</div>
-          <div className="agent-policy-list">{policiesLoading ? "Loading…" : policiesError ? "Unavailable" : assigned.length ? <>{assigned.slice(0, 2).map((p) => <span className="agent-policy-name" key={p.id}>{p.name}</span>)}{assigned.length > 2 ? <span className="policy-overflow-label" title={assigned.slice(2).map((p) => p.name).join(", ")}>+{assigned.length - 2} more</span> : null}</> : <span className="agent-policy-empty">No Policies assigned</span>}</div>
+          <div>{agent.capture === "receiving" ? <><div className="capture-primary">{t("ag.receiving")}</div>{agent.lastCapture ? <span className="capture-meta">{t("ag.lastCapture", { time: agent.lastCapture })}</span> : null}</> : <span className={`tag ${agent.capture === "disconnected" ? "neutral" : "warning"}`}>{agent.capture === "disconnected" ? t("ag.disconnected") : t("ag.awaitingSession")}</span>}</div>
+          <div className="agent-policy-list">{policiesLoading ? t("ui.loading") : policiesError ? t("ui.unavailable") : assigned.length ? <>{assigned.slice(0, 2).map((p) => <span className="agent-policy-name" key={p.id}>{p.name}</span>)}{assigned.length > 2 ? <span className="policy-overflow-label" title={assigned.slice(2).map((p) => p.name).join(", ")}>{t("ag.moreCount", { n: assigned.length - 2 })}</span> : null}</> : <span className="agent-policy-empty">{t("ag.noPoliciesAssigned")}</span>}</div>
           <div className={`slack-channel${agent.slack ? "" : " muted"}`}>{channelLabel(agent.slack)}</div>
-          <div><button type="button" className="agent-actions-button" aria-label={`Actions for ${agent.name}`} aria-haspopup="menu" aria-expanded={menuId === agent.id}
+          <div><button type="button" className="agent-actions-button" aria-label={t("ag.actionsForAria", { name: agent.name })} aria-haspopup="menu" aria-expanded={menuId === agent.id}
             onClick={(event) => {
               const button = event.currentTarget;
               triggerRef.current = button;
@@ -196,34 +210,34 @@ export function AgentsView({ agents, workspaceId, loadError, onUpdateAgents, onC
           if (event.key === "Escape") { event.preventDefault(); triggerRef.current?.focus(); }
         }
       }}>
-        <button type="button" role="menuitem" disabled={!onViewAgentSessions} onClick={() => { setMenuId(null); onViewAgentSessions?.(menuAgent.name); }}>View Sessions</button>
-        <button type="button" role="menuitem" onClick={() => openDialog("slack", menuAgent)}>Manage Slack channel</button>
-        <button type="button" role="menuitem" disabled={policiesLoading || !!policiesError} onClick={() => openDialog("policies", menuAgent)}>Manage Policies</button>
+        <button type="button" role="menuitem" disabled={!onViewAgentSessions} onClick={() => { setMenuId(null); onViewAgentSessions?.(menuAgent.name); }}>{t("ag.viewSessions")}</button>
+        <button type="button" role="menuitem" onClick={() => openDialog("slack", menuAgent)}>{t("ag.manageSlack")}</button>
+        <button type="button" role="menuitem" disabled={policiesLoading || !!policiesError} onClick={() => openDialog("policies", menuAgent)}>{t("ag.managePolicies")}</button>
         <button type="button" role="menuitem" className="agent-copy-action" disabled={menuIngestionKeyStatus?.state === "loading"} onClick={() => void copyIngestionKey(menuAgent)}>
-          {menuIngestionKeyStatus?.state === "loading" ? "Loading Ingestion Key…" : menuIngestionKeyStatus?.state === "copied" ? "Copied" : "Copy Ingestion Key"}
+          {menuIngestionKeyStatus?.state === "loading" ? t("ag.loadingKey") : menuIngestionKeyStatus?.state === "copied" ? t("ui.copied") : t("ag.copyKey")}
         </button>
-        {menuIngestionKeyStatus?.state === "error" ? <div className="copy-error" role="status">Could not copy Ingestion Key. {menuIngestionKeyStatus.message}</div> : null}
-        <CopyButton text={menuAgent.id} label="Copy Agent ID" className="agent-copy-action" role="menuitem" />
+        {menuIngestionKeyStatus?.state === "error" ? <div className="copy-error" role="status">{t("ag.copyKeyError", { err: menuIngestionKeyStatus.message })}</div> : null}
+        <CopyButton text={menuAgent.id} label={t("ag.copyAgentId")} className="agent-copy-action" role="menuitem" />
         <div className="agent-action-divider" />
-        <button type="button" role="menuitem" disabled={!onConnectExistingAgent} onClick={() => { setMenuId(null); onConnectExistingAgent?.(menuAgent); }}>{menuAgent.capture === "disconnected" ? "Reconnect capture" : menuAgent.capture === "setup-required" ? "Continue setup" : "Connect another install"}</button>
-        {menuAgent.capture !== "disconnected" ? <button type="button" role="menuitem" className="danger-action" disabled={!onDisconnect} onClick={() => openDialog("disconnect", menuAgent)}>Disconnect</button> : null}
+        <button type="button" role="menuitem" disabled={!onConnectExistingAgent} onClick={() => { setMenuId(null); onConnectExistingAgent?.(menuAgent); }}>{menuAgent.capture === "disconnected" ? t("ag.reconnectCapture") : menuAgent.capture === "setup-required" ? t("ag.continueSetup") : t("ag.connectAnother")}</button>
+        {menuAgent.capture !== "disconnected" ? <button type="button" role="menuitem" className="danger-action" disabled={!onDisconnect} onClick={() => openDialog("disconnect", menuAgent)}>{t("int.disconnect")}</button> : null}
       </div>
     </> : null}
-    {dialog ? <ProductDialog title={dialog.kind === "disconnect" ? `Disconnect ${dialog.agent.name}?` : dialog.kind === "policies" ? `Policies · ${dialog.agent.name}` : `Slack channel · ${dialog.agent.name}`} onClose={closeDialog} busy={busy}
-      footer={<><button type="button" className="btn" disabled={busy} onClick={closeDialog}>Cancel</button><button type="button" className={`btn ${dialog.kind === "disconnect" ? "danger-button" : "primary"}`} disabled={busy || (dialog.kind === "slack" && !slackConnected)} onClick={() => void saveDialog()}>{busy ? "Saving…" : dialog.kind === "disconnect" ? "Disconnect" : dialog.kind === "slack" ? "Save channel" : "Save assignments"}</button></>}>
+    {dialog ? <ProductDialog title={dialog.kind === "disconnect" ? t("ag.disconnectTitle", { name: dialog.agent.name }) : dialog.kind === "policies" ? t("ag.policiesDialogTitle", { name: dialog.agent.name }) : t("ag.slackDialogTitle", { name: dialog.agent.name })} onClose={closeDialog} busy={busy}
+      footer={<><button type="button" className="btn" disabled={busy} onClick={closeDialog}>{t("ui.cancel")}</button><button type="button" className={`btn ${dialog.kind === "disconnect" ? "danger-button" : "primary"}`} disabled={busy || (dialog.kind === "slack" && !slackConnected)} onClick={() => void saveDialog()}>{busy ? t("ui.saving") : dialog.kind === "disconnect" ? t("int.disconnect") : dialog.kind === "slack" ? t("ag.saveChannel") : t("ag.saveAssignments")}</button></>}>
       {error ? <div className="errbar" role="alert">{error}</div> : null}
       {dialog.kind === "slack" ? <>
-        <p className="modal-intro">{slackConnected ? `Workspace: ${slackTeam}` : "Connect Slack under Integrations to choose a channel."}</p>
-        <div className="field"><label htmlFor="agent-slack-channel">Slack channel</label><select id="agent-slack-channel" className="input" value={channelId} disabled={busy || !slackConnected} onChange={(e) => setChannelId(e.target.value)}>
-          <option value="">Workspace default</option>
-          {channelId && !channels.some((channel) => channel.id === channelId) ? <option value={channelId}>{channelId} (currently assigned)</option> : null}
+        <p className="modal-intro">{slackConnected ? t("ag.slackWsLabel", { team: slackTeam }) : t("ag.connectSlackFirst")}</p>
+        <div className="field"><label htmlFor="agent-slack-channel">{t("ag.colSlack")}</label><select id="agent-slack-channel" className="input" value={channelId} disabled={busy || !slackConnected} onChange={(e) => setChannelId(e.target.value)}>
+          <option value="">{t("ag.wsDefault")}</option>
+          {channelId && !channels.some((channel) => channel.id === channelId) ? <option value={channelId}>{t("ag.currentlyAssigned", { id: channelId })}</option> : null}
           {channels.map((channel) => <option key={channel.id} value={channel.id}>#{channel.name}</option>)}
-        </select><small className="field-help">Findings from this Agent use this channel, or the workspace default when no override is selected.</small></div>
+        </select><small className="field-help">{t("ag.slackChannelHelp")}</small></div>
       </> : dialog.kind === "policies" ? <>
-        <div className="agent-checklist">{policies.filter((p) => p.status !== "archived").map((p) => <label key={p.id}><input type="checkbox" checked={selectedPolicies.has(p.id)} disabled={busy || p.agents.length === 0} onChange={(e) => setSelectedPolicies((prev) => { const next = new Set(prev); if (e.target.checked) next.add(p.id); else next.delete(p.id); return next; })} />{p.name}{p.agents.length === 0 ? " (all Agents)" : ""}</label>)}</div>
-        {policies.length === 0 ? <p>No Policies available. Create one under Policies.</p> : null}
-        <p className="field-help">Every Rule in an assigned Policy applies to this Agent. Agent-specific Policies must retain at least one assignment.</p>
-      </> : <><p>Disconnecting stops new capture from all current installs of {dialog.agent.name}. Use Reconnect capture to install the new connection secret.</p><div className="brief-intro"><b>Historical data remains</b><br />Sessions, Findings, Policy assignments, and the Slack channel are preserved. The SDK is not uninstalled.</div></>}
+        <div className="agent-checklist">{policies.filter((p) => p.status !== "archived").map((p) => <label key={p.id}><input type="checkbox" checked={selectedPolicies.has(p.id)} disabled={busy || p.agents.length === 0} onChange={(e) => setSelectedPolicies((prev) => { const next = new Set(prev); if (e.target.checked) next.add(p.id); else next.delete(p.id); return next; })} />{p.name}{p.agents.length === 0 ? t("ag.allAgentsTag") : ""}</label>)}</div>
+        {policies.length === 0 ? <p>{t("ag.noPoliciesAvail")}</p> : null}
+        <p className="field-help">{t("ag.policiesHelp")}</p>
+      </> : <><p>{t("ag.disconnectWarn", { name: dialog.agent.name })}</p><div className="brief-intro"><b>{t("ag.histRemainsTitle")}</b><br />{t("ag.histRemainsBody")}</div></>}
     </ProductDialog> : null}
   </div>;
 }

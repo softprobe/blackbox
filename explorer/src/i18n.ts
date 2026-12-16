@@ -12,6 +12,10 @@
  */
 
 import { createContext, createElement, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { authEn, authZh } from "./i18n/auth";
+import { inspectEn, inspectZh } from "./i18n/inspect";
+import { manageEn, manageZh } from "./i18n/manage";
+import { shellEn, shellZh } from "./i18n/shell";
 
 export type Lang = "zh" | "en";
 
@@ -350,6 +354,51 @@ const zh = {
   "cmd.move": "移动",
   "cmd.open": "打开",
   "cmd.close": "关闭",
+
+  "llm.sectionTitle": "规则评估大模型 (LLM Judge)",
+  "llm.sectionSub": "SOP 规则抽取与合规评估",
+  "llm.defaultName": "大模型网关",
+  "llm.loading": "加载中…",
+  "llm.providerPrefix": "服务商：",
+  "llm.modelPrefix": "模型：",
+  "llm.envSource": "来自环境变量配置",
+  "llm.unconfiguredHint": "接入内网或自定义大模型后，即可启用中文/英文 SOP 规则智能抽取与语义级 LLM Judge 合规评估；未配置时自动使用纯离线确定性规则引擎。",
+  "llm.statusActive": "已启用",
+  "llm.statusDisabled": "已停用",
+  "llm.statusNone": "未配置",
+  "llm.btnManage": "管理模型配置",
+  "llm.btnConnect": "接入大模型",
+  "llm.modalCap": "规则评估大模型",
+  "llm.modalTitle": "配置大模型接入",
+  "llm.providerLabel": "大模型服务商",
+  "llm.enableLabel": "启用 LLM Judge 评估与智能规则抽取",
+  "llm.secretSavedHint": "（已加密保存，留空保持不变）",
+  "llm.testOk": "连接成功",
+  "llm.testFail": "连接失败：",
+  "llm.disconnecting": "断开中…",
+  "llm.disconnect": "清除配置",
+  "llm.testing": "测试中…",
+  "llm.test": "测试连接",
+  "llm.saving": "保存中…",
+  "llm.save": "保存配置",
+
+  "eval.modalCap": "合规策略评估",
+  "eval.modalTitle": "评估当前会话",
+  "eval.selectPolicy": "选择策略",
+  "eval.loadingPolicies": "加载策略列表中…",
+  "eval.noPolicies": "当前工作空间尚无策略，请先在 Policies 页面创建策略和规则。",
+  "eval.rulesUnit": "{n} 条规则",
+  "eval.passTag": "合规通过 (PASS)",
+  "eval.failTag": "发现 {n} 项违规 (FAIL)",
+  "eval.modeDet": "确定性规则引擎",
+  "eval.partialErr": "部分规则 LLM 评估失败：",
+  "eval.close": "关闭",
+  "eval.running": "评估中…",
+  "eval.run": "开始评估",
+  ...shellZh,
+  ...manageZh,
+  ...inspectZh,
+  ...authZh,
 } as const;
 
 export type TKey = keyof typeof zh;
@@ -645,6 +694,51 @@ const en: Record<TKey, string> = {
   "cmd.move": "Move",
   "cmd.open": "Open",
   "cmd.close": "Close",
+
+  "llm.sectionTitle": "Evaluation LLM (LLM Judge)",
+  "llm.sectionSub": "SOP extraction & policy judge",
+  "llm.defaultName": "LLM Provider",
+  "llm.loading": "Loading…",
+  "llm.providerPrefix": "Provider: ",
+  "llm.modelPrefix": "Model: ",
+  "llm.envSource": "Configured via environment variables",
+  "llm.unconfiguredHint": "Connect an LLM provider to enable AI-assisted SOP rule extraction and semantic LLM Judge evaluation. Deterministic rule checks continue working offline.",
+  "llm.statusActive": "Active",
+  "llm.statusDisabled": "Disabled",
+  "llm.statusNone": "Not configured",
+  "llm.btnManage": "Configure",
+  "llm.btnConnect": "Connect LLM",
+  "llm.modalCap": "Evaluation LLM",
+  "llm.modalTitle": "Configure LLM Provider",
+  "llm.providerLabel": "Provider",
+  "llm.enableLabel": "Enable LLM Judge evaluation and SOP extraction",
+  "llm.secretSavedHint": "(saved encrypted; leave blank to keep)",
+  "llm.testOk": "Connection verified",
+  "llm.testFail": "Connection failed: ",
+  "llm.disconnecting": "Removing…",
+  "llm.disconnect": "Disconnect",
+  "llm.testing": "Testing…",
+  "llm.test": "Test connection",
+  "llm.saving": "Saving…",
+  "llm.save": "Save",
+
+  "eval.modalCap": "Policy Evaluation",
+  "eval.modalTitle": "Evaluate Session against Policy",
+  "eval.selectPolicy": "Select Policy",
+  "eval.loadingPolicies": "Loading policies…",
+  "eval.noPolicies": "No policies found in this workspace. Create a policy first under Policies.",
+  "eval.rulesUnit": "{n} rules",
+  "eval.passTag": "COMPLIANT (PASS)",
+  "eval.failTag": "{n} VIOLATION(S) FOUND",
+  "eval.modeDet": "Deterministic",
+  "eval.partialErr": "Some LLM judge checks failed: ",
+  "eval.close": "Close",
+  "eval.running": "Evaluating…",
+  "eval.run": "Run Evaluation",
+  ...shellEn,
+  ...manageEn,
+  ...inspectEn,
+  ...authEn,
 };
 
 const DICT: Record<Lang, Record<TKey, string>> = { zh, en };
