@@ -274,10 +274,20 @@ async fn create_unified_app_with_extensions_inner(
         Arc::new(ExtensionSpanHook::new(extensions.clone(), assertion_secret));
 
     let thelake_roles = roles.to_thelake_roles();
-    let (mut thelake_router, thelake_state) = api::create_router_with_roles_and_hooks(
+    let mut runtime_roles = thelake_roles.clone();
+    // MCP reads telemetry, and score writes read their configuration and deduplication keys.
+    if roles.has_mcp() || roles.has_ingest() || roles.has_admin() {
+        runtime_roles.insert(softprobe_runtime::roles::ThelakeRole::Query);
+    }
+    // The admin listener writes score definitions and promoted schemas.
+    if roles.has_admin() {
+        runtime_roles.insert(softprobe_runtime::roles::ThelakeRole::Ingest);
+    }
+    let (mut thelake_router, thelake_state) = api::create_router_with_runtime_roles_and_hooks(
         config.clone(),
         control_plane,
         &thelake_roles,
+        &runtime_roles,
         vec![span_hook],
     )
     .await?;
