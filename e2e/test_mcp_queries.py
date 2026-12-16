@@ -2,18 +2,107 @@
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime, timedelta, timezone
 from math import ceil, floor
 from typing import Any
+from uuid import uuid4
 
+import httpx
 import pytest
 
-from clients import McpClient, TheLakeClient
+from clients import AuthSession, McpClient, TheLakeClient
+from conftest import BlackboxEnv
 from runtime import LiveCaptureHandle
 from travel_journey import REST_SERVICE, SEARCH
 
 pytestmark = pytest.mark.e2e
+
+
+@pytest.mark.parametrize("capture_source", ["host_agent", "otel_sdk"])
+def test_mobile_semantic_actions_round_trip(
+    capture_source: str,
+    blackbox_env: BlackboxEnv,
+    auth_session: AuthSession,
+    thelake_client: TheLakeClient,
+    mcp_client: McpClient,
+) -> None:
+    """Read back an Android action and its linked service calls from the committed trace."""
+    sid = f"mobile-{uuid4().hex}"
+    action_trace_id, invite_trace_id = uuid4().hex, uuid4().hex
+    start = time.time_ns() - 1_000_000
+    app_id = "com.softprobe.fixture.invite"
+    target_id = f"{app_id}:id/password_input"
+    invite_url = "http://fixture.example.test/api/invites"
+
+    def span(trace_id: str, name: str, kind: int, attrs: dict[str, str]) -> dict[str, Any]:
+        return {
+            "traceId": trace_id,
+            "spanId": uuid4().hex[:16],
+            "name": name,
+            "kind": kind,
+            "startTimeUnixNano": str(start),
+            "endTimeUnixNano": str(start + 1_000_000),
+            "attributes": [
+                {"key": key, "value": {"stringValue": value}}
+                for key, value in {"sp.session.id": sid, **attrs}.items()
+            ],
+        }
+
+    action = span(action_trace_id, "softprobe.ui.action", 1, {
+        "sp.observation.type": "ui_action",
+        "sp.ui.action.schema": "sp-ui-action-1",
+        "sp.ui.action.platform": "android",
+        "sp.ui.action.capture_source": capture_source,
+        "sp.ui.action.payload": "sp.json:" + json.dumps({
+            "schemaVersion": "sp-ui-action-1",
+            "verb": {
+                "name": "fill",
+                "target": {"name": "Password", "testId": target_id},
+                "value": {"kind": "secret", "slot": "INVITE_PASSWORD"},
+            },
+            "causedTraces": [
+                {"traceId": invite_trace_id, "method": "POST", "url": invite_url, "status": 200},
+            ],
+        }),
+    })
+    invite = span(invite_trace_id, "POST /api/invites", 2, {
+        "http.request.method": "POST", "url.full": invite_url, "http.response.status_code": "200",
+    })
+    email = span(invite_trace_id, "POST /v1/email/send", 3, {
+        "http.request.method": "POST",
+        "url.full": "http://mail.example.test/v1/email/send?opaque-token=should-not-appear",
+        "http.response.status_code": "200",
+    })
+    email["parentSpanId"] = invite["spanId"]
+    payload = {
+        "resourceSpans": [{
+            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": app_id}}]},
+            "scopeSpans": [{"spans": [action, invite, email]}],
+        }],
+    }
+    result = httpx.post(
+        blackbox_env.traces_endpoint, json=payload, timeout=10,
+        headers={"Authorization": f"Bearer {auth_session.agent_api_key}"},
+    )
+    result.raise_for_status()
+    thelake_client.poll_session_spans(sid, predicate=lambda spans: len(spans) == 3)
+    deadline = time.monotonic() + 25
+    while True:
+        timeline = mcp_client.call_tool("get_session_semantic_actions", {"session_id": sid, "format": "text"})
+        if "downstream: POST /v1/email/send [200]" in timeline or time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+    assert f"Platform: android | Capture: {capture_source} | Bundle: {app_id}" in timeline
+    assert f'[testId="{target_id}"] = <secret:INVITE_PASSWORD>' in timeline
+    assert f"-> trace {invite_trace_id} POST /api/invites [200]" in timeline
+    assert "downstream: POST /v1/email/send [200]" in timeline
+    assert "should-not-appear" not in timeline
+
+    structured = mcp_client.call_tool("get_session_semantic_actions", {"session_id": sid, "format": "json"})
+    assert structured["actions"][0]["causedTraceIds"] == [invite_trace_id]
+    assert structured["causedTraces"][invite_trace_id]["downstream"] == ["POST /v1/email/send [200]"]
 
 
 def test_mcp_queries_match_ingested_session(
