@@ -29,7 +29,13 @@ S3 Standard storage costs 2.3¢ per GB-month for the first 50 TB in US East (N. 
 
 ## Full payloads at scale
 
-In [TheLake’s December 8, 2026 benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#1-sustained-full-payload-ingestion--single-session-read-1w-to-32w), 32 writers sustained **3.65 GB/s** of HTTP ingest (**195,605 spans per second**) in one workspace. Each simulated AI session carried 2.50 MiB of payloads across 160 spans.
+### Perfect linear horizontal scaling
+
+In [TheLake’s December 8, 2026 benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#1-sustained-full-payload-ingestion--single-session-read-1w-to-32w), **doubling the writers from 16 to 32 doubled sustained HTTP ingest from 1.83 GB/s to 3.65 GB/s**. Both runs averaged **114.1 MB/s per writer**.
+
+![TheLake write throughput scales from 99.6 MB/s with one writer to 3.65 GB/s with 32 writers. Median warm reads stay under 400 ms at all six sizes.](docs/images/writer-linear-scaling.png)
+
+At 32 writers, TheLake ingested **195,605 spans per second** in one workspace. Each simulated AI session carried 2.50 MiB of payloads across 160 spans.
 
 | Writers | HTTP ingest | Committed flush | Parquet size | Warm read (p50) |
 | ---: | ---: | ---: | ---: | ---: |
@@ -43,6 +49,12 @@ In [TheLake’s December 8, 2026 benchmark](https://github.com/softprobe/thelake
 TheLake ran on GKE with Google Cloud Storage and PostgreSQL. Each writer had 4 vCPUs and 8 GiB of memory. Ingest and flush rates cover 30 seconds. After ingestion, one 2-vCPU reader fetched a session by ID and time range. The first lookup in the 32-writer dataset took 603 ms. Each median covers 10 warm reads.
 
 [Reproduce the benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#3-reproduce) · [Writer sizing and delivery failures](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#4-writer-sizing-and-catalog-tuning)
+
+### Read scaling and column promotion
+
+In [TheLake’s read benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#2-workspace-column-promotion-promoted-vs-variant-sql--sml-read-scaling), warm read throughput rose from **5.09 MB/s** on the small cluster to **32.87 MB/s** on the large cluster. On the large cluster, promoting the workflow attribute to a typed column made `GROUP BY` **6.12× faster**. Median query time fell from 597.6 ms to 97.7 ms.
+
+![Warm read throughput across three cluster sizes and GROUP BY latency for a typed workflow column versus a VARIANT attribute.](docs/images/sml-read-scaling.png)
 
 ## Query your sessions
 
