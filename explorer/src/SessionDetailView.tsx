@@ -41,6 +41,7 @@ import {
   effectiveSpanType,
   normalizeSpanPayload,
 } from "./spanSemantics";
+import { isArexReplaySpan } from "./spUnifiedTrace";
 import "./detail/WebReplayPane.css";
 
 type Props = {
@@ -148,8 +149,23 @@ export function SessionDetailView({
     document.addEventListener("mouseup", onUp);
     document.body.style.cursor = "col-resize";
   };
+  const [showReplaySpans, setShowReplaySpans] = useState(false);
+  useEffect(() => {
+    setShowReplaySpans(false);
+  }, [session.session_id]);
   const coalesced = useMemo(() => coalesceHttpBodySpans(spans), [spans]);
-  const effectiveSpans = coalesced.spans;
+  const replaySpanCount = useMemo(
+    () =>
+      coalesced.spans.filter((s) => isArexReplaySpan(s, coalesced.details.get(s.span_id))).length,
+    [coalesced.spans, coalesced.details],
+  );
+  const effectiveSpans = useMemo(
+    () =>
+      showReplaySpans
+        ? coalesced.spans
+        : coalesced.spans.filter((s) => !isArexReplaySpan(s, coalesced.details.get(s.span_id))),
+    [coalesced.spans, coalesced.details, showReplaySpans],
+  );
   const details = coalesced.details;
   const sessionPromptDeltas = useMemo(
     () => computeSessionPromptDeltas(effectiveSpans, details),
@@ -205,7 +221,7 @@ export function SessionDetailView({
   );
 
   useEffect(() => {
-    if (selectedSpanId || !effectiveSpans.length) return;
+    if (selectedSpan || !effectiveSpans.length) return;
     const pick =
       segs.flatMap((s) => s.topAgents)[0] ??
       effectiveSpans.find((o) => effectiveSpanType(o, details.get(o.span_id)) === "agent") ??
@@ -213,7 +229,7 @@ export function SessionDetailView({
       effectiveSpans.find((o) => effectiveSpanType(o, details.get(o.span_id)) === "generation") ??
       effectiveSpans[0];
     if (pick) onSelect(pick.span_id);
-  }, [selectedSpanId, effectiveSpans, details, segs, errKind, onSelect]);
+  }, [selectedSpan, effectiveSpans, details, segs, errKind, onSelect]);
 
   // 换选中时抽屉重新打开
   useEffect(() => setInspClosed(false), [selectedSpanId]);
@@ -299,6 +315,18 @@ export function SessionDetailView({
         </CopyOnClick>
         <Sline session={session} spans={effectiveSpans} segs={segs} />
         <span className="v62-topbar__acts">
+          {replaySpanCount > 0 ? (
+            <button
+              type="button"
+              className={`btn btn--sm trace-replay-toggle${showReplaySpans ? " is-active" : ""}`}
+              aria-pressed={showReplaySpans}
+              onClick={() => setShowReplaySpans((v) => !v)}
+            >
+              {showReplaySpans
+                ? t("psd.hideReplay", { n: replaySpanCount })
+                : t("psd.showReplay", { n: replaySpanCount })}
+            </button>
+          ) : null}
           {primaries.length ? (
             <span className="v62-topbar__errs">
               {t("v62.errLinks", { n: primaries.length })}

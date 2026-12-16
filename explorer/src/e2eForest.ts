@@ -1,5 +1,9 @@
 import type { SpanDetail, SpanEvent, SpanSummary } from "./api";
 import {
+  isArexReplaySpan,
+  resolveTraceEffectiveParents,
+} from "./spUnifiedTrace";
+import {
   coalesceHttpBodySpans,
   effectiveSpanType,
   formatHttpSpanDisplayTitle,
@@ -74,12 +78,14 @@ export type E2eForest = {
   roots: string[];
   nodes: E2eGraphNode[];
   foldedInternalCount: number;
+  hiddenReplayCount?: number;
 };
 
 export type E2eSpanRef = { traceId: string; spanId: string };
 
 export type E2eForestOptions = {
   showInternalSpans?: boolean;
+  includeReplaySpans?: boolean;
   details?: Map<string, SpanDetail>;
 };
 
@@ -362,6 +368,7 @@ export function isFoldableInternalSpan(
   if (!hasTelemetryMetadata) return false;
 
   const detailObj = toSpanDetail(span, detail);
+  if (isArexReplaySpan(detailObj)) return false;
   if (effectiveSpanType(detailObj, detailObj) !== "span") return false;
 
   const identity = resolveComponentIdentity(detailObj, detailObj);
@@ -591,6 +598,7 @@ type PreparedTree<T extends E2eSpanInput> = {
   effectiveParentByKey: Map<string, string | undefined>;
   visibleInputs: T[];
   foldedKeys: Set<string>;
+  hiddenReplayCount: number;
   identitiesByKey: Map<string, SpanComponentIdentity>;
 };
 
@@ -600,13 +608,51 @@ function prepareTree<T extends E2eSpanInput>(
 ): PreparedTree<T> {
   const deduped = uniqueSpans(rawSpans);
   const inputByKey = new Map<string, T>();
-  const initialDetails: SpanDetail[] = [];
+  const allInitialDetails: SpanDetail[] = [];
 
   for (const item of deduped) {
     const key = `${item.trace_id}:${item.span_id}`;
     inputByKey.set(key, item);
-    initialDetails.push(toSpanDetail(item, options?.details?.get(item.span_id)));
+    allInitialDetails.push(toSpanDetail(item, options?.details?.get(item.span_id)));
   }
+
+  const includeReplay = Boolean(options?.includeReplaySpans);
+  const replayKeys = new Set<string>();
+  const addReplayKey = (traceId: string, spanId: string) => {
+    replayKeys.add(`${traceId}:${spanId}`);
+    if (/^[0-9a-fA-F]{16}$/.test(spanId)) {
+      replayKeys.add(`${traceId}:${spanId.toLowerCase()}`);
+    }
+  };
+  const hasReplayKey = (traceId: string, spanId: string) => {
+    const trimmed = spanId.trim();
+    if (!trimmed) return false;
+    if (replayKeys.has(`${traceId}:${trimmed}`)) return true;
+    return /^[0-9a-fA-F]{16}$/.test(trimmed) && replayKeys.has(`${traceId}:${trimmed.toLowerCase()}`);
+  };
+  let hiddenReplayCount = 0;
+  for (const d of allInitialDetails) {
+    if (isArexReplaySpan(d)) {
+      addReplayKey(d.trace_id, d.span_id);
+      if (!includeReplay && effectiveSpanType(d, d) !== "http_body") {
+        hiddenReplayCount += 1;
+      }
+    }
+  }
+
+  const initialDetails = includeReplay
+    ? allInitialDetails
+    : allInitialDetails.filter((d) => {
+        if (hasReplayKey(d.trace_id, d.span_id)) return false;
+        if (
+          effectiveSpanType(d, d) === "http_body" &&
+          d.parent_span_id &&
+          hasReplayKey(d.trace_id, d.parent_span_id)
+        ) {
+          return false;
+        }
+        return true;
+      });
 
   const mergedBodyParentKeys = new Set<string>();
   for (const d of initialDetails) {
@@ -656,13 +702,18 @@ function prepareTree<T extends E2eSpanInput>(
 
   const rawParentByKey = new Map<string, string | undefined>();
   for (const [traceId, traceSpans] of spansByTrace.entries()) {
-    const idsInTrace = new Set(traceSpans.map((s) => s.span_id));
+    const resolvedParents = resolveTraceEffectiveParents(traceSpans, {
+      getId: (s) => s.span_id,
+      getParentId: (s) => s.parent_span_id,
+      getAttributes: (s) => s.attributes,
+      compareChronologically: compareSpansChronologically,
+    });
     for (const s of traceSpans) {
-      const p = s.parent_span_id ?? undefined;
-      const validParent = p && p !== s.span_id && idsInTrace.has(p) ? p : undefined;
-      rawParentByKey.set(`${traceId}:${s.span_id}`, validParent);
+      rawParentByKey.set(
+        `${traceId}:${s.span_id}`,
+        resolvedParents.get(s.span_id)?.parentId,
+      );
     }
-    sanitizeTraceCycles(traceId, traceSpans, rawParentByKey);
   }
 
   for (const [traceId, traceSpans] of spansByTrace.entries()) {
@@ -674,10 +725,14 @@ function prepareTree<T extends E2eSpanInput>(
     for (const s of sorted) {
       const key = `${traceId}:${s.span_id}`;
       if (rawParentByKey.get(key)) continue;
-      const missingExplicitParent = Boolean(s.parent_span_id && !idsInTrace.has(s.parent_span_id));
+      const trimmedExplicitParent = s.parent_span_id?.trim() ?? "";
+      const hasValidExplicitParentId =
+        Boolean(trimmedExplicitParent) && !/^0{16}$/.test(trimmedExplicitParent);
+      const missingExplicitParent =
+        hasValidExplicitParentId && !idsInTrace.has(trimmedExplicitParent);
       const selfIdentity = resolveComponentIdentity(s, s);
       const secondaryServerOrphan =
-        !s.parent_span_id &&
+        !hasValidExplicitParentId &&
         s.span_id !== earliestId &&
         selfIdentity.spanKind === "SERVER";
       if (!missingExplicitParent && !secondaryServerOrphan) continue;
@@ -753,6 +808,7 @@ function prepareTree<T extends E2eSpanInput>(
     effectiveParentByKey,
     visibleInputs,
     foldedKeys,
+    hiddenReplayCount,
     identitiesByKey,
   };
 }
@@ -798,7 +854,12 @@ function extractSubAgentName(
     .replace(/^invoke_agent\s+/i, "")
     .replace(/^create_agent\s+/i, "")
     .trim();
-  if (cleaned && cleaned !== "opencode.turn" && cleaned !== "invoke_agent") {
+  if (
+    cleaned &&
+    cleaned !== "opencode.turn" &&
+    cleaned !== "pi.turn" &&
+    cleaned !== "invoke_agent"
+  ) {
     return cleaned;
   }
   return "sub-agent";
@@ -880,6 +941,7 @@ export function buildE2eForest(
     effectiveParentByKey,
     visibleInputs,
     foldedKeys,
+    hiddenReplayCount,
     identitiesByKey,
   } = prepared;
 
@@ -1173,6 +1235,7 @@ export function buildE2eForest(
           "";
         const isGenericChatTitle =
           detail.name === "opencode.generation" ||
+          detail.name === "pi.generation" ||
           detail.name.startsWith("chat ") ||
           detail.name.startsWith("ai.");
         title = isGenericChatTitle ? "LLM call" : detail.name || "LLM call";
@@ -1275,6 +1338,7 @@ export function buildE2eForest(
     roots,
     nodes: [...traceNodes, ...spanNodes],
     foldedInternalCount: foldedKeys.size,
+    hiddenReplayCount,
   };
 }
 

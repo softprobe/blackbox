@@ -4,9 +4,18 @@ import { mapReviewStatusToUi } from "./findingMap";
 import { findingBriefData, findingBriefMarkdown } from "./findingBrief";
 import type { FindingItem } from "./productData";
 import { CopyButton } from "./CopyButton";
+import { useT } from "./i18n";
 import { ProductDialog } from "./ProductDialog";
 
+const DISMISS_REASONS = [
+  { value: "Expected behavior", labelKey: "frv.reasonExpected" },
+  { value: "Missing business context", labelKey: "frv.reasonContext" },
+  { value: "Incorrect evidence", labelKey: "frv.reasonEvidence" },
+  { value: "Other", labelKey: "frv.reasonOther" },
+] as const;
+
 export function FindingReview({ finding, onUpdated }: { finding: FindingItem; onUpdated: (finding: FindingItem) => void }) {
+  const t = useT();
   const [overlay, setOverlay] = useState<"dismiss" | "brief" | null>(null);
   const [reason, setReason] = useState("Expected behavior");
   const [note, setNote] = useState("");
@@ -49,18 +58,18 @@ export function FindingReview({ finding, onUpdated }: { finding: FindingItem; on
 
   return <>
     {error && overlay !== "dismiss" ? <div className="errbar review-error" role="alert">{error}</div> : null}
-    <div className="review-decision" aria-label="Finding review">
-      <div className="copy">{finding.status === "needs-review" ? "Decide whether the evidence shows a mistake. Confirming generates a Fix Brief without changing your code." : finding.status === "confirmed" ? "Confirmed by your team. The Fix Brief is ready for investigation." : `Dismissed: ${finding.dismissReason || "Not a mistake"}`}</div>
+    <div className="review-decision" aria-label={t("frv.aria")}>
+      <div className="copy">{finding.status === "needs-review" ? t("frv.promptNeeds") : finding.status === "confirmed" ? t("frv.promptConfirmed") : t("frv.promptDismissed", { reason: finding.dismissReason || t("frv.notMistake") })}</div>
       <div className="actions">
-        {finding.status === "needs-review" ? <><button type="button" className="btn" disabled={busy} onClick={() => { setError(""); setReason("Expected behavior"); setNote(""); setOverlay("dismiss"); }}>Not a mistake</button><button type="button" className="btn primary" disabled={busy} onClick={() => void review("confirm")}>{busy ? "Saving…" : "Confirm mistake"}</button></> : finding.status === "confirmed" ? <button type="button" className="btn primary" onClick={() => setOverlay("brief")}>Open Fix Brief</button> : <button type="button" className="btn" disabled={busy} onClick={() => void review("reopen")}>{busy ? "Saving…" : "Reopen finding"}</button>}
+        {finding.status === "needs-review" ? <><button type="button" className="btn" disabled={busy} onClick={() => { setError(""); setReason("Expected behavior"); setNote(""); setOverlay("dismiss"); }}>{t("frv.notMistake")}</button><button type="button" className="btn primary" disabled={busy} onClick={() => void review("confirm")}>{busy ? t("ui.saving") : t("frv.confirmMistake")}</button></> : finding.status === "confirmed" ? <button type="button" className="btn primary" onClick={() => setOverlay("brief")}>{t("frv.openBrief")}</button> : <button type="button" className="btn" disabled={busy} onClick={() => void review("reopen")}>{busy ? t("ui.saving") : t("frv.reopen")}</button>}
       </div>
     </div>
-    {overlay === "dismiss" ? <ProductDialog title="Why is this not a mistake?" onClose={() => setOverlay(null)} busy={busy} footer={<><button type="button" className="btn" disabled={busy} onClick={() => setOverlay(null)}>Cancel</button><button type="button" className="btn primary" disabled={busy} onClick={() => void review("dismiss")}>{busy ? "Saving…" : "Dismiss finding"}</button></>}>
-      <p className="modal-intro">The reason stays attached to this Finding for future review.</p>
+    {overlay === "dismiss" ? <ProductDialog title={t("frv.dismissTitle")} onClose={() => setOverlay(null)} busy={busy} footer={<><button type="button" className="btn" disabled={busy} onClick={() => setOverlay(null)}>{t("ui.cancel")}</button><button type="button" className="btn primary" disabled={busy} onClick={() => void review("dismiss")}>{busy ? t("ui.saving") : t("frv.dismissBtn")}</button></>}>
+      <p className="modal-intro">{t("frv.dismissIntro")}</p>
       {error ? <div className="errbar" role="alert">{error}</div> : null}
       <fieldset className="dismiss-reasons" disabled={busy}>
-        <legend className="sr-only">Dismissal reason</legend>
-        {["Expected behavior", "Missing business context", "Incorrect evidence", "Other"].map((value) => (
+        <legend className="sr-only">{t("frv.dismissReasonLegend")}</legend>
+        {DISMISS_REASONS.map(({ value, labelKey }) => (
           <label className="dismiss-reason" key={value}>
             <input
               type="radio"
@@ -69,31 +78,31 @@ export function FindingReview({ finding, onUpdated }: { finding: FindingItem; on
               checked={reason === value}
               onChange={() => setReason(value)}
             />
-            <span>{value}</span>
+            <span>{t(labelKey)}</span>
           </label>
         ))}
       </fieldset>
-      <div className="field" style={{ marginTop: 12 }}><label htmlFor="dismiss-note">Optional note</label><textarea id="dismiss-note" className="input" maxLength={2000} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} placeholder="What context should be recorded?" /></div>
+      <div className="field" style={{ marginTop: 12 }}><label htmlFor="dismiss-note">{t("frv.optionalNote")}</label><textarea id="dismiss-note" className="input" maxLength={2000} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} placeholder={t("frv.optionalNotePh")} /></div>
     </ProductDialog> : null}
-    {overlay === "brief" && finding.status === "confirmed" ? <ProductDialog title="Fix Brief" drawer onClose={() => setOverlay(null)} footer={<>
+    {overlay === "brief" && finding.status === "confirmed" ? <ProductDialog title={t("frv.briefTitle")} drawer onClose={() => setOverlay(null)} footer={<>
       <button type="button" className="btn" onClick={() => {
         const blobUrl = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
         const link = document.createElement("a");
         link.href = blobUrl; link.download = `softprobe-fix-brief-${finding.id.replace(/[^a-zA-Z0-9_-]/g, "_")}.md`;
         document.body.append(link); link.click(); link.remove();
         setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
-      }}>Download Markdown</button>
-      <CopyButton className="btn" label="Copy JSON" text={JSON.stringify(findingBriefData(finding, url.toString()), null, 2)} />
-      <CopyButton className="btn primary" label="Copy brief" text={markdown} />
+      }}>{t("frv.downloadMd")}</button>
+      <CopyButton className="btn" label={t("frv.copyJson")} text={JSON.stringify(findingBriefData(finding, url.toString()), null, 2)} />
+      <CopyButton className="btn primary" label={t("frv.copyBrief")} text={markdown} />
     </>}>
-      <div className="brief-intro"><b>Read-only handoff</b><br />Copying or downloading this brief does not connect to a codebase, run an agent, or change code.</div>
+      <div className="brief-intro"><b>{t("frv.readonlyTitle")}</b><br />{t("frv.readonlyBody")}</div>
       <div className="brief-summary">
-        <div className="brief-section"><label>Confirmed Finding</label><p>{finding.title}</p></div>
-        <div className="brief-section"><label>Finding explanation</label><p>{finding.why || finding.what}</p></div>
-        <div className="brief-section"><label>Policy Rule</label><p>{finding.policy} · {finding.rule}<br />{finding.expected || "Rule text not recorded"}<br />Citation · {finding.citation || "Not recorded"}</p></div>
-        <div className="brief-section"><label>Evidence references</label>{finding.steps.length ? <ul>{finding.steps.map((step, i) => <li key={i}>{step.spanId || (step.n ? `Step ${step.n}` : "Deviation")} · {step.text}</li>)}</ul> : <p>No evidence references recorded.</p>}</div>
+        <div className="brief-section"><label>{t("frv.confirmedFinding")}</label><p>{finding.title}</p></div>
+        <div className="brief-section"><label>{t("frv.explanation")}</label><p>{finding.why || finding.what}</p></div>
+        <div className="brief-section"><label>{t("frv.policyRule")}</label><p>{finding.policy} · {finding.rule}<br />{finding.expected || t("fnd.ruleTextMissing")}<br />{t("pol.citationPrefix", { text: finding.citation || t("ui.notRecorded") })}</p></div>
+        <div className="brief-section"><label>{t("frv.evidenceRefs")}</label>{finding.steps.length ? <ul>{finding.steps.map((step, i) => <li key={i}>{step.spanId || (step.n ? `Step ${step.n}` : t("fcm.deviation"))} · {step.text}</li>)}</ul> : <p>{t("frv.noEvidenceRefs")}</p>}</div>
       </div>
-      <details className="raw-details"><summary>Markdown preview</summary><pre className="brief-code-pre">{markdown}</pre></details>
+      <details className="raw-details"><summary>{t("frv.mdPreview")}</summary><pre className="brief-code-pre">{markdown}</pre></details>
     </ProductDialog> : null}
   </>;
 }

@@ -1,4 +1,8 @@
-import { blackboxFrameworkLabel, type BlackboxFramework } from "./blackboxAgentSetup";
+import {
+  blackboxFrameworkLabel,
+  resolveBlackboxVerificationAgentNames,
+  type BlackboxFramework,
+} from "./blackboxAgentSetup";
 import {
   VERIFY_TIMEOUT_MS,
   environmentLabel,
@@ -6,6 +10,7 @@ import {
 } from "./agentSetupShared";
 import { McpCopyIcon, McpSetupCard } from "./McpSetupCard";
 import { CopyButton } from "./CopyButton";
+import { useT } from "./i18n";
 
 export type ConnectAgentStepProps = {
   idPrefix: string;
@@ -51,37 +56,41 @@ export function ConnectAgentStep({
   onVerify,
   onBack,
   onContinueVerified,
-  verifiedContinueLabel = "Finish setup",
-  verifiedHint = "Capture is verified. Finish setup to start using Softprobe.",
+  verifiedContinueLabel,
+  verifiedHint,
   workspaceName,
   stepIndex = 2,
   stepTotal = 2,
-  title = "Connect your coding agent",
+  title,
   lead,
 }: ConnectAgentStepProps) {
+  const t = useT();
   const connected = verifyStatus === "verified";
   const envLabel = environmentLabel(environment);
   const timeoutSecs = Math.round(VERIFY_TIMEOUT_MS / 1000);
-  const leadText = lead ?? `Use the setup prompt below to configure ${displayName}, then connect your coding agent with Blackbox MCP.`;
+  const resolvedTitle = title ?? t("onb.connectCodingAgent");
+  const resolvedContinueLabel = verifiedContinueLabel ?? t("onb.finishSetup");
+  const resolvedVerifiedHint = verifiedHint ?? t("onb.verifiedHintDefault");
+  const leadText = lead ?? t("onb.connectLead", { name: displayName });
 
   return (
     <div className="onboarding-stage">
       <div className="onboarding-kicker">
-        Step {stepIndex} of {stepTotal}
+        {t("onb.stepOf", { i: stepIndex, n: stepTotal })}
         {workspaceName ? ` · ${workspaceName}` : ""}
       </div>
-      <h1>{title}</h1>
+      <h1>{resolvedTitle}</h1>
       <p className="onboarding-lead">{leadText}</p>
 
       <details className="onboarding-mcp-instructions">
-        <summary>View Blackbox MCP instructions</summary>
+        <summary>{t("onb.viewMcpInstr")}</summary>
         <McpSetupCard idPrefix={`${idPrefix}ConnectMcp`} />
       </details>
 
       <div className="onboarding-fields">
         <div>
           <label className="signup-label" htmlFor={`${idPrefix}AgentNameLocked`}>
-            Agent name
+            {t("onb.agentName")}
           </label>
           <input
             id={`${idPrefix}AgentNameLocked`}
@@ -92,7 +101,7 @@ export function ConnectAgentStep({
         </div>
         <div>
           <label className="signup-label" htmlFor={`${idPrefix}EnvironmentLocked`}>
-            Environment
+            {t("onb.environment")}
           </label>
           <input
             id={`${idPrefix}EnvironmentLocked`}
@@ -105,10 +114,12 @@ export function ConnectAgentStep({
 
       <div className="onboarding-install">
         <section className="onboarding-quick-step">
-          <h2>Send the Blackbox setup prompt</h2>
-          <p>Paste this prompt into the application repository in your coding agent. It includes the Softprobe Blackbox architecture, SDK and OBI reference, and your Ingestion Key.</p>
+          <h2>{t("onb.sendSetupPrompt")}</h2>
+          <p>
+            {framework === "pi" ? t("onb.promptPiDesc") : t("onb.promptDefaultDesc")}
+          </p>
           <div className="onboarding-install-head">
-            <span>{blackboxFrameworkLabel(framework)} setup prompt</span>
+            <span>{t("onb.setupPromptLabel", { framework: blackboxFrameworkLabel(framework) })}</span>
             <button
               type="button"
               className={`onboarding-copy-btn${copied ? " copied" : ""}`}
@@ -116,25 +127,25 @@ export function ConnectAgentStep({
               onClick={onCopy}
             >
               <McpCopyIcon copied={copied} />
-              {copied ? "Copied" : ingestionKeyLoading ? "Loading…" : "Copy setup prompt"}
+              {copied ? t("ui.copied") : ingestionKeyLoading ? t("ui.loading") : t("onb.copySetupPrompt")}
             </button>
           </div>
           <div className="onboarding-code onboarding-prompt-preview">{prompt}</div>
         </section>
         <section className="onboarding-quick-step" aria-labelledby={`${idPrefix}IngestionKeyHeading`}>
-          <h2 id={`${idPrefix}IngestionKeyHeading`}>Ingestion Key</h2>
-          <p>Use this key in your app’s Softprobe configuration. Store it with your deployment secrets.</p>
+          <h2 id={`${idPrefix}IngestionKeyHeading`}>{t("onb.ingestionKeyHeading")}</h2>
+          <p>{t("onb.ingestionKeyDesc")}</p>
           <div className="onboarding-install-head">
-            <span>Workspace Ingestion Key</span>
+            <span>{t("set.keys.singleTitle")}</span>
             <CopyButton
               text={ingestionKey ?? ""}
-              label="Copy Ingestion Key"
+              label={t("ag.copyKey")}
               className="onboarding-copy-btn"
               disabled={ingestionKeyLoading || !hasIngestionKey || !ingestionKey}
             />
           </div>
-          <div className="onboarding-code" aria-label="Ingestion Key">
-            {ingestionKeyLoading ? "Loading Ingestion Key…" : ingestionKey ?? "Ingestion Key unavailable"}
+          <div className="onboarding-code" aria-label={t("onb.ingestionKeyHeading")}>
+            {ingestionKeyLoading ? t("ag.loadingKey") : ingestionKey ?? t("onb.keyUnavailable")}
           </div>
         </section>
         {ingestionKeyError ? (
@@ -142,23 +153,27 @@ export function ConnectAgentStep({
             {ingestionKeyError}
           </div>
         ) : null}
-        <p className="field-help">Read the <a href="https://docs.softprobe.ai/en/blackbox/end-to-end-session-tracing" target="_blank" rel="noreferrer">Blackbox setup guide</a> before enabling payload capture.</p>
+        <p className="field-help">{t("onb.guideBefore")}<a href="https://docs.softprobe.ai/en/blackbox/end-to-end-session-tracing" target="_blank" rel="noreferrer">{t("onb.guideLink")}</a>{t("onb.guideAfter")}</p>
         <div className={`onboarding-capture ${connected ? "success" : ""}`}>
           <span className={`dot ${connected ? "success" : "warning"}`} />
           <div>
             <b>
               {connected
-                ? "Blackbox capture verified"
+                ? t("onb.captureVerified")
                 : verifyStatus === "checking"
-                  ? "Checking…"
-                  : "Ready to verify"}
+                  ? t("onb.checking")
+                  : t("onb.readyToVerify")}
             </b>
             <p>
               {connected
-                ? verifiedHint
-                : framework === "mobile-e2e" || framework === "mobile-otel"
-                  ? `Looking for mobile UI action and HTTP spans in one Session for “${displayName}” (up to ${timeoutSecs}s).`
-                  : `Looking for HTTP spans${framework === "web" ? "" : " plus framework generation and tool spans"} in one Session for “${displayName}” (up to ${timeoutSecs}s).`}
+                ? resolvedVerifiedHint
+                : framework === "pi"
+                  ? t("onb.lookPi", { names: resolveBlackboxVerificationAgentNames(framework, displayName).map((n) => `“${n}”`).join(` ${t("auth.or")} `), secs: timeoutSecs })
+                  : framework === "mobile-e2e" || framework === "mobile-otel"
+                    ? t("onb.lookMobile", { name: displayName, secs: timeoutSecs })
+                    : framework === "web"
+                      ? t("onb.lookWeb", { name: displayName, secs: timeoutSecs })
+                      : t("onb.lookFull", { name: displayName, secs: timeoutSecs })}
             </p>
           </div>
         </div>
@@ -170,7 +185,7 @@ export function ConnectAgentStep({
         <div className="onboarding-check-actions">
           {onBack ? (
             <button type="button" className="btn" onClick={onBack}>
-              ← Back
+              {t("ui.back")}
             </button>
           ) : null}
           {!connected ? (
@@ -180,11 +195,11 @@ export function ConnectAgentStep({
               disabled={verifyStatus === "checking" || ingestionKeyLoading || !hasIngestionKey}
               onClick={onVerify}
             >
-              {verifyStatus === "checking" ? "Checking…" : "Check connection"}
+              {verifyStatus === "checking" ? t("onb.checking") : t("onb.checkConn")}
             </button>
           ) : onContinueVerified ? (
             <button type="button" className="btn primary small" onClick={onContinueVerified}>
-              {verifiedContinueLabel}
+              {resolvedContinueLabel}
             </button>
           ) : null}
         </div>

@@ -21,8 +21,10 @@ import { normalizeSoftprobeEnvironment } from "./connectAgentPrompt";
 import {
   buildBlackboxSetupPrompt,
   currentExplorerOrigin,
-  hasBlackboxSessionEvidence,
+  formatBlackboxVerifyFallback,
   normalizeBlackboxFramework,
+  probeBlackboxAgentVerification,
+  resolveBlackboxVerificationAgentNames,
   type BlackboxFramework,
 } from "./blackboxAgentSetup";
 import type { AgentRecord } from "./productData";
@@ -262,25 +264,31 @@ export function useAgentConnectFlow({
     const deadline = Date.now() + VERIFY_TIMEOUT_MS;
     let missingEvidence: string[] = ["Session"];
 
+    const candidateAgentNames = resolveBlackboxVerificationAgentNames(
+      activeFramework,
+      displayName,
+    );
+
     try {
       while (!ac.signal.aborted) {
-        const items = await searchSessionsByAgentName(config, displayName, ac.signal);
-        for (const item of items) {
-          if (!item.session_id) continue;
-          const session = await getSession(config, item.session_id, ac.signal);
-          const evidence = hasBlackboxSessionEvidence(activeFramework, session);
-          if (evidence.verified) {
-            setVerifyStatus("verified");
-            trackFirstTraceReceived({
-              workspaceId,
-              agentId,
-              framework: activeFramework,
-              environment: softprobeEnvironment,
-            });
-            return true;
-          }
-          missingEvidence = evidence.missing;
+        const probe = await probeBlackboxAgentVerification({
+          framework: activeFramework,
+          displayName,
+          searchSessions: (candidateName) =>
+            searchSessionsByAgentName(config, candidateName, ac.signal),
+          fetchSession: (sessionId) => getSession(config, sessionId, ac.signal),
+        });
+        if (probe.verified) {
+          setVerifyStatus("verified");
+          trackFirstTraceReceived({
+            workspaceId,
+            agentId,
+            framework: activeFramework,
+            environment: softprobeEnvironment,
+          });
+          return true;
         }
+        missingEvidence = probe.missing;
         if (Date.now() + VERIFY_POLL_MS >= deadline) break;
         await new Promise<void>((resolve) => {
           window.setTimeout(resolve, VERIFY_POLL_MS);
@@ -290,17 +298,27 @@ export function useAgentConnectFlow({
         let fallbackGuidance: string | null = null;
         try {
           const nowSec = Math.floor(Date.now() / 1000);
-          const traces = await searchTempoTraces(
-            config,
-            {
-              query: composeTraceQlQuery({ agentName: displayName }, "{}"),
-              startSec: nowSec - 3600,
-              endSec: nowSec + 300,
-              limit: 10,
-            },
-            ac.signal,
-          );
-          fallbackGuidance = evaluateAgentTelemetryFallback(displayName, traces);
+          for (const candidateName of candidateAgentNames) {
+            const traces = await searchTempoTraces(
+              config,
+              {
+                query: composeTraceQlQuery({ agentName: candidateName }, "{}"),
+                startSec: nowSec - 3600,
+                endSec: nowSec + 300,
+                limit: 10,
+              },
+              ac.signal,
+            );
+            const unassignedCount = traces.filter((t) => !t.sessionId).length;
+            const webFallback = evaluateAgentTelemetryFallback(candidateName, traces);
+            fallbackGuidance = formatBlackboxVerifyFallback(
+              activeFramework,
+              candidateName,
+              unassignedCount,
+              webFallback,
+            );
+            if (fallbackGuidance) break;
+          }
         } catch {
           fallbackGuidance = null;
         }
@@ -308,7 +326,9 @@ export function useAgentConnectFlow({
         setVerifyStatus("ready");
         setVerifyError(
           fallbackGuidance ??
-            `No verified Blackbox Session found for “${displayName}”. Missing evidence: ${missingEvidence.join(", ")}. Run the app journey${activeFramework === "web" ? "" : " with a model call and tool execution"}, then check again.`,
+            (activeFramework === "pi"
+              ? `No verified Pi Blackbox Session found for ${candidateAgentNames.map((n) => `“${n}”`).join(" or ")}. Missing evidence: ${missingEvidence.join(", ")}. Confirm OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, OTEL_EXPORTER_OTLP_TRACES_HEADERS, and OTEL_EXPORTER_OTLP_TRACES_PROTOCOL="http/json" (plus session_shutdown flush in embedded Pi), run a prompt that executes a tool, and check again.`
+              : `No verified Blackbox Session found for “${displayName}”. Missing evidence: ${missingEvidence.join(", ")}. Run the app journey${activeFramework === "web" ? "" : " with a model call and tool execution"}, then check again.`),
         );
       }
     } catch (err) {

@@ -1,5 +1,6 @@
 .e2e-graph {
   flex: 1;
+  height: 100%;
   min-height: 480px;
   background: var(--canvas);
 }

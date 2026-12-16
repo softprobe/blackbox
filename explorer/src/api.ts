@@ -1,5 +1,5 @@
 import { childSessionsByTrace, classifyErrors, foldChildSessions } from "./derive";
-import type { FixBrief, JudgeFinding, PolicyRecord, PolicySource, StructuredPolicyRule as PolicyRule, ThelakeScoreFact } from "./eval";
+import type { FixBrief, JudgeFinding, PolicyRecord, PolicySource, StructuredPolicyRule as PolicyRule } from "./eval";
 import type { AgentRecord } from "./productData";
 import { workerAuthBearer } from "./auth/workspaces";
 import {
@@ -9,6 +9,11 @@ import {
   resolveWindow,
 } from "./sessionRange";
 import { parseSqlQueryResult, type SqlQueryResult } from "./sqlQuery";
+import {
+  parseReplayTrafficFilter,
+  resolveTraceEffectiveParents,
+  type ReplayTrafficFilter,
+} from "./spUnifiedTrace";
 
 export {
   DEMO_DEFAULT_WORKSPACE_ID,
@@ -171,6 +176,10 @@ export async function listScoreConfigs(
   return result.items ?? [];
 }
 
+export async function createScoreConfig(config: ExplorerConfig, input: ScoreConfig): Promise<ScoreConfig> {
+  return request<ScoreConfig>(config, "POST", "/v1/score-configs", input);
+}
+
 export async function createScore(
   config: ExplorerConfig,
   input: CreateScoreInput,
@@ -323,8 +332,7 @@ function defaultConfig(): ExplorerConfig {
   return { baseUrl: PROD_THELAKE_URL, softprobeApiKey: "" };
 }
 
-/** Hosted thelake rejects browser Origin; local :8091 is often down when verifying against prod.
- *  In Vite DEV, both must go through the same-origin `/v1` proxy (see vite.config.ts). */
+/** Use the Vite proxy when developing against the bundled Blackbox API. */
 export function shouldUseViteProxy(baseUrl: string): boolean {
   const base = (baseUrl || "").replace(/\/$/, "");
   if (!base) return true;
@@ -335,7 +343,6 @@ export function shouldUseViteProxy(baseUrl: string): boolean {
 function preferDevProxy(config: ExplorerConfig): ExplorerConfig {
   if (!import.meta.env.DEV) return config;
   if (!shouldUseViteProxy(config.baseUrl)) return config;
-  // Empty baseUrl or hosted URL → Vite proxies to THELAKE_URL (default hosted).
   return { baseUrl: "", softprobeApiKey: config.softprobeApiKey || "" };
 }
 
@@ -507,7 +514,7 @@ export type TraceViewerMode = "waterfall" | "graph";
 
 export type ExplorerRoute =
   | { kind: "list" }
-  | { kind: "tab"; tab: ProductTab; tq?: string }
+  | { kind: "tab"; tab: ProductTab; tq?: string; replay?: ReplayTrafficFilter }
   | { kind: "session"; sessionId: string; spanId?: string }
   | {
       kind: "trace";
@@ -515,6 +522,7 @@ export type ExplorerRoute =
       spanId?: string;
       traceView?: TraceViewerMode;
       tq?: string;
+      replay?: ReplayTrafficFilter;
     }
   | {
       kind: "product-session";
@@ -522,7 +530,7 @@ export type ExplorerRoute =
       stepId?: string;
       findingId?: string;
       returnTo?: "findings" | "sessions";
-      view?: "trajectory" | "trace" | "evidence" | "e2e" | "replay";
+      view?: "trajectory" | "trace" | "evidence" | "e2e" | "replay" | "labels";
     }
   | { kind: "settings" };
 
@@ -530,6 +538,7 @@ export function routeFromSearchParams(params: URLSearchParams): ExplorerRoute {
   const spanId = params.get("span") || undefined;
   const sessionId = params.get("session");
   if (sessionId) return { kind: "session", sessionId, spanId };
+  const replay = parseReplayTrafficFilter(params.get("replay"));
   const traceId = params.get("trace");
   if (traceId) {
     const viewRaw = params.get("traceView");
@@ -542,6 +551,7 @@ export function routeFromSearchParams(params: URLSearchParams): ExplorerRoute {
       ...(spanId ? { spanId } : {}),
       ...(traceView ? { traceView } : {}),
       ...(tq ? { tq } : {}),
+      ...(replay && replay !== "recorded" ? { replay } : {}),
     };
   }
   const productSessionId = params.get("productSession");
@@ -552,7 +562,8 @@ export function routeFromSearchParams(params: URLSearchParams): ExplorerRoute {
       viewRaw === "evidence" ||
       viewRaw === "trajectory" ||
       viewRaw === "e2e" ||
-      viewRaw === "replay"
+      viewRaw === "replay" ||
+      viewRaw === "labels"
         ? viewRaw
         : viewRaw === "turns"
           ? "trajectory"
@@ -580,7 +591,12 @@ export function routeFromSearchParams(params: URLSearchParams): ExplorerRoute {
     tab === "members"
   ) {
     const tq = tab === "traces" ? params.get("tq") || params.get("q") || undefined : undefined;
-    return { kind: "tab", tab, ...(tq ? { tq } : {}) };
+    return {
+      kind: "tab",
+      tab,
+      ...(tq ? { tq } : {}),
+      ...(tab === "traces" && replay && replay !== "recorded" ? { replay } : {}),
+    };
   }
   return { kind: "list" };
 }
@@ -594,6 +610,7 @@ export function applyRouteToSearchParams(
   params.delete("traceView");
   params.delete("tq");
   params.delete("q");
+  params.delete("replay");
   params.delete("span");
   params.delete("review");
   params.delete("settings");
@@ -613,6 +630,7 @@ export function applyRouteToSearchParams(
       params.set("traceView", route.traceView);
     }
     if (route.tq) params.set("tq", route.tq);
+    if (route.replay && route.replay !== "recorded") params.set("replay", route.replay);
   } else if (route.kind === "product-session") {
     params.set("productSession", route.sessionId);
     if (route.stepId) params.set("step", route.stepId);
@@ -624,6 +642,9 @@ export function applyRouteToSearchParams(
   } else if (route.kind === "tab" && route.tab !== "sessions") {
     params.set("tab", route.tab);
     if (route.tab === "traces" && route.tq) params.set("tq", route.tq);
+    if (route.tab === "traces" && route.replay && route.replay !== "recorded") {
+      params.set("replay", route.replay);
+    }
   }
   return params;
 }
@@ -680,6 +701,26 @@ export class ApiError extends Error {
     super(message);
     this.name = "ApiError";
   }
+}
+
+/**
+ * Prefer backend JSON error text over opaque `500 Internal Server Error`.
+ * TheLake uses `{ error }`; some gateways use `{ message }` / `{ detail }`.
+ */
+export function apiFailureDetail(
+  body: unknown,
+  status: number,
+  statusText: string,
+): string {
+  if (body && typeof body === "object") {
+    const record = body as Record<string, unknown>;
+    for (const key of ["message", "error", "detail"] as const) {
+      const value = record[key];
+      if (typeof value === "string" && value.trim() !== "") return value;
+    }
+  }
+  const fallback = `${status} ${statusText}`.trim();
+  return fallback !== "" ? fallback : `Request failed (${status})`;
 }
 
 export type ReviewFindingStatus =
@@ -799,9 +840,7 @@ async function workerRequest<T>(
   let parsed: unknown = {};
   try { parsed = text ? JSON.parse(text) : {}; } catch { parsed = { message: text }; }
   if (!response.ok) {
-    const message = typeof parsed === "object" && parsed && "message" in parsed
-      ? String((parsed as { message: unknown }).message)
-      : `${response.status} ${response.statusText}`;
+    const message = apiFailureDetail(parsed, response.status, response.statusText);
     const kind = response.status === 401 ? "auth" : response.status === 403 ? "forbidden" : response.status === 404 ? "not-found" : "server";
     throw new ApiError(message, kind, response.status, method, path, parsed);
   }
@@ -948,7 +987,10 @@ export async function fetchPolicies(token?: string, workspaceId?: string | numbe
   return result.policies;
 }
 
-export async function extractPolicySourcesApi(sources: PolicySource[], policyId: string): Promise<{ draftRules: PolicyRule[] }> {
+export async function extractPolicySourcesApi(
+  sources: PolicySource[],
+  policyId: string,
+): Promise<{ draftRules: PolicyRule[] }> {
   return workerRequest(undefined, "POST", "/api/ops/policies/extract-drafts", { sources, policyId });
 }
 
@@ -1306,12 +1348,11 @@ export async function evaluatePolicySessionApi(
   token: string,
   input: {
     sessionId?: string;
-    agentName?: string;
+    agent?: string;
     policyId?: string;
     rules?: PolicyRule[];
     trace?: any;
     traceId?: string;
-    persistFinding?: boolean;
     workspaceId?: string | number;
     tenantId?: number;
   }
@@ -1321,10 +1362,9 @@ export async function evaluatePolicySessionApi(
   passed: boolean;
   scopedRuleCount: number;
   findings: JudgeFinding[];
-  scoreFacts: ThelakeScoreFact[];
   fixBriefs: FixBrief[];
-  persistedFindingId?: string;
-  persistedFindingIds?: string[];
+  persistedFindings: ReviewFinding[];
+  scoreFactsSubmitted: number;
 }> {
   return workerRequest(token, "POST", withTenantQuery("/api/ops/policies/evaluate-session", input.workspaceId ?? input.tenantId), input);
 }
@@ -1411,7 +1451,7 @@ async function requestOnce<T>(
       );
     }
     throw new ApiError(
-      "Cannot connect to Explorer API (is Vite on :5173 with the Worker proxied?)",
+      "Cannot connect to the Blackbox API",
       "network",
       null,
       method,
@@ -1441,10 +1481,7 @@ async function requestOnce<T>(
             : response.status === 429
               ? "rate-limited"
               : "server";
-    const detail =
-      typeof json === "object" && json && "message" in json
-        ? String((json as { message: unknown }).message)
-        : `${response.status} ${response.statusText}`;
+    const detail = apiFailureDetail(json, response.status, response.statusText);
     throw new ApiError(detail, kind, response.status, method, path, json);
   }
 
@@ -1915,12 +1952,32 @@ export function buildSpanTree(
   spans: SpanSummary[],
 ): TreeNode[] {
   const nodes = new Map<string, TreeNode>();
+  const byTrace = new Map<string, SpanSummary[]>();
   for (const obs of spans) {
     nodes.set(obs.span_id, { ...obs, children: [] });
+    const list = byTrace.get(obs.trace_id) ?? [];
+    list.push(obs);
+    byTrace.set(obs.trace_id, list);
+  }
+  const effectiveParentById = new Map<string, string>();
+  for (const traceSpans of byTrace.values()) {
+    const resolved = resolveTraceEffectiveParents(traceSpans, {
+      getId: (s) => s.span_id,
+      getParentId: (s) => s.parent_span_id,
+      getAttributes: (s) => (s as Partial<SpanDetail>).attributes,
+      compareChronologically: (a, b) => {
+        const dt = Date.parse(a.start_time) - Date.parse(b.start_time);
+        if (Number.isFinite(dt) && dt !== 0) return dt;
+        return a.span_id.localeCompare(b.span_id);
+      },
+    });
+    for (const [id, hit] of resolved.entries()) {
+      effectiveParentById.set(id, hit.parentId);
+    }
   }
   const roots: TreeNode[] = [];
   for (const node of nodes.values()) {
-    const parentId = node.parent_span_id;
+    const parentId = effectiveParentById.get(node.span_id) ?? null;
     if (parentId && nodes.has(parentId)) {
       nodes.get(parentId)!.children.push(node);
     } else {

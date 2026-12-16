@@ -3,13 +3,14 @@
  * login.py opens /auth/cli?port=N; this page completes Explorer sign-in and
  * redirects tokens to http://127.0.0.1:N/callback (loopback only).
  */
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   exchangeAuthCode,
   getSession,
   signInWithEmailPassword,
   signInWithGoogle,
 } from "./auth/supabaseBrowser";
+import { useT } from "./i18n";
 
 function parseCliPort(): number | null {
   const raw = new URLSearchParams(window.location.search).get("port");
@@ -29,6 +30,9 @@ function loopbackCallbackUrl(port: number, params: Record<string, string>): stri
 }
 
 export function AuthCliView() {
+  const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const port = useMemo(() => parseCliPort(), []);
   const [error, setError] = useState("");
   const [status, setStatus] = useState<"working" | "need-login" | "done">("working");
@@ -37,7 +41,7 @@ export function AuthCliView() {
 
   useEffect(() => {
     if (port == null) {
-      setError("Missing or invalid ?port= for CLI login.");
+      setError(tRef.current("auth.cliBadPort"));
       setStatus("need-login");
       return;
     }
@@ -110,31 +114,31 @@ export function AuthCliView() {
   }
 
   return (
-    <div className="signup-view" aria-label="CLI sign-in">
+    <div className="signup-view" aria-label={t("auth.cliAria")}>
       <main className="signup-shell">
         <section className="signup-card">
-          <div className="signup-kicker">Coding agent login</div>
+          <div className="signup-kicker">{t("auth.cliKicker")}</div>
           <h1>
             {status === "done"
-              ? "Returning to your terminal…"
+              ? t("auth.cliDone")
               : status === "need-login"
-                  ? "Sign in to Softprobe"
-                  : "Preparing CLI login…"}
+                  ? t("auth.cliNeedLogin")
+                  : t("auth.cliWorking")}
           </h1>
           <p className="signup-lead">
             {status === "need-login"
-                ? "Sign in so your coding agent can read Blackbox Sessions in Explorer."
-                : "Completing Blackbox login for your local skill."}
+                ? t("auth.cliNeedLead")
+                : t("auth.cliWorkingLead")}
           </p>
           {error ? <p className="signup-lead" role="alert">{error}</p> : null}
           {status === "need-login" && port != null ? (
             <>
               <button type="button" className="btn primary signup-primary" onClick={() => void onGoogle()}>
-                Continue with Google
+                {t("auth.google")}
               </button>
               <form className="signup-form" onSubmit={(ev) => void onEmail(ev)}>
                 <label>
-                  Email
+                  {t("auth.email")}
                   <input
                     type="email"
                     autoComplete="email"
@@ -144,7 +148,7 @@ export function AuthCliView() {
                   />
                 </label>
                 <label>
-                  Password
+                  {t("auth.password")}
                   <input
                     type="password"
                     autoComplete="current-password"
@@ -153,7 +157,7 @@ export function AuthCliView() {
                     required
                   />
                 </label>
-                <button type="submit" className="btn signup-primary">Log in</button>
+                <button type="submit" className="btn signup-primary">{t("auth.loginBtn")}</button>
               </form>
             </>
           ) : null}

@@ -1,16 +1,18 @@
 import { currentBlackboxMcpEnvironment } from "./blackboxAgentSetup";
+import { useT } from "./i18n";
 import { McpSetupCard } from "./McpSetupCard";
 
 export function BlackboxMcpView() {
+  const t = useT();
   const environment = currentBlackboxMcpEnvironment();
 
   return (
     <div className="page blackbox-mcp-page">
       <div className="page-head">
         <div>
-          <h1>Blackbox MCP</h1>
+          <h1>{t("nav.blackboxMcp")}</h1>
           <div className="page-sub">
-            Connect a coding agent to this {environment} Explorer workspace. Instructions use the current environment automatically.
+            {t("mcp.pageSub", { env: environment })}
           </div>
         </div>
       </div>

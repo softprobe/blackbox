@@ -13,6 +13,7 @@ import {
 import type { WorkspaceView } from "./auth/workspaceView";
 import { SoftprobeWordmark } from "./brand/SoftprobeWordmark";
 import { AccountDeletionPanel } from "./AccountDeletionPanel";
+import { useT } from "./i18n";
 
 type Stage =
   | "access"
@@ -51,6 +52,7 @@ function getUtmParams(): UtmParams {
 }
 
 export function SignupView({ onReady, initialStage = "access", inviteToken, onDeleteAccount }: SignupViewProps) {
+  const t = useT();
   const [stage, setStage] = useState<Stage>(initialStage);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -86,15 +88,15 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
     e.preventDefault();
     setError("");
     if (!email.trim() || !email.includes("@")) {
-      setError("Enter a valid work email.");
+      setError(t("auth.errEmail"));
       return;
     }
     if (!password) {
-      setError("Enter your password.");
+      setError(t("auth.errPassword"));
       return;
     }
     if (password.length < 8) {
-      setError("Use a password with at least 8 characters.");
+      setError(t("auth.errPasswordLen"));
       return;
     }
     setBusy(true);
@@ -112,7 +114,7 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
     e.preventDefault();
     setError("");
     if (!workspaceName.trim()) {
-      setError("Enter a workspace name.");
+      setError(t("auth.errWsName"));
       return;
     }
     setBusy(true);
@@ -130,7 +132,7 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
   }
 
   return (
-    <div id="signupView" className="signup-view" aria-label="Softprobe signup">
+    <div id="signupView" className="signup-view" aria-label={t("auth.signupAria")}>
       <main className="signup-shell">
         <div className="signup-brand">
           <SoftprobeWordmark />
@@ -140,27 +142,27 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
           {stage === "access" || stage === "invitation" ? (
             <div className="signup-stage">
               <div className="signup-kicker">
-                {stage === "invitation" ? "Workspace invitation" : "Get started"}
+                {stage === "invitation" ? t("auth.kickerInvite") : t("auth.kickerStart")}
               </div>
               <h1>
                 {stage === "invitation"
-                  ? "You’re invited to join a workspace"
-                  : "Continue to Softprobe"}
+                  ? t("auth.inviteTitle")
+                  : t("auth.continueTitle")}
               </h1>
               <p className="signup-lead">
                 {stage === "invitation"
-                  ? "Use the invited email address and a password. We’ll add you to the workspace automatically."
-                  : "Enter your work email and password to sign in or create an account."}
+                  ? t("auth.inviteLead")
+                  : t("auth.continueLead")}
               </p>
               <div className="signup-provider-list">
                 <button type="button" className="signup-provider" disabled={busy} onClick={() => void onGoogle()}>
                   <GoogleIcon />
-                  <span>Continue with Google</span>
+                  <span>{t("auth.google")}</span>
                 </button>
               </div>
-              <div className="signup-divider">or</div>
+              <div className="signup-divider">{t("auth.or")}</div>
               <form noValidate onSubmit={(e) => void onEmailPassword(e)}>
-                <label className="signup-label" htmlFor="signupEmail">Work email</label>
+                <label className="signup-label" htmlFor="signupEmail">{t("auth.workEmail")}</label>
                 <input
                   id="signupEmail"
                   type="email"
@@ -170,7 +172,7 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
                   onChange={(e) => setEmail(e.target.value)}
                   aria-describedby="signupAccessError"
                 />
-                <label className="signup-label" htmlFor="signupPassword">Password</label>
+                <label className="signup-label" htmlFor="signupPassword">{t("auth.password")}</label>
                 <input
                   id="signupPassword"
                   type="password"
@@ -184,16 +186,17 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
                   {error}
                 </div>
                 <button className="btn primary signup-primary" type="submit" disabled={busy}>
-                  {busy ? "Please wait…" : "Continue"}
+                  {busy ? t("auth.pleaseWait") : t("ui.continue")}
                 </button>
               </form>
               {stage !== "invitation" ? (
                 <>
                   <div className="signup-foot">
-                    By continuing, you agree to the{" "}
-                    <a href="https://softprobe.ai/terms" onClick={(e) => e.preventDefault()}>Terms</a>
-                    {" "}and{" "}
-                    <a href="https://softprobe.ai/privacy" onClick={(e) => e.preventDefault()}>Privacy Policy</a>.
+                    {t("auth.termsPre")}
+                    <a href="https://softprobe.ai/terms" onClick={(e) => e.preventDefault()}>{t("auth.terms")}</a>
+                    {t("auth.and")}
+                    <a href="https://softprobe.ai/privacy" onClick={(e) => e.preventDefault()}>{t("auth.privacy")}</a>
+                    {t("auth.termsPost")}
                   </div>
                 </>
               ) : null}
@@ -203,12 +206,12 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
           {stage === "noWorkspace" ? (
             <div className="signup-stage">
               <button type="button" className="signup-back" onClick={() => setStage("access")}>
-                ← Use another account
+                {t("auth.useAnother")}
               </button>
-              <div className="signup-kicker">No workspace found</div>
-              <h1>Create a new workspace?</h1>
+              <div className="signup-kicker">{t("auth.noWsKicker")}</div>
+              <h1>{t("auth.noWsTitle")}</h1>
               <p className="signup-lead">
-                We couldn’t find a Softprobe workspace for this account. You can create one instead.
+                {t("auth.noWsLead")}
               </p>
               <div className="signup-error" role="alert">{error}</div>
               <button
@@ -220,7 +223,7 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
                   setError("");
                 }}
               >
-                Create workspace
+                {t("auth.createWs")}
               </button>
             </div>
           ) : null}
@@ -228,13 +231,13 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
           {stage === "create" ? (
             <div className="signup-stage">
               <button type="button" className="signup-back" onClick={() => setStage("access")}>
-                ← Sign in another way
+                {t("auth.signInOtherWay")}
               </button>
-              <div className="signup-kicker">Create workspace</div>
-              <h1>Name your workspace</h1>
-              <p className="signup-lead">This is where your team will review Agent activity and Findings.</p>
+              <div className="signup-kicker">{t("auth.createWs")}</div>
+              <h1>{t("auth.nameWsTitle")}</h1>
+              <p className="signup-lead">{t("auth.nameWsLead")}</p>
               <form noValidate onSubmit={(e) => void onCreate(e)}>
-                <label className="signup-label" htmlFor="signupWorkspaceName">Workspace name</label>
+                <label className="signup-label" htmlFor="signupWorkspaceName">{t("auth.wsNameLabel")}</label>
                 <input
                   id="signupWorkspaceName"
                   className="signup-input"
@@ -247,7 +250,7 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
                   {error}
                 </div>
                 <button className="btn primary signup-primary" type="submit" disabled={busy}>
-                  {busy ? "Creating workspace…" : "Create workspace"}
+                  {busy ? t("auth.creatingWs") : t("auth.createWs")}
                 </button>
               </form>
               {initialStage === "create" && onDeleteAccount ? (
@@ -259,13 +262,13 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
           {stage === "request" || stage === "requested" ? (
             <div className="signup-stage">
               {stage === "requested" ? <div className="signup-ready-mark" aria-hidden="true">✓</div> : null}
-              <div className="signup-kicker">{stage === "requested" ? "Request sent" : "Existing workspace"}</div>
-              <h1>{stage === "requested" ? "Access requested" : "Request access to Acme Financial"}</h1>
+              <div className="signup-kicker">{stage === "requested" ? t("auth.reqSentKicker") : t("auth.existingWsKicker")}</div>
+              <h1>{stage === "requested" ? t("auth.reqSentTitle") : t("auth.reqJoinTitle")}</h1>
               <p className="signup-lead">
-                Request-access is not wired yet. Create your own workspace to continue.
+                {t("auth.reqNotWired")}
               </p>
               <button type="button" className="btn primary signup-primary" onClick={() => setStage("create")}>
-                Create workspace
+                {t("auth.createWs")}
               </button>
             </div>
           ) : null}
@@ -273,11 +276,11 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
           {stage === "ready" && workspace ? (
             <div className="signup-stage">
               <div className="signup-ready-mark" aria-hidden="true">✓</div>
-              <div className="signup-kicker">Workspace joined</div>
-              <h1>{workspace.name} is ready</h1>
-              <p className="signup-lead">Your workspace access is ready.</p>
+              <div className="signup-kicker">{t("auth.wsJoinedKicker")}</div>
+              <h1>{t("auth.wsReadyTitle", { name: workspace.name })}</h1>
+              <p className="signup-lead">{t("auth.wsReadyLead")}</p>
               <button type="button" className="btn primary signup-primary" onClick={() => onReady(workspace)}>
-                Open Softprobe
+                {t("auth.openSoftprobe")}
               </button>
             </div>
           ) : null}

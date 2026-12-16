@@ -8,6 +8,7 @@ import {
   preferredSessionViewMode,
   type SessionViewMode,
 } from "./sessionTrajectory";
+import { coalesceHttpBodySpans, effectiveSpanType } from "./spanSemantics";
 import {
   TracesView,
   type TracesRunSearchArgs,
@@ -18,12 +19,16 @@ import {
   appendAttributeToTraceQl,
   createTempoTagDiscovery,
   getTempoTrace,
-  listTempoTagValues,
+  isTempoSpanReplay,
   searchTempoTraces,
   type TempoSearchSummary,
   type TempoTraceDetail,
 } from "./tempoApi";
-import { agentIdFromName } from "./agentSetupShared";
+import {
+  isArexReplaySpan,
+  queryExplicitlyReferencesReplay,
+  type ReplayTrafficFilter,
+} from "./spUnifiedTrace";
 import { CommandPalette } from "./CommandPalette";
 import { SettingsView } from "./SettingsView";
 import { Sidebar, type ProductScreen } from "./Sidebar";
@@ -58,7 +63,6 @@ import {
   DEMO_DEFAULT_WORKSPACE_ID,
   applyRouteToSearchParams,
   defaultFilters,
-  fetchAgents,
   fetchPolicies,
   filtersFromSearchParams,
   filtersToSearchParams,
@@ -82,7 +86,6 @@ import {
   type TraceViewerMode,
 } from "./api";
 import {
-  DEFAULT_SESSION_RANGE,
   timeRangePartsFromValue,
   resolveTimeRangeSec,
   timeRangeValueFromParts,
@@ -107,41 +110,12 @@ import {
 } from "./auth/workspaces";
 import { toUserProfileView, type UserProfileView } from "./auth/userProfile";
 import type { WorkspaceView } from "./auth/workspaceView";
-
-/** Workspace agents come from saved metadata plus observed `agent.name` telemetry. */
-async function loadAgentsForWorkspace(workspaceId: string): Promise<AgentRecord[]> {
-  const config = loadConfig();
-  const bounds = resolveTimeRangeSec({ kind: "preset", key: DEFAULT_SESSION_RANGE });
-  const [registered, telemetryNames] = await Promise.all([
-    fetchAgents(undefined, workspaceId),
-    listTempoTagValues(config, "agent.name", bounds).catch(() => [] as string[]),
-  ]);
-  const observedNames = new Set(telemetryNames.map((name) => name.trim()).filter(Boolean));
-  const merged = registered.map((agent) =>
-    observedNames.has(agent.name.trim()) && agent.capture !== "disconnected"
-      ? { ...agent, capture: "receiving" as const }
-      : agent,
-  );
-  const knownKeys = new Set(
-    merged.flatMap((agent) => [agent.name.trim().toLowerCase(), agent.id.trim().toLowerCase()]),
-  );
-  for (const name of observedNames) {
-    const id = agentIdFromName(name);
-    if (knownKeys.has(name.toLowerCase()) || knownKeys.has(id.toLowerCase())) continue;
-    knownKeys.add(name.toLowerCase());
-    knownKeys.add(id.toLowerCase());
-    merged.push({
-      id,
-      name,
-      framework: "Telemetry",
-      environment: "production",
-      capture: "receiving",
-      lastCapture: null,
-      slack: null,
-    });
-  }
-  return merged;
-}
+import { applyThemeAttribute, loadStoredTheme, saveStoredTheme, type ExplorerTheme } from "./theme";
+import {
+  loadAgentsForWorkspace,
+  preserveAgentCaptureOnUpdate,
+  runGuardedAgentsLoad,
+} from "./workspaceAgents";
 
 /** Connected = at least one Agent with capture receiving. */
 function hasConnectedAgent(agents: AgentRecord[]): boolean {
@@ -191,9 +165,6 @@ type UiError = {
  *  半中半英的 "POST /v1/llm/sessions/search · 504 网关超时" 两头不讨好。 */
 const tErr: T = (key, vars) => translate("en", key, vars);
 
-/** 主题偏好持久化(key 风格沿用 dense/lang 设置);null = 跟随系统 */
-const THEME_KEY = "softprobe.explorer.theme.v1";
-
 function toUiError(err: unknown): UiError {
   if (!(err instanceof ApiError)) {
     return { kind: "unknown", title: tErr("err.queryFailed"), detail: String(err) };
@@ -228,17 +199,36 @@ function toUiError(err: unknown): UiError {
 
 type ProductTab = Exclude<ProductScreen, "settings">;
 
+function resolveEffectiveReplayTraffic(
+  replay: ReplayTrafficFilter | undefined,
+  tq: string | undefined,
+): ReplayTrafficFilter {
+  const base: ReplayTrafficFilter = replay ?? "recorded";
+  if (base === "recorded" && tq && queryExplicitlyReferencesReplay(tq)) {
+    return "all";
+  }
+  return base;
+}
+
 type Screen =
-  | { kind: "tab"; tab: ProductTab; tq?: string }
-  | { kind: "trace"; traceId: string; traceView: TraceViewerMode; tq?: string }
+  | { kind: "tab"; tab: ProductTab; tq?: string; replay?: ReplayTrafficFilter }
+  | { kind: "trace"; traceId: string; traceView: TraceViewerMode; tq?: string; replay?: ReplayTrafficFilter }
   | { kind: "session"; sessionId: string }
   | { kind: "product-session"; sessionId: string; findingId?: string; returnTo?: "findings" | "sessions" }
   | { kind: "settings" };
 
-function productTabLabel(tab: ProductTab): string {
-  if (tab === "blackbox-mcp") return "Blackbox MCP";
-  if (tab === "sql") return "SQL";
-  return tab.charAt(0).toUpperCase() + tab.slice(1);
+function productTabLabel(tab: ProductTab, t: (k: import("./i18n").TKey) => string): string {
+  switch (tab) {
+    case "findings": return t("nav.findings");
+    case "sessions": return t("nav.sessions");
+    case "sql": return t("nav.sql");
+    case "traces": return t("nav.traces");
+    case "agents": return t("nav.agents");
+    case "policies": return t("nav.policies");
+    case "integrations": return t("nav.integrations");
+    case "blackbox-mcp": return t("nav.blackboxMcp");
+    case "members": return t("nav.members");
+  }
 }
 
 /** 错误描述说人话：哪个资源、在什么条件下没找到；原始请求信息收进 disclosure。
@@ -307,11 +297,12 @@ function screenFromRoute(route: ExplorerRoute): Screen {
       traceId: route.traceId,
       traceView: route.traceView ?? "waterfall",
       tq: route.tq,
+      replay: route.replay,
     };
   }
   if (route.kind === "settings") return { kind: "settings" };
   if (route.kind === "tab") {
-    return { kind: "tab", tab: route.tab, tq: route.tq };
+    return { kind: "tab", tab: route.tab, tq: route.tq, replay: route.replay };
   }
   return { kind: "tab", tab: "sessions" };
 }
@@ -341,11 +332,20 @@ function routeFromScreen(
       spanId,
       traceView: screen.traceView !== "waterfall" ? screen.traceView : undefined,
       tq: screen.tq,
+      replay: screen.replay && screen.replay !== "recorded" ? screen.replay : undefined,
     };
   }
   if (screen.kind === "settings") return { kind: "settings" };
   if (screen.kind === "tab") {
-    return { kind: "tab", tab: screen.tab, tq: screen.tab === "traces" ? screen.tq : undefined };
+    return {
+      kind: "tab",
+      tab: screen.tab,
+      tq: screen.tab === "traces" ? screen.tq : undefined,
+      replay:
+        screen.tab === "traces" && screen.replay && screen.replay !== "recorded"
+          ? screen.replay
+          : undefined,
+    };
   }
   return { kind: "list" };
 }
@@ -393,6 +393,54 @@ export function App() {
   const [availableWorkspaces, setAvailableWorkspaces] = useState<WorkspaceView[]>([]);
   const [userProfile, setUserProfile] = useState<UserProfileView | null>(null);
   const [signupInitial, setSignupInitial] = useState<"access" | "create" | "noWorkspace">("access");
+  const [agents, setAgents] = useState<AgentRecord[]>([]);
+  const [agentsLoadError, setAgentsLoadError] = useState<string | null>(null);
+  const agentsLoadSeqRef = useRef(0);
+  const agentsRef = useRef<AgentRecord[]>([]);
+  agentsRef.current = agents;
+  const agentsWorkspaceIdRef = useRef<string | null>(null);
+  const activeWorkspaceIdRef = useRef<string | null>(null);
+  activeWorkspaceIdRef.current = workspace?.id ?? null;
+
+  const updateAgentsLocal = useCallback(
+    (updater: React.SetStateAction<AgentRecord[]>) => {
+      agentsLoadSeqRef.current += 1;
+      setAgents((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        agentsRef.current = next;
+        return next;
+      });
+    },
+    [],
+  );
+
+  const clearActiveWorkspace = useCallback(() => {
+    agentsLoadSeqRef.current += 1;
+    activeWorkspaceIdRef.current = null;
+    agentsWorkspaceIdRef.current = null;
+    setWorkspace(null);
+  }, []);
+
+  const refreshWorkspaceAgents = useCallback(async (explicitWorkspaceId?: string) => {
+    const targetWorkspaceId = explicitWorkspaceId ?? activeWorkspaceIdRef.current;
+    if (!targetWorkspaceId) return;
+    await runGuardedAgentsLoad({
+      workspaceId: targetWorkspaceId,
+      seqRef: agentsLoadSeqRef,
+      activeWorkspaceIdRef,
+      agentsRef,
+      agentsWorkspaceIdRef,
+      loadFn: loadAgentsForWorkspace,
+      onSuccess: (list) => {
+        setAgents(list);
+        setAgentsLoadError(null);
+      },
+      onError: (err) => {
+        console.warn("Could not refresh agents:", err);
+        setAgentsLoadError(err instanceof Error ? err.message : String(err));
+      },
+    });
+  }, []);
 
   useEffect(() => {
     if (isStandaloneAuth) return;
@@ -406,7 +454,7 @@ export function App() {
         if (cancelled || generation !== authGeneration) return;
         setAvailableWorkspaces(workspaces);
         if (workspaces.length === 0) {
-          setWorkspace(null);
+          clearActiveWorkspace();
           setSignupInitial("create");
           setShell("signup");
           return;
@@ -417,7 +465,7 @@ export function App() {
           (workspaces.length === 1 ? workspaces[0] : undefined);
         if (!selected) {
           if (cancelled || generation !== authGeneration) return;
-          setWorkspace(null);
+          clearActiveWorkspace();
           setSignupInitial("access");
           setShell("signup");
           return;
@@ -427,11 +475,12 @@ export function App() {
         setAgents([]);
         setAgentsLoadError(null);
         setWorkspace(selected);
+        activeWorkspaceIdRef.current = selected.id;
         setShell("product");
       } catch {
         if (!cancelled && generation === authGeneration) {
           setAvailableWorkspaces([]);
-          setWorkspace(null);
+          clearActiveWorkspace();
           setSignupInitial("access");
           setShell("signup");
         }
@@ -450,6 +499,10 @@ export function App() {
         initials: "ID",
         role: "member",
       });
+      activeWorkspaceIdRef.current = DEMO_DEFAULT_WORKSPACE_ID;
+      agentsLoadSeqRef.current += 1;
+      agentsWorkspaceIdRef.current = DEMO_DEFAULT_WORKSPACE_ID;
+      agentsRef.current = [];
       setAgents([]);
       setAgentsLoadError(null);
       setShell("product");
@@ -464,7 +517,7 @@ export function App() {
       authGeneration += 1;
       setUserProfile(null);
       setAvailableWorkspaces([]);
-      setWorkspace(null);
+      clearActiveWorkspace();
       void persistSelectedWorkspaceId(null);
       setSignupInitial("access");
       setShell("signup");
@@ -583,15 +636,9 @@ export function App() {
   const sessionListScroll = useRef(0);
   const [findingsLoading, setFindingsLoading] = useState(false);
   const [findingsLoadError, setFindingsLoadError] = useState<string | null>(null);
-  const [agents, setAgents] = useState<AgentRecord[]>([]);
-  const [agentsLoadError, setAgentsLoadError] = useState<string | null>(null);
-  const [theme, setTheme] = useState<"light" | "dark" | null>(() => {
-    const v = localStorage.getItem(THEME_KEY);
-    return v === "light" || v === "dark" ? v : null;
-  });
-  const setThemePersist = (v: "light" | "dark" | null) => {
-    if (v) localStorage.setItem(THEME_KEY, v);
-    else localStorage.removeItem(THEME_KEY);
+  const [theme, setTheme] = useState<ExplorerTheme>(() => loadStoredTheme());
+  const setThemePersist = (v: ExplorerTheme) => {
+    saveStoredTheme(v);
     setTheme(v);
   };
   // 请求序号管理整页加载（runSearch / openSession）。
@@ -608,18 +655,25 @@ export function App() {
   // Discover Agents after opening the authenticated workspace.
   useEffect(() => {
     if (shell !== "product" || !workspace) return;
+    const targetWorkspaceId = workspace.id;
     let cancelled = false;
-    loadAgentsForWorkspace(workspace.id)
-      .then((list) => {
-        if (cancelled) return;
+    void runGuardedAgentsLoad({
+      workspaceId: targetWorkspaceId,
+      seqRef: agentsLoadSeqRef,
+      activeWorkspaceIdRef,
+      agentsRef,
+      agentsWorkspaceIdRef,
+      isCancelled: () => cancelled,
+      loadFn: loadAgentsForWorkspace,
+      onSuccess: (list) => {
         setAgents(list);
         setAgentsLoadError(null);
-      })
-      .catch((err) => {
-        if (cancelled) return;
+      },
+      onError: (err) => {
         console.warn("Could not load agents from /api/agents:", err);
         setAgentsLoadError(err instanceof Error ? err.message : String(err));
-      });
+      },
+    });
     return () => {
       cancelled = true;
     };
@@ -650,14 +704,9 @@ export function App() {
   }, [shell, workspace, agents]);
 
   // 主题：null = 跟随系统，其余固定。layout effect:绘制前就把 data-theme
-  // 挂上,刷新不会闪一帧旧主题
+  // 同时挂在 <html> 与 .spd 上,刷新不会闪一帧旧主题
   useLayoutEffect(() => {
-    // data-theme 必须和 .spd 落在同一个元素上：.spd 自己声明了
-    // color-scheme: light dark，会把从 <html> 继承来的值覆盖回去，
-    // 而 --bg 等 light-dark() 变量正是在这一层解析的。
-    const root = document.querySelector(".spd") ?? document.body;
-    if (theme) root.setAttribute("data-theme", theme);
-    else root.removeAttribute("data-theme");
+    applyThemeAttribute(theme);
   }, [theme]);
 
   // 全局快捷键：⌘K 命令面板、? 快捷键、esc 逐级关闭
@@ -707,6 +756,13 @@ export function App() {
       : bootRoute.kind === "trace"
         ? bootRoute.tq || "{}"
         : "{}",
+  );
+  const [traceReplayTraffic, setTraceReplayTraffic] = useState<ReplayTrafficFilter>(() =>
+    bootRoute.kind === "tab" && bootRoute.tab === "traces"
+      ? resolveEffectiveReplayTraffic(bootRoute.replay, bootRoute.tq)
+      : bootRoute.kind === "trace"
+        ? resolveEffectiveReplayTraffic(bootRoute.replay, bootRoute.tq)
+        : "recorded",
   );
   const [traceTimeRange, setTraceTimeRange] = useState<TimeRangeValue>(() =>
     timeRangeValueFromParts(filters.range, filters.from, filters.to),
@@ -878,6 +934,8 @@ export function App() {
     opts?: { pushUrl?: boolean; urlMode?: "push" | "replace" },
   ) {
     const query = (args?.query ?? traceQuery).trim() || "{}";
+    const activeReplayTraffic: ReplayTrafficFilter =
+      args?.replayTraffic ?? traceReplayTraffic;
     const activeTimeRange = args?.timeRange ?? traceTimeRange;
     const minDur =
       args && "minDuration" in args
@@ -886,6 +944,7 @@ export function App() {
     const { startSec, endSec } = resolveTimeRangeSec(activeTimeRange);
     if (args?.timeRange) setTraceTimeRange(args.timeRange);
     if (args && "minDuration" in args) setTraceMinDuration(args.minDuration ?? "");
+    if (args?.replayTraffic) setTraceReplayTraffic(args.replayTraffic);
     setTraceQuery(query);
     setTracesLoading(true);
     setTracesError(null);
@@ -907,10 +966,12 @@ export function App() {
       screenRef.current.kind === "tab" &&
       screenRef.current.tab === "traces"
     ) {
+      const replayParam = activeReplayTraffic !== "recorded" ? activeReplayTraffic : undefined;
       const nextScreen: Screen = {
         kind: "tab",
         tab: "traces",
         tq: query !== "{}" ? query : undefined,
+        replay: replayParam,
       };
       setScreen(nextScreen);
       const nextFilters = {
@@ -920,7 +981,12 @@ export function App() {
       setFilters(nextFilters);
       writeExplorerUrl(
         nextFilters,
-        { kind: "tab", tab: "traces", tq: query !== "{}" ? query : undefined },
+        {
+          kind: "tab",
+          tab: "traces",
+          tq: query !== "{}" ? query : undefined,
+          replay: replayParam,
+        },
         opts?.urlMode ?? "replace",
       );
       suppressUrlWrite.current = true;
@@ -935,6 +1001,7 @@ export function App() {
           minDuration: minDur,
           maxDuration: args?.maxDuration,
           limit: 60,
+          replayTraffic: activeReplayTraffic,
         },
         ac.signal,
       );
@@ -956,17 +1023,25 @@ export function App() {
       spanId?: string;
       traceView?: TraceViewerMode;
       tq?: string;
+      replay?: ReplayTrafficFilter;
       pushUrl?: boolean;
     },
   ) {
     const view: TraceViewerMode = opts?.traceView ?? "waterfall";
     const activeTq = opts?.tq ?? traceQuery;
+    const activeReplay = resolveEffectiveReplayTraffic(
+      opts?.replay ?? traceReplayTraffic,
+      activeTq,
+    );
+    const replayParam = activeReplay !== "recorded" ? activeReplay : undefined;
     setTraceQuery(activeTq);
+    setTraceReplayTraffic(activeReplay);
     const nextScreen: Screen = {
       kind: "trace",
       traceId,
       traceView: view,
       tq: activeTq !== "{}" ? activeTq : undefined,
+      replay: replayParam,
     };
     setScreen(nextScreen);
     setTraceDetail(null);
@@ -982,6 +1057,7 @@ export function App() {
           spanId: opts?.spanId,
           traceView: view !== "waterfall" ? view : undefined,
           tq: activeTq !== "{}" ? activeTq : undefined,
+          replay: replayParam,
         },
         "push",
       );
@@ -994,10 +1070,14 @@ export function App() {
       const detail = await getTempoTrace(config, traceId, ac.signal);
       if (ac.signal.aborted) return;
       setTraceDetail(detail);
+      const defaultSpans =
+        activeReplay === "recorded"
+          ? detail.spans.filter((s) => !isTempoSpanReplay(s))
+          : detail.spans;
       const chosenSpan =
-        (opts?.spanId && detail.spans.some((s) => s.spanId === opts.spanId)
+        (opts?.spanId && defaultSpans.some((s) => s.spanId === opts.spanId)
           ? opts.spanId
-          : detail.spans[0]?.spanId) ?? undefined;
+          : defaultSpans[0]?.spanId) ?? undefined;
       setSelectedSpanId(chosenSpan);
     } catch (err) {
       if (ac.signal.aborted) return;
@@ -1062,12 +1142,42 @@ export function App() {
       const spans = detail.spans;
       if (stale()) return;
       setSessionSpans(spans);
+      const coalesced = coalesceHttpBodySpans(spans);
+      const replayKeys = new Set<string>();
+      for (const s of coalesced.spans) {
+        if (isArexReplaySpan(s, coalesced.details.get(s.span_id))) {
+          replayKeys.add(`${s.trace_id}:${s.span_id}`);
+          if (/^[0-9a-fA-F]{16}$/.test(s.span_id)) {
+            replayKeys.add(`${s.trace_id}:${s.span_id.toLowerCase()}`);
+          }
+        }
+      }
+      const isHiddenReplayOrHelper = (s: SpanDetail): boolean => {
+        if (replayKeys.has(`${s.trace_id}:${s.span_id}`)) return true;
+        if (
+          effectiveSpanType(s, coalesced.details.get(s.span_id)) === "http_body" &&
+          s.parent_span_id
+        ) {
+          const trimmed = s.parent_span_id.trim();
+          if (
+            replayKeys.has(`${s.trace_id}:${trimmed}`) ||
+            (/^[0-9a-fA-F]{16}$/.test(trimmed) &&
+              replayKeys.has(`${s.trace_id}:${trimmed.toLowerCase()}`))
+          ) {
+            return true;
+          }
+        }
+        return false;
+      };
+      const defaultVisibleSpans = coalesced.spans.filter((s) => !isHiddenReplayOrHelper(s));
+      const initialSpans =
+        defaultVisibleSpans.length > 0 ? defaultVisibleSpans : coalesced.spans;
       if (product && !opts?.explicitView) {
-        const autoMode = preferredSessionViewMode(spans);
+        const autoMode = preferredSessionViewMode(initialSpans);
         setProductViewMode(autoMode);
         productViewModeRef.current = autoMode;
       }
-      selectPreferred(detail, spans, opts);
+      selectPreferred(detail, defaultVisibleSpans, opts);
       setScreen(
         detailScreen,
       );
@@ -1147,7 +1257,11 @@ export function App() {
     setConnectSetupOpen(false);
     setConnectExistingAgent(null);
     const activeTq = tab === "traces" && traceQuery !== "{}" ? traceQuery : undefined;
-    setScreen({ kind: "tab", tab, tq: activeTq });
+    const activeReplay =
+      tab === "traces" && traceReplayTraffic !== "recorded"
+        ? traceReplayTraffic
+        : undefined;
+    setScreen({ kind: "tab", tab, tq: activeTq, replay: activeReplay });
     setSelectedSpanId(undefined);
     setError(null);
     sessionAbort.current?.abort();
@@ -1155,11 +1269,18 @@ export function App() {
     loadSeq.current++;
     setLoading(false);
     setTracesLoading(false);
-    writeExplorerUrl(filters, { kind: "tab", tab, tq: activeTq }, mode);
+    writeExplorerUrl(
+      filters,
+      { kind: "tab", tab, tq: activeTq, replay: activeReplay },
+      mode,
+    );
     suppressUrlWrite.current = true;
     if (tab === "sessions" && !searched && !loading) void runSearch();
     if (tab === "traces" && !tracesSearchedRef.current) {
-      void runTraceSearch({ query: traceQuery }, { pushUrl: false });
+      void runTraceSearch(
+        { query: traceQuery, replayTraffic: traceReplayTraffic },
+        { pushUrl: false },
+      );
     }
   }
 
@@ -1195,6 +1316,7 @@ export function App() {
           spanId,
           traceView: screen.traceView !== "waterfall" ? screen.traceView : undefined,
           tq: screen.tq,
+          replay: screen.replay,
         },
         "replace",
       );
@@ -1214,6 +1336,7 @@ export function App() {
         spanId: selectedSpanId,
         traceView: mode !== "waterfall" ? mode : undefined,
         tq: screen.tq,
+        replay: screen.replay,
       },
       "replace",
     );
@@ -1264,17 +1387,30 @@ export function App() {
         explicitView: bootRoute.view,
       });
     } else if (bootRoute.kind === "trace") {
+      const initialTq = bootRoute.tq ?? "{}";
+      const initialReplay = resolveEffectiveReplayTraffic(bootRoute.replay, initialTq);
       void openTrace(bootRoute.traceId, {
         spanId: bootRoute.spanId,
         traceView: bootRoute.traceView,
-        tq: bootRoute.tq,
+        tq: initialTq,
+        replay: initialReplay,
         pushUrl: false,
       });
     } else if (bootRoute.kind === "tab" && bootRoute.tab === "traces") {
       const initialTq = bootRoute.tq || "{}";
+      const initialReplay = resolveEffectiveReplayTraffic(bootRoute.replay, initialTq);
       setTraceQuery(initialTq);
-      setScreen({ kind: "tab", tab: "traces", tq: bootRoute.tq });
-      void runTraceSearch({ query: initialTq }, { pushUrl: false });
+      setTraceReplayTraffic(initialReplay);
+      setScreen({
+        kind: "tab",
+        tab: "traces",
+        tq: bootRoute.tq,
+        replay: initialReplay !== "recorded" ? initialReplay : undefined,
+      });
+      void runTraceSearch(
+        { query: initialTq, replayTraffic: initialReplay },
+        { pushUrl: false },
+      );
     } else if (bootRoute.kind === "list" || (bootRoute.kind === "tab" && bootRoute.tab === "sessions")) {
       void runSearch();
     } else if (bootRoute.kind === "tab") {
@@ -1322,17 +1458,29 @@ export function App() {
           explicitView: route.view,
         });
       } else if (route.kind === "trace") {
+        const nextTq = route.tq ?? "{}";
+        const nextReplay = resolveEffectiveReplayTraffic(route.replay, nextTq);
         void openTrace(route.traceId, {
           spanId: route.spanId,
           traceView: route.traceView,
-          tq: route.tq,
+          tq: nextTq,
+          replay: nextReplay,
           pushUrl: false,
         });
       } else if (route.kind === "settings") {
         setScreen({ kind: "settings" });
         setLoading(false);
       } else if (route.kind === "tab") {
-        setScreen({ kind: "tab", tab: route.tab, tq: route.tq });
+        const restoredReplay =
+          route.tab === "traces"
+            ? resolveEffectiveReplayTraffic(route.replay, route.tq)
+            : route.replay;
+        setScreen({
+          kind: "tab",
+          tab: route.tab,
+          tq: route.tq,
+          replay: restoredReplay && restoredReplay !== "recorded" ? restoredReplay : undefined,
+        });
         setSelectedSpanId(undefined);
         sessionAbort.current?.abort();
         traceAbort.current?.abort();
@@ -1342,9 +1490,11 @@ export function App() {
         if (route.tab === "sessions" && (searchChanged || !searchedRef.current)) void runSearch(restoredFilters);
         if (route.tab === "traces") {
           const nextTq = route.tq || "{}";
+          const nextReplay = resolveEffectiveReplayTraffic(route.replay, nextTq);
           setTraceQuery(nextTq);
+          setTraceReplayTraffic(nextReplay);
           void runTraceSearch(
-            { query: nextTq, timeRange: restoredTimeRange },
+            { query: nextTq, timeRange: restoredTimeRange, replayTraffic: nextReplay },
             { pushUrl: false },
           );
         }
@@ -1380,7 +1530,8 @@ export function App() {
       void openTrace(screen.traceId, {
         spanId: selectedSpanId,
         traceView: screen.traceView,
-        tq: screen.tq,
+        tq: screen.tq ?? "{}",
+        replay: screen.replay ?? "recorded",
         pushUrl: false,
       });
     } else {
@@ -1415,16 +1566,16 @@ export function App() {
 
   const topbarCrumb =
     screen.kind === "session" || screen.kind === "product-session"
-      ? `${screen.kind === "product-session" && screen.returnTo === "findings" ? "Findings" : "Sessions"} / ${screen.sessionId}`
+      ? `${screen.kind === "product-session" && screen.returnTo === "findings" ? t("nav.findings") : t("nav.sessions")} / ${screen.sessionId}`
       : screen.kind === "trace"
-        ? `Traces / ${screen.traceId.slice(0, 12)}…`
+        ? `${t("nav.traces")} / ${screen.traceId.slice(0, 12)}…`
       : screen.kind === "tab" && screen.tab === "agents" && connectSetupOpen
-        ? "Agents / Connect Agent"
+        ? `${t("nav.agents")} / ${t("nav.connectAgent")}`
       : screen.kind === "tab"
-        ? productTabLabel(screen.tab)
+        ? productTabLabel(screen.tab, t)
         : screen.kind === "settings"
-          ? "Settings"
-          : "Sessions";
+          ? t("nav.settings")
+          : t("nav.sessions");
 
   const listSummaryForDetail = useMemo(() => {
     if (screen.kind !== "product-session") return null;
@@ -1439,7 +1590,7 @@ export function App() {
       productBooted.current = false;
       await signOut();
       setUserProfile(null);
-      setWorkspace(null);
+      clearActiveWorkspace();
       setAvailableWorkspaces([]);
       setSignupInitial("access");
       setShell("signup");
@@ -1467,11 +1618,11 @@ export function App() {
       ) : null}
 
       {!isStandaloneAuth && shell === "loading" ? (
-        <div className="signup-view" aria-label="Loading">
+        <div className="signup-view" aria-label={t("top.loading")}>
           <main className="signup-shell">
             <section className="signup-card">
               <div className="signup-kicker">Softprobe</div>
-              <h1>Loading…</h1>
+              <h1>{t("top.loading")}</h1>
             </section>
           </main>
         </div>
@@ -1487,10 +1638,12 @@ export function App() {
           }}
           onReady={(ws) => {
             setWorkspace(ws);
+            activeWorkspaceIdRef.current = ws.id;
             setAvailableWorkspaces((current) =>
               current.some((item) => item.id === ws.id) ? current : [...current, ws],
             );
-            setAgents([]);
+            agentsWorkspaceIdRef.current = ws.id;
+            updateAgentsLocal([]);
             setAgentsLoadError(null);
             // Workspaces open directly into the product shell with their Default Ingestion Key.
             setShell("product");
@@ -1508,11 +1661,11 @@ export function App() {
             goToTab(destination === "findings" ? "findings" : "agents", "replace");
           }}
           onAgentSaved={async (newAgent) => {
-            setAgents((prev) => {
+            updateAgentsLocal((prev) => {
               const idx = prev.findIndex((a) => a.id === newAgent.id);
               if (idx >= 0) {
                 const next = [...prev];
-                next[idx] = newAgent;
+                next[idx] = preserveAgentCaptureOnUpdate(prev[idx]!, newAgent);
                 return next;
               }
               return [...prev, newAgent];
@@ -1583,11 +1736,11 @@ export function App() {
               }}
               onOpenFindings={() => goToTab("findings", "push")}
               onAgentSaved={async (newAgent) => {
-                setAgents((prev) => {
+                updateAgentsLocal((prev) => {
                   const idx = prev.findIndex((a) => a.id === newAgent.id);
                   if (idx >= 0) {
                     const next = [...prev];
-                    next[idx] = newAgent;
+                    next[idx] = preserveAgentCaptureOnUpdate(prev[idx]!, newAgent);
                     return next;
                   }
                   return [...prev, newAgent];
@@ -1599,7 +1752,8 @@ export function App() {
               agents={agents}
               workspaceId={workspace?.id}
               loadError={agentsLoadError}
-              onUpdateAgents={setAgents}
+              onUpdateAgents={updateAgentsLocal}
+              onRefreshAgents={refreshWorkspaceAgents}
               onConnectAgent={() => {
                 setConnectExistingAgent(null);
                 setConnectSetupOpen(true);
@@ -1611,7 +1765,7 @@ export function App() {
               onDisconnect={async (id) => {
                 const { agent } = await disconnectAgentApi(id, workspace?.id);
                 if (workspace?.id) clearCachedAgentIngestionKey(workspace.id, id);
-                setAgents((prev) => prev.map((a) => (a.id === id ? agent : a)));
+                updateAgentsLocal((prev) => prev.map((a) => (a.id === id ? agent : a)));
               }}
               onViewAgentSessions={(agentName) => {
                 const nextFilters = { ...filters, agent: agentName, query: "" };
@@ -1726,8 +1880,10 @@ export function App() {
             initialQuery={traceQuery}
             timeRange={traceTimeRange}
             minDuration={traceMinDuration}
+            replayTraffic={traceReplayTraffic}
             onTimeRangeChange={setTraceTimeRange}
             onMinDurationChange={setTraceMinDuration}
+            onReplayTrafficChange={setTraceReplayTraffic}
             loading={tracesLoading}
             error={tracesError}
             onRunSearch={(args) => void runTraceSearch(args, { pushUrl: true, urlMode: "replace" })}
@@ -1735,6 +1891,7 @@ export function App() {
               void openTrace(traceId, {
                 spanId: matchedSpanId,
                 tq: activeQuery,
+                replay: traceReplayTraffic,
                 pushUrl: true,
               })
             }
@@ -1751,11 +1908,11 @@ export function App() {
                   className="btn"
                   onClick={() => goToTab("traces", "push")}
                 >
-                  &larr; Traces
+                  {tErr("trc.backTraces")}
                 </button>
                 <div className="errbox" role="alert" style={{ marginTop: 16 }}>
                   <ErrIcon kind="unknown" />
-                  <div className="errbox__t">Failed to load trace</div>
+                  <div className="errbox__t">{tErr("trc.loadFailed")}</div>
                   <p className="errbox__d">{tracesError}</p>
                   <div className="errbox__a">
                     <button
@@ -1766,7 +1923,8 @@ export function App() {
                         void openTrace(screen.traceId, {
                           spanId: selectedSpanId,
                           traceView: screen.traceView,
-                          tq: screen.tq,
+                          tq: screen.tq ?? "{}",
+                          replay: screen.replay ?? "recorded",
                           pushUrl: false,
                         })
                       }
@@ -1779,8 +1937,8 @@ export function App() {
             ) : !traceDetail ? (
               <div className="page">
                 <div className="empty-state">
-                  <b>Loading Trace…</b>
-                  <span>Fetching OTLP spans from TheLake Tempo API.</span>
+                  <b>{tErr("trc.loadingTitle")}</b>
+                  <span>{tErr("trc.loadingSub")}</span>
                 </div>
               </div>
             ) : (
@@ -1789,6 +1947,12 @@ export function App() {
                 trace={traceDetail}
                 selectedSpanId={selectedSpanId}
                 viewMode={screen.traceView}
+                defaultShowReplaySpans={
+                  resolveEffectiveReplayTraffic(
+                    screen.replay ?? "recorded",
+                    screen.tq ?? "{}",
+                  ) !== "recorded"
+                }
                 onSelectSpan={(spanId) => selectSpan(spanId)}
                 onViewModeChange={setTraceViewerMode}
                 onBack={() => goToTab("traces", "push")}
@@ -1796,15 +1960,24 @@ export function App() {
                 onFilterInTraceQl={(key, value, scope) => {
                   const baseTq = screen.kind === "trace" ? (screen.tq ?? traceQuery) : traceQuery;
                   const nextQuery = appendAttributeToTraceQl(baseTq, key, value, scope);
+                  const nextReplay: ReplayTrafficFilter =
+                    traceReplayTraffic === "recorded" && queryExplicitlyReferencesReplay(nextQuery)
+                      ? "all"
+                      : traceReplayTraffic;
+                  const replayParam = nextReplay !== "recorded" ? nextReplay : undefined;
                   setTraceQuery(nextQuery);
-                  setScreen({ kind: "tab", tab: "traces", tq: nextQuery });
+                  setTraceReplayTraffic(nextReplay);
+                  setScreen({ kind: "tab", tab: "traces", tq: nextQuery, replay: replayParam });
                   writeExplorerUrl(
                     filters,
-                    { kind: "tab", tab: "traces", tq: nextQuery },
+                    { kind: "tab", tab: "traces", tq: nextQuery, replay: replayParam },
                     "push",
                   );
                   suppressUrlWrite.current = true;
-                  void runTraceSearch({ query: nextQuery }, { pushUrl: false });
+                  void runTraceSearch(
+                    { query: nextQuery, replayTraffic: nextReplay },
+                    { pushUrl: false },
+                  );
                 }}
               />
             )}
@@ -1817,7 +1990,7 @@ export function App() {
             {error && !session ? (
               <div className="page">
                 <button type="button" className="btn" onClick={() => goToTab(screen.returnTo ?? "sessions", "push")}>
-                  ← Back
+                  {tErr("ui.back")}
                 </button>
                 <div className="errbox" role="alert" style={{ marginTop: 16 }}>
                   <ErrIcon kind={error.kind} />
@@ -1833,9 +2006,9 @@ export function App() {
             ) : !session ? (
               <div className="page">
                 <div className="empty-state">
-                  <b>Loading Session…</b>
+                  <b>{tErr("psd.loadingTitle")}</b>
                   <span>
-                    Fetching session details from thelake.
+                    {tErr("psd.loadingSub")}
                   </span>
                 </div>
               </div>
@@ -1889,7 +2062,7 @@ export function App() {
                   className="btn small"
                   onClick={() => goToTab("sessions", "push")}
                 >
-                  ← Back to Sessions
+                  {tErr("mem.backToSessions")}
                 </button>
                 <span className="mono" style={{ marginLeft: 16, fontWeight: 600, fontSize: 13 }}>
                   {screen.sessionId}

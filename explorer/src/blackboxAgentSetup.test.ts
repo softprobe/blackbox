@@ -5,6 +5,7 @@ import { ConnectAgentStep } from "./ConnectAgentStep";
 import { CreateAgentStep } from "./CreateAgentStep";
 import { McpSetupCard } from "./McpSetupCard";
 import {
+  BLACKBOX_FRAMEWORKS,
   BLACKBOX_MCP_AGENTS,
   BLACKBOX_MCP_SETUP,
   BLACKBOX_MCP_URL,
@@ -17,11 +18,14 @@ import {
   buildBlackboxMobileSetupPrompt,
   buildBlackboxSetupPrompt,
   currentExplorerOrigin,
+  formatBlackboxVerifyFallback,
   getBlackboxMcpAgentInstruction,
   hasBlackboxSessionEvidence,
   listBlackboxMcpAgentInstructions,
   mcpServerNameForUrl,
   normalizeBlackboxFramework,
+  probeBlackboxAgentVerification,
+  resolveBlackboxVerificationAgentNames,
 } from "./blackboxAgentSetup";
 
 describe("Blackbox Agent setup contract", () => {
@@ -37,6 +41,12 @@ describe("Blackbox Agent setup contract", () => {
     expect(normalizeBlackboxFramework("LangChain")).toBe("langchain");
     expect(normalizeBlackboxFramework("OpenCode")).toBe("opencode");
     expect(normalizeBlackboxFramework("vercel-ai")).toBe("vercel-ai");
+    expect(normalizeBlackboxFramework("pi")).toBe("pi");
+    expect(normalizeBlackboxFramework("Pi")).toBe("pi");
+    expect(normalizeBlackboxFramework("pi-coding-agent")).toBe("pi");
+    expect(normalizeBlackboxFramework("@softprobe/pi")).toBe("pi");
+    expect(normalizeBlackboxFramework("@earendil-works/pi-coding-agent")).toBe("pi");
+    expect(normalizeBlackboxFramework("api-gateway")).toBe("web");
   });
 
   it("models each coding agent with separate, consistent plugin-first production setup and sign-in steps", () => {
@@ -154,7 +164,8 @@ describe("Blackbox Agent setup contract", () => {
     expect(prompt).toContain("Do not set `apiOrigins` for same-origin apps or routes already listed in `httpBodyCapture.routes`");
     expect(prompt.toLowerCase()).not.toContain("website origin");
     expect(prompt).not.toContain("window.location.origin");
-    expect(prompt).toContain("/api/thelake/v1/traces");
+    expect(prompt).toContain("https://explorer.softprobe.ai/v1/traces");
+    expect(prompt).not.toContain("/api/thelake");
     expect(prompt).toContain("HTTP route allowlist");
     expect(prompt).toContain("prompt, completion, and tool input/output content");
     expect(prompt).toContain("get_session_spans");
@@ -207,9 +218,10 @@ describe("Blackbox Agent setup contract", () => {
       ingestionKey: "spk_j76nS0-UDxkpQoIoMxyW2sAcUqkdGfoq",
       explorerOrigin: STAGING_EXPLORER_ORIGIN,
     });
-    expect(prompt).toContain("https://explorer-staging.softprobe.ai/api/thelake");
-    expect(prompt).toContain("https://explorer-staging.softprobe.ai/api/thelake/v1/traces");
+    expect(prompt).toContain(`- **Explorer HTTP Base URL**: \`${STAGING_EXPLORER_ORIGIN}\``);
+    expect(prompt).toContain("https://explorer-staging.softprobe.ai/v1/traces");
     expect(prompt).toContain("https://explorer-staging.softprobe.ai/mcp");
+    expect(prompt).not.toContain("/api/thelake");
     expect(prompt).not.toContain("https://explorer.softprobe.ai/");
   });
 
@@ -228,7 +240,8 @@ describe("Blackbox Agent setup contract", () => {
         environment: "staging",
         ingestionKey: "spk_staging_key",
       });
-      expect(prompt).toContain(`${STAGING_EXPLORER_ORIGIN}/api/thelake`);
+      expect(prompt).toContain(`${STAGING_EXPLORER_ORIGIN}/v1/traces`);
+      expect(prompt).not.toContain("/api/thelake");
       expect(prompt).toContain(STAGING_BLACKBOX_MCP_URL);
       const mcpCardHtml = renderToStaticMarkup(
         createElement(McpSetupCard, { idPrefix: "settings" }),
@@ -295,7 +308,7 @@ describe("Blackbox Agent setup contract", () => {
           import { RecordSdk } from "@softprobe/web-record";
           RecordSdk.init({
             ingestionKey: "spk_live_checkout_9f8e7d6c",
-            otlp: { tracesEndpoint: "https://explorer.softprobe.ai/api/thelake/v1/traces" },
+            otlp: { tracesEndpoint: "https://explorer.softprobe.ai/v1/traces" },
             serviceName: "checkout-portal-web",
             environment: "production",
             httpBodyCapture: {
@@ -318,7 +331,7 @@ tracer_provider:
     - batch:
         exporter:
           otlp_http:
-            endpoint: "https://explorer.softprobe.ai/api/thelake/v1/traces"
+            endpoint: "https://explorer.softprobe.ai/v1/traces"
             headers:
               - name: Authorization
                 value: "Bearer \${INGESTION_KEY}"
@@ -371,6 +384,63 @@ extensions:
     );
     expect(passing.passed).toBe(true);
     expect(passing.failedChecks).toEqual([]);
+
+    const legacyPassing = auditBlackboxSetupRepo(
+      {
+        "frontend/package.json": JSON.stringify({ dependencies: { "@softprobe/web-record": "^0.1.18" } }),
+        "frontend/src/main.tsx": `
+          import { RecordSdk } from "@softprobe/web-record";
+          RecordSdk.init({
+            ingestionKey: "spk_live_checkout_9f8e7d6c",
+            otlp: { tracesEndpoint: "https://explorer.softprobe.ai/api/thelake/v1/traces" },
+            httpBodyCapture: {
+              routes: [
+                { method: "POST", path: "https://api.checkout.acme.example:8443/api/cart/quote" },
+                {
+                  method: "POST",
+                  path: "https://api.checkout.acme.example:8443/api/orders/checkout",
+                  redactJsonPaths: ["$.payment.billingTaxId"],
+                },
+              ],
+            },
+          });
+        `,
+        "backend/server.js": `res.setHeader("Access-Control-Allow-Headers", "Content-Type, traceparent");`,
+        "obi.yaml": `
+file_format: "1.0"
+tracer_provider:
+  processors:
+    - batch:
+        exporter:
+          otlp_http:
+            endpoint: "https://explorer-staging.softprobe.ai/api/thelake/v1/traces"
+extensions:
+  obi:
+    version: "2.0"
+    capture:
+      rules:
+        - match:
+            process:
+              open_ports: "8443"
+    instrumentation:
+      http:
+        payload_extraction:
+          enabled: [enrichment]
+          enrichment:
+            rules:
+              - action: obfuscate
+              - action: include
+      sql:
+        postgres:
+          buffer_size: 0
+    engine:
+      propagation:
+        context_propagation: headers
+        `,
+      },
+      expected,
+    );
+    expect(legacyPassing.passed).toBe(true);
 
     const failing = auditBlackboxSetupRepo(
       {
@@ -493,7 +563,9 @@ extensions:
     expect(path1Prompt).toContain("softprobeMobile({");
     expect(path1Prompt).toContain('platform: "ios"');
     expect(path1Prompt).toContain('kind: "blackbox"');
-    expect(path1Prompt).toContain("https://explorer-staging.softprobe.ai/api/thelake");
+    expect(path1Prompt).toContain(`endpoint: "${STAGING_EXPLORER_ORIGIN}"`);
+    expect(path1Prompt).toContain(`${STAGING_EXPLORER_ORIGIN}/v1/traces`);
+    expect(path1Prompt).not.toContain("/api/thelake");
     expect(path1Prompt).toContain("softprobeApiKey: process.env.SOFTPROBE_API_KEY");
     expect(path1Prompt).toContain("INGESTION_KEY");
     expect(path1Prompt).toContain('mode: "proxy"');
@@ -569,5 +641,170 @@ extensions:
     expect(mobileConnectHtml).toContain(
       "Looking for mobile UI action and HTTP spans in one Session",
     );
+  });
+
+  it("builds hosted and local Pi setup prompts, renders Pi UI steps, and verifies Pi session evidence without HTTP spans", () => {
+    const cloudPrompt = buildBlackboxSetupPrompt({
+      agentName: "pi-coding-agent",
+      framework: "pi",
+      environment: "production",
+      ingestionKey: "spk_pi_cloud_1",
+    });
+    expect(cloudPrompt).toContain("@softprobe/pi");
+    expect(cloudPrompt).toContain("@earendil-works/pi-coding-agent");
+    expect(cloudPrompt).toContain("pi install npm:@softprobe/pi");
+    expect(cloudPrompt).toContain('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="https://explorer.softprobe.ai/v1/traces"');
+    expect(cloudPrompt).toContain('OTEL_EXPORTER_OTLP_TRACES_PROTOCOL="http/json"');
+    expect(cloudPrompt).toContain("extensionFactories: [softprobePi]");
+    expect(cloudPrompt).toContain("session_shutdown");
+    expect(cloudPrompt).toContain("finally {\n    session.dispose();");
+    expect(cloudPrompt).toContain("pi.turn");
+    expect(cloudPrompt).toContain("pi.generation");
+    expect(cloudPrompt).toContain('always emit `service.name="pi"` and `agent.name="pi"`');
+    expect(cloudPrompt).not.toContain("RecordSdk.init(");
+    expect(cloudPrompt).not.toContain("obi.yaml");
+
+    const localOrigin = "http://127.0.0.1:8090";
+    const localPrompt = buildBlackboxSetupPrompt({
+      agentName: "pi-local",
+      framework: "pi",
+      environment: "production",
+      ingestionKey: "spk_pi_local",
+      explorerOrigin: localOrigin,
+    });
+    expect(localPrompt).toContain("pi install npm:@softprobe/pi");
+    expect(localPrompt).toContain(`${localOrigin}/v1/traces`);
+    expect(localPrompt).toContain(`${localOrigin}/mcp`);
+
+    expect(resolveBlackboxVerificationAgentNames("pi", "pi-coding-agent")).toEqual([
+      "pi-coding-agent",
+      "pi",
+    ]);
+    expect(resolveBlackboxVerificationAgentNames("pi", "pi")).toEqual(["pi"]);
+    expect(resolveBlackboxVerificationAgentNames("pi", "Pi")).toEqual(["Pi", "pi"]);
+    expect(resolveBlackboxVerificationAgentNames("pi", "PI")).toEqual(["PI", "pi"]);
+    expect(resolveBlackboxVerificationAgentNames("langchain", "my-agent")).toEqual(["my-agent"]);
+
+    const piFallback = formatBlackboxVerifyFallback(
+      "pi",
+      "pi",
+      2,
+      "Backend traces ... check browser Content-Security-Policy and RecordSdk.init.",
+    );
+    expect(piFallback).toContain("Pi traces are arriving");
+    expect(piFallback).toContain("session_shutdown");
+    expect(piFallback).not.toContain("RecordSdk.init");
+    expect(formatBlackboxVerifyFallback("pi", "pi", 0, "web fallback")).toBeNull();
+    expect(formatBlackboxVerifyFallback("web", "site", 1, "web fallback")).toBe("web fallback");
+
+    const generation = { span_type: "generation", attributes: { "sp.observation.type": "generation" } };
+    const tool = { span_type: "tool", attributes: { "sp.observation.type": "tool" } };
+    expect(hasBlackboxSessionEvidence("pi", { spans: [generation, tool] })).toEqual({ verified: true });
+    expect(hasBlackboxSessionEvidence("pi", { spans: [generation] })).toEqual({
+      verified: false,
+      missing: ["framework tool span"],
+    });
+    expect(hasBlackboxSessionEvidence("pi", { spans: [tool] })).toEqual({
+      verified: false,
+      missing: ["framework generation span"],
+    });
+    expect(hasBlackboxSessionEvidence("pi", { spans: [] })).toEqual({
+      verified: false,
+      missing: ["framework generation span", "framework tool span"],
+    });
+
+    const createHtml = renderToStaticMarkup(
+      createElement(CreateAgentStep, {
+        idPrefix: "piSetup",
+        agentName: "pi-coding-agent",
+        environment: "production",
+        framework: "pi",
+        onAgentNameChange: () => {},
+        onEnvironmentChange: () => {},
+        onFrameworkChange: () => {},
+        nameReady: true,
+        creating: false,
+        createError: null,
+        onCreate: () => {},
+      }),
+    );
+    expect(createHtml).toContain("<b>Pi</b>");
+    expect(createHtml).toContain("Pi CLI &amp; embedded coding agent");
+    expect(createHtml).toContain("onboarding-framework full-span");
+
+    const connectHtml = renderToStaticMarkup(
+      createElement(ConnectAgentStep, {
+        idPrefix: "piSetup",
+        displayName: "pi-coding-agent",
+        environment: "production",
+        framework: "pi",
+        hasIngestionKey: true,
+        ingestionKey: "spk_pi_cloud_1",
+        prompt: cloudPrompt,
+        verifyStatus: "ready",
+        verifyError: null,
+        ingestionKeyError: null,
+        ingestionKeyLoading: false,
+        copied: false,
+        onCopy: () => {},
+        onVerify: () => {},
+      }),
+    );
+    expect(connectHtml).toContain("Pi setup prompt");
+    expect(connectHtml).not.toContain("SDK and OBI reference");
+    expect(connectHtml).toContain(
+      "Looking for Pi generation and tool spans in one Session for “pi-coding-agent” or “pi”",
+    );
+
+    const titleCasePiHtml = renderToStaticMarkup(
+      createElement(ConnectAgentStep, {
+        idPrefix: "piTitleCase",
+        displayName: "Pi",
+        environment: "production",
+        framework: "pi",
+        hasIngestionKey: true,
+        ingestionKey: "spk_pi_cloud_1",
+        prompt: cloudPrompt,
+        verifyStatus: "ready",
+        verifyError: null,
+        ingestionKeyError: null,
+        ingestionKeyLoading: false,
+        copied: false,
+        onCopy: () => {},
+        onVerify: () => {},
+      }),
+    );
+    expect(titleCasePiHtml).toContain(
+      "Looking for Pi generation and tool spans in one Session for “Pi” or “pi”",
+    );
+  });
+
+  it("probes both custom Pi agent name and lowercase 'pi' with session deduplication", async () => {
+    const queriedNames: string[] = [];
+    const fetchedSessionIds: string[] = [];
+    const res = await probeBlackboxAgentVerification({
+      framework: "pi",
+      displayName: "Pi",
+      searchSessions: async (name) => {
+        queriedNames.push(name);
+        if (name === "Pi") return [{ session_id: "sess-incomplete" }];
+        return [{ session_id: "sess-incomplete" }, { session_id: "sess-valid-pi" }];
+      },
+      fetchSession: async (sessionId) => {
+        fetchedSessionIds.push(sessionId);
+        if (sessionId === "sess-valid-pi") {
+          return {
+            spans: [
+              { span_type: "generation", attributes: { "sp.observation.type": "generation" } },
+              { span_type: "tool", attributes: { "sp.observation.type": "tool" } },
+            ],
+          };
+        }
+        return { spans: [{ span_type: "generation", attributes: {} }] };
+      },
+    });
+    expect(res).toEqual({ verified: true });
+    expect(queriedNames).toEqual(["Pi", "pi"]);
+    expect(fetchedSessionIds).toEqual(["sess-incomplete", "sess-valid-pi"]);
   });
 });

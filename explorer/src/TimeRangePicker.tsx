@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { useT, type TKey } from "./i18n";
 
 import {
   SESSION_RANGES,
@@ -6,8 +7,13 @@ import {
   fromLocalInput,
   resolveWindow,
   toLocalInput,
+  type SessionRangeKey,
   type TimeRangeValue,
 } from "./sessionRange";
+
+function presetLabelKey(key: SessionRangeKey): TKey {
+  return `trp.${key}` as TKey;
+}
 
 type TimeRangePickerProps = {
   value: TimeRangeValue;
@@ -19,9 +25,11 @@ type TimeRangePickerProps = {
 export function TimeRangePicker({
   value,
   onChange,
-  ariaLabel = "Time range",
+  ariaLabel,
   align = "left",
 }: TimeRangePickerProps) {
+  const t = useT();
+  const resolvedAriaLabel = ariaLabel ?? t("trp.ariaDefault");
   const [open, setOpen] = useState(false);
   const [draftFrom, setDraftFrom] = useState("");
   const [draftTo, setDraftTo] = useState("");
@@ -61,8 +69,13 @@ export function TimeRangePicker({
     setOpen(true);
   }
 
-  const label = formatTimeRangeLabel(value);
-  const badge = value.kind === "preset" ? value.key : "Custom";
+  const label =
+    value.kind === "preset"
+      ? t(presetLabelKey(value.key))
+      : formatTimeRangeLabel(value) === "Custom range"
+        ? t("trp.customRange")
+        : formatTimeRangeLabel(value);
+  const badge = value.kind === "preset" ? value.key : t("trp.custom");
   const fromIso = fromLocalInput(draftFrom);
   const toIso = fromLocalInput(draftTo);
   const fromMs = fromIso ? Date.parse(fromIso) : Number.NaN;
@@ -84,7 +97,7 @@ export function TimeRangePicker({
         ref={triggerRef}
         type="button"
         className="trp-trigger"
-        aria-label={`${ariaLabel}: ${label}`}
+        aria-label={`${resolvedAriaLabel}: ${label}`}
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => (open ? setOpen(false) : openPopover())}
@@ -100,10 +113,10 @@ export function TimeRangePicker({
         <div
           className={`trp-popover ${align === "right" ? "trp-popover--right" : ""}`}
           role="dialog"
-          aria-label={ariaLabel}
+          aria-label={resolvedAriaLabel}
         >
-          <div className="trp-section-title">Relative</div>
-          <div className="trp-presets" role="group" aria-label="Preset time ranges">
+          <div className="trp-section-title">{t("trp.relative")}</div>
+          <div className="trp-presets" role="group" aria-label={t("trp.presetsAria")}>
             {SESSION_RANGES.map((r) => {
               const active = value.kind === "preset" && value.key === r.key;
               return (
@@ -112,7 +125,7 @@ export function TimeRangePicker({
                   type="button"
                   className={`trp-preset ${active ? "is-active" : ""}`}
                   aria-pressed={active}
-                  title={r.label}
+                  title={t(presetLabelKey(r.key))}
                   onClick={() => {
                     onChange({ kind: "preset", key: r.key });
                     setOpen(false);
@@ -127,10 +140,10 @@ export function TimeRangePicker({
 
           <div className="trp-divider" />
 
-          <div className="trp-section-title">Custom range</div>
+          <div className="trp-section-title">{t("trp.customRange")}</div>
           <div className="trp-custom">
             <label className="trp-field" htmlFor={fromId}>
-              <span>From</span>
+              <span>{t("trp.from")}</span>
               <input
                 id={fromId}
                 type="datetime-local"
@@ -140,7 +153,7 @@ export function TimeRangePicker({
               />
             </label>
             <label className="trp-field" htmlFor={toId}>
-              <span>To</span>
+              <span>{t("trp.to")}</span>
               <input
                 id={toId}
                 type="datetime-local"
@@ -151,7 +164,7 @@ export function TimeRangePicker({
             </label>
             {invalidOrder ? (
               <div className="trp-error" role="alert">
-                Start time must be before end time.
+                {t("trp.invalidOrder")}
               </div>
             ) : null}
             <div className="trp-actions">
@@ -163,7 +176,7 @@ export function TimeRangePicker({
                   triggerRef.current?.focus();
                 }}
               >
-                Cancel
+                {t("ui.cancel")}
               </button>
               <button
                 type="button"
@@ -171,7 +184,7 @@ export function TimeRangePicker({
                 disabled={!canApply}
                 onClick={applyCustomRange}
               >
-                Apply
+                {t("ui.apply")}
               </button>
             </div>
           </div>

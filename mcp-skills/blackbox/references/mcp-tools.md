@@ -1,6 +1,6 @@
 # Blackbox MCP tool reference
 
-All 25 tools exposed by `https://explorer.softprobe.ai/mcp` (`softprobe/explorer` `src/mcp/tools.ts`).
+Use `tools/list` to discover the tools available to your workspace at `https://explorer.softprobe.ai/mcp`. Blackbox defines its built-in tools in `src/blackbox_mcp/tools.rs`.
 
 ## Auth and workspaces
 

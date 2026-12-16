@@ -1,8 +1,10 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useT } from "./i18n";
 
 export function PolicyDialog({ title, children, footer, busy, onClose }: {
   title: string; children: ReactNode; footer: ReactNode; busy?: boolean; onClose: () => void;
 }) {
+  const t = useT();
   const id = useId();
   const dialog = useRef<HTMLDivElement>(null);
   const latest = useRef({ onClose, busy });
@@ -30,7 +32,7 @@ export function PolicyDialog({ title, children, footer, busy, onClose }: {
   return <>
     <div className="backdrop open" onClick={busy ? undefined : onClose} />
     <div className="modal open policy-dialog" role="dialog" aria-modal="true" aria-labelledby={id} tabIndex={-1} ref={dialog}>
-      <div className="modal-head"><h2 id={id}>{title}</h2><button type="button" className="icon-btn" aria-label="Close dialog" disabled={busy} onClick={onClose}>×</button></div>
+      <div className="modal-head"><h2 id={id}>{title}</h2><button type="button" className="icon-btn" aria-label={t("ui.closeDialog")} disabled={busy} onClick={onClose}>×</button></div>
       <div className="modal-body">{children}</div>
       <div className="modal-foot">{footer}</div>
     </div>

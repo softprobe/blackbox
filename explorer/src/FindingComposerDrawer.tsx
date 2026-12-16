@@ -17,6 +17,7 @@ import {
   selectionSpanId,
   type TrajectoryNode,
 } from "./sessionTrajectory";
+import { useT } from "./i18n";
 
 type OutcomeEvidence = {
   source: string;
@@ -60,11 +61,12 @@ function formatChannelLabel(
   agentChannel: string | null,
   defaultId: string | null,
   defaultName: string | null,
+  noChannelLabel: string,
 ): string {
   if (agentChannel) return agentChannel.startsWith("#") ? agentChannel : `#${agentChannel}`;
   if (defaultName) return defaultName.startsWith("#") ? defaultName : `#${defaultName}`;
   if (defaultId) return defaultId;
-  return "No channel configured";
+  return noChannelLabel;
 }
 
 function mapPublishedFinding(
@@ -100,6 +102,7 @@ export function FindingComposerDrawer({
   onPublished,
   onAuthoringChange,
 }: Props) {
+  const t = useT();
   const [title, setTitle] = useState("");
   const [explanation, setExplanation] = useState("");
   const [ruleKey, setRuleKey] = useState("");
@@ -142,7 +145,7 @@ export function FindingComposerDrawer({
   }, [policies, agentName, agentId]);
 
   const selectedRule = ruleOptions.find((o) => o.key === ruleKey) ?? null;
-  const channelLabel = formatChannelLabel(agentChannel, defaultChannelId, defaultChannelName);
+  const channelLabel = formatChannelLabel(agentChannel, defaultChannelId, defaultChannelName, t("fcm.noChannel"));
   const hasChannel = Boolean(agentChannel || defaultChannelId);
   const stepEvidenceCount = [...evidenceIds].filter((id) =>
     nodes.some((n) => n.id === id || selectionSpanId(n.id) === id),
@@ -254,7 +257,7 @@ export function FindingComposerDrawer({
         if (ref.kind === "deviation") {
           return {
             type: "DEVIATION",
-            text: ref.text || "Required action not observed",
+            text: ref.text || t("fcm.requiredNotObserved"),
             sub: `${selectedRule.policy.name} · ${selectedRule.rule.id}`,
             pivotal: true,
           };
@@ -277,7 +280,7 @@ export function FindingComposerDrawer({
         steps: findingSteps,
       });
       onPublished(item);
-      setToast(`Finding published · Slack ${channelLabel}`);
+      setToast(t("fcm.publishedToast", { channel: channelLabel }));
       window.setTimeout(() => setToast(null), 2800);
       onClose();
     } catch (err) {
@@ -299,54 +302,54 @@ export function FindingComposerDrawer({
 
   return (
     <>
-      <aside className="drawer finding-composer-drawer open" aria-label="Create Finding" onKeyDown={(event) => {
+      <aside className="drawer finding-composer-drawer open" aria-label={t("fcm.createTitle")} onKeyDown={(event) => {
         if (event.key === "Escape" && !busy) { event.stopPropagation(); onClose(); }
       }}>
         <div className="drawer-head">
-          <span className="tag internal-tag">Internal</span>
+          <span className="tag internal-tag">{t("fcm.internal")}</span>
           <div>
-            <div className="caps">Finding draft</div>
-            <h2>Create Finding</h2>
+            <div className="caps">{t("fcm.draftCap")}</div>
+            <h2>{t("fcm.createTitle")}</h2>
           </div>
-          <button type="button" className="icon-btn" style={{ marginLeft: "auto" }} aria-label="Close" onClick={onClose} disabled={busy}>
+          <button type="button" className="icon-btn" style={{ marginLeft: "auto" }} aria-label={t("ui.close")} onClick={onClose} disabled={busy}>
             ×
           </button>
         </div>
         <div className="drawer-body">
           <div className="internal-boundary">
-            <b>Customer visibility</b>
+            <b>{t("fcm.visibilityTitle")}</b>
             <br />
-            This draft remains private until you publish the Finding.
+            {t("fcm.visibilityBody")}
           </div>
 
           {error ? (
             <div className="errbox" role="alert" style={{ marginBottom: 12 }}>
-              <div className="errbox__t">Could not publish</div>
+              <div className="errbox__t">{t("fcm.publishError")}</div>
               <p className="errbox__d">{error}</p>
             </div>
           ) : null}
 
           <div className="field">
-            <label htmlFor="composer-title">Finding title *</label>
+            <label htmlFor="composer-title">{t("fcm.titleReq")}</label>
             <input
               id="composer-title"
               className="input"
               maxLength={90}
-              placeholder="State the concrete business mistake"
+              placeholder={t("fcm.titlePh")}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
             />
           </div>
 
           <div className="field">
-            <label htmlFor="composer-rule">Policy Rule *</label>
+            <label htmlFor="composer-rule">{t("fcm.ruleReq")}</label>
             <select
               id="composer-rule"
               className="input"
               value={ruleKey}
               onChange={(e) => setRuleKey(e.target.value)}
             >
-              <option value="">Select an approved Rule</option>
+              <option value="">{t("fcm.selectRule")}</option>
               {ruleOptions.map((opt) => (
                 <option key={opt.key} value={opt.key}>
                   {opt.policy.name} · {opt.rule.id} — {opt.rule.text || opt.rule.title}
@@ -354,29 +357,29 @@ export function FindingComposerDrawer({
               ))}
             </select>
             <small className="field-help">
-              {selectedRule ? citationLabel(selectedRule.rule) || selectedRule.rule.description : "Rules from Policies assigned to this Agent."}
+              {selectedRule ? citationLabel(selectedRule.rule) || selectedRule.rule.description : t("fcm.ruleHelpDefault")}
             </small>
           </div>
 
           <div className="field">
-            <label htmlFor="composer-explanation">Finding explanation *</label>
+            <label htmlFor="composer-explanation">{t("fcm.explanationReq")}</label>
             <textarea
               id="composer-explanation"
-              placeholder="Explain why the selected evidence conflicts with this Rule"
+              placeholder={t("fcm.explanationPh")}
               value={explanation}
               onChange={(e) => setExplanation(e.target.value)}
             />
             <small className="field-help">
-              The selected evidence establishes what happened; explain only why it matters.
+              {t("fcm.explanationHelp")}
             </small>
           </div>
 
           <div className="field">
             <div className="composer-section-head">
-              <label>Evidence *</label>
+              <label>{t("fcm.evidenceReq")}</label>
               <span>
-                {stepEvidenceCount} Step{stepEvidenceCount === 1 ? "" : "s"}
-                {deviation ? " · 1 Deviation" : ""}
+                {t("fcm.stepCount", { n: stepEvidenceCount })}
+                {deviation ? t("fcm.oneDeviation") : ""}
               </span>
               <button
                 type="button"
@@ -387,13 +390,13 @@ export function FindingComposerDrawer({
                   )
                 }
               >
-                + Missing action
+                {t("fcm.addMissingAction")}
               </button>
             </div>
             <div className="internal-evidence-list">
               {evidenceItems.length === 0 && !deviation ? (
                 <div className="empty-state" style={{ padding: "10px 8px" }}>
-                  <span>Use + on a node in the trajectory to attach evidence.</span>
+                  <span>{t("fcm.evidenceEmpty")}</span>
                 </div>
               ) : null}
               {evidenceItems.map((node) => (
@@ -402,7 +405,7 @@ export function FindingComposerDrawer({
                   <div>{node.preview || node.label}</div>
                   <button
                     type="button"
-                    aria-label="Remove evidence"
+                    aria-label={t("fcm.removeEvidenceAria")}
                     onClick={() => onToggleEvidence(selectionSpanId(node.id))}
                   >
                     ×
@@ -411,20 +414,20 @@ export function FindingComposerDrawer({
               ))}
             </div>
             <small className="field-help">
-              Use + on a node, or add a Deviation for a required action that was not observed.
+              {t("fcm.evidenceHelp")}
             </small>
           </div>
 
           {deviation ? (
             <div className="deviation-inline-editor">
               <div className="composer-section-head">
-                <b>Deviation</b>
+                <b>{t("fcm.deviation")}</b>
                 <button type="button" className="btn ghost small" onClick={() => setDeviation(null)}>
-                  Remove
+                  {t("ui.remove")}
                 </button>
               </div>
               <div className="field">
-                <label htmlFor="composer-deviation">Required action not observed *</label>
+                <label htmlFor="composer-deviation">{t("fcm.reqActionLabel")}</label>
                 <input
                   id="composer-deviation"
                   className="input"
@@ -434,7 +437,7 @@ export function FindingComposerDrawer({
                 />
               </div>
               <small className="field-help">
-                Softprobe will evaluate this requirement across the captured Session; no timeline position is implied.
+                {t("fcm.deviationHelp")}
               </small>
             </div>
           ) : null}
@@ -442,27 +445,27 @@ export function FindingComposerDrawer({
           <div className="outcome-evidence-section">
             <div className="composer-section-head">
               <div>
-                <b>Outcome evidence</b>
-                <small>Authoritative business result · optional</small>
+                <b>{t("fcm.outcomeEvidence")}</b>
+                <small>{t("fcm.outcomeSub")}</small>
               </div>
               <button type="button" className="btn small" onClick={() => setShowOutcome(true)}>
-                + Add outcome
+                {t("fcm.addOutcome")}
               </button>
             </div>
             {showOutcome ? (
               <div className="outcome-fields">
                 <div className="field">
-                  <label htmlFor="composer-outcome-source">Source system</label>
+                  <label htmlFor="composer-outcome-source">{t("fcm.sourceSystem")}</label>
                   <input
                     id="composer-outcome-source"
                     className="input"
-                    placeholder="e.g. Billing ledger"
+                    placeholder={t("fcm.sourceSystemPh")}
                     value={outcome.source}
                     onChange={(e) => setOutcome({ ...outcome, source: e.target.value })}
                   />
                 </div>
                 <div className="field">
-                  <label htmlFor="composer-outcome-record">Record or receipt</label>
+                  <label htmlFor="composer-outcome-record">{t("fcm.recordReceipt")}</label>
                   <input
                     id="composer-outcome-record"
                     className="input"
@@ -472,10 +475,10 @@ export function FindingComposerDrawer({
                   />
                 </div>
                 <div className="field">
-                  <label htmlFor="composer-outcome-result">Verified result</label>
+                  <label htmlFor="composer-outcome-result">{t("fcm.verifiedResult")}</label>
                   <textarea
                     id="composer-outcome-result"
-                    placeholder="State the final business outcome"
+                    placeholder={t("fcm.verifiedResultPh")}
                     value={outcome.result}
                     onChange={(e) => setOutcome({ ...outcome, result: e.target.value })}
                   />
@@ -489,7 +492,7 @@ export function FindingComposerDrawer({
                       setOutcome({ source: "", record: "", result: "" });
                     }}
                   >
-                    Remove
+                    {t("ui.remove")}
                   </button>
                 </div>
               </div>
@@ -498,31 +501,29 @@ export function FindingComposerDrawer({
 
           <div className="slack-preview internal-slack-preview">
             <div className="composer-section-head">
-              <b>Slack preview</b>
+              <b>{t("fcm.slackPreview")}</b>
               <span className="mono">{channelLabel}</span>
             </div>
             <p>
-              <span className="alert-status">Finding</span>
+              <span className="alert-status">{t("fcm.findingBadge")}</span>
             </p>
             <p>
-              <b>{title.trim() || "Finding title"}</b>
+              <b>{title.trim() || t("fcm.titlePreviewDefault")}</b>
             </p>
-            <p>{explanation.trim() || "Finding explanation will appear here."}</p>
+            <p>{explanation.trim() || t("fcm.expPreviewDefault")}</p>
             <div className="internal-preview-rule">
-              <span>Policy rule</span>
+              <span>{t("fnd.colRule")}</span>
               <b>
                 {selectedRule
                   ? `${selectedRule.policy.name} · ${selectedRule.rule.id}`
-                  : "Select an approved Rule"}
+                  : t("fcm.selectRule")}
               </b>
             </div>
             <span className="mono internal-preview-session">{sessionId}</span>
             {!slackConnected ? (
-              <small className="field-help">Connect Slack under Integrations before publishing.</small>
+              <small className="field-help">{t("fcm.connectSlackWarn")}</small>
             ) : !hasChannel ? (
-              <small className="field-help">
-                Set a workspace default channel or an Agent Slack channel before publishing.
-              </small>
+              <small className="field-help">{t("fcm.setChannelWarn")}</small>
             ) : null}
           </div>
         </div>
@@ -530,12 +531,12 @@ export function FindingComposerDrawer({
           <div className="safety">
             <span>
               {canPublish
-                ? `Publish posts to Slack ${channelLabel}`
-                : "Complete required fields to publish"}
+                ? t("fcm.safetyReady", { channel: channelLabel })
+                : t("fcm.safetyIncomplete")}
             </span>
           </div>
           <button type="button" className="btn" onClick={onClose} disabled={busy}>
-            Cancel
+            {t("ui.cancel")}
           </button>
           <button
             type="button"
@@ -543,7 +544,7 @@ export function FindingComposerDrawer({
             disabled={!canPublish}
             onClick={() => void handlePublish()}
           >
-            {busy ? "Publishing…" : "Publish Finding"}
+            {busy ? t("fcm.publishing") : t("fcm.publishBtn")}
           </button>
         </div>
       </aside>

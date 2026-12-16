@@ -5,6 +5,7 @@ import {
   listBlackboxMcpAgentInstructions,
   type BlackboxMcpAgent,
 } from "./blackboxAgentSetup";
+import { useT } from "./i18n";
 
 export type McpSetupCardProps = {
   idPrefix?: string;
@@ -41,6 +42,7 @@ export function McpSetupCard({
   idPrefix = "mcp",
   initialAgent = "claude-code",
 }: McpSetupCardProps) {
+  const t = useT();
   const [activeAgent, setActiveAgent] = useState<BlackboxMcpAgent>(initialAgent);
   const [clientCopied, setClientCopied] = useState(false);
   const [signInCopied, setSignInCopied] = useState(false);
@@ -62,8 +64,8 @@ export function McpSetupCard({
   return (
     <div className="onboarding-install">
       <section className="onboarding-quick-step">
-        <h3>1. Add Blackbox MCP</h3>
-        <div className="onboarding-agent-tabs" role="tablist" aria-label="Coding agent">
+        <h3>{t("mcp.step1Title")}</h3>
+        <div className="onboarding-agent-tabs" role="tablist" aria-label={t("mcp.codingAgentAria")}>
           {mcpAgents.map((item) => {
             const selected = activeAgent === item.id;
             return (
@@ -99,7 +101,7 @@ export function McpSetupCard({
               onClick={() => void copyText(instruction.setup, setClientCopied)}
             >
               <McpCopyIcon copied={clientCopied} />
-              {clientCopied ? "Copied" : "Copy"}
+              {clientCopied ? t("ui.copied") : t("ui.copy")}
             </button>
           </div>
           <div className="onboarding-code">{instruction.setup}</div>
@@ -108,7 +110,7 @@ export function McpSetupCard({
       </section>
 
       <section className="onboarding-quick-step">
-        <h3>2. Sign in and select workspace</h3>
+        <h3>{t("mcp.step2Title")}</h3>
         <div className="onboarding-install-head">
           <span>{instruction.signInTitle}</span>
           <button
@@ -117,14 +119,14 @@ export function McpSetupCard({
             onClick={() => void copyText(instruction.signInCommand, setSignInCopied)}
           >
             <McpCopyIcon copied={signInCopied} />
-            {signInCopied ? "Copied" : "Copy"}
+            {signInCopied ? t("ui.copied") : t("ui.copy")}
           </button>
         </div>
         <div className="onboarding-code">{instruction.signInCommand}</div>
         <p>{instruction.signInDescription}</p>
         <p>
-          Ask {instruction.label} to call <code>list_workspaces</code> and{" "}
-          <code>select_workspace</code> to verify access or switch workspaces.
+          {t("mcp.verifyHintBefore", { label: instruction.label })}<code>list_workspaces</code>
+          {t("mcp.verifyHintMid")}<code>select_workspace</code>{t("mcp.verifyHintAfter")}
         </p>
       </section>
     </div>
