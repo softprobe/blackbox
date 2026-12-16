@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { trackAuthCompletion } from "./analytics";
 import { applyPendingUtmMetadata, exchangeAuthCode, signOut } from "./auth/supabaseBrowser";
 import { acceptWorkspaceInvite, listWorkspaces, loadSelectedWorkspaceId, persistSelectedWorkspaceId } from "./auth/workspaces";
 import type { WorkspaceView } from "./auth/workspaceView";
@@ -22,6 +23,7 @@ export function AuthCallbackView({ onReady }: AuthCallbackViewProps) {
         if (!session?.access_token) {
           throw new Error("Sign-in did not produce a session. Try again from the signup page.");
         }
+        trackAuthCompletion(session, { invite: Boolean(invite) });
         // Best-effort: Google OAuth cannot set user_metadata at sign-in time.
         await applyPendingUtmMetadata().catch(() => undefined);
         if (cancelled) return;

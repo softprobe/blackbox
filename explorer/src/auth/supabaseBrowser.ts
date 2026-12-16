@@ -150,7 +150,7 @@ export async function continueWithEmailPassword(
   email: string,
   password: string,
   utmParams?: UtmParams,
-): Promise<void> {
+): Promise<"sign_up" | "login"> {
   const sb = getSupabase();
   if (!sb) throw new Error("Supabase is not configured");
   const normalizedEmail = email.trim();
@@ -165,7 +165,7 @@ export async function continueWithEmailPassword(
       password,
     });
     if (signInError) throw signInError;
-    return;
+    return "login";
   }
   if (error) throw error;
   if (!data.session) {
@@ -173,6 +173,7 @@ export async function continueWithEmailPassword(
       "No password session was created. This project may require email confirmation.",
     );
   }
+  return "sign_up";
 }
 
 export async function signOut(): Promise<void> {
