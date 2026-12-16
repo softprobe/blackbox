@@ -23,7 +23,7 @@ If `blackbox` tools are unavailable, tell the user to add the server in their cl
 | Inspect one span | `get_span` | Pass `span_id`; optional `from`, `to`, `session_id` |
 | Search traces with TraceQL | `search_traces` | Includes unassigned traces without `session_id` |
 | Discover TraceQL tag names and values | `list_trace_tags`, `list_trace_tag_values` | Inspect span/resource attributes before `search_traces` |
-| Inspect one trace | `get_trace` | Pass `trace_id`. Use `from` and `to` with RFC 3339 timestamps to bound the span results. |
+| Inspect one trace | `get_trace` | Pass `trace_id`. Add RFC 3339 `from` and `to` timestamps or `session_id` to scope the result. Use `limit` and `cursor` to page through spans. |
 | Read correlated logs | `logs_by_session`, `logs_by_trace` | Bounded scan (`limit` 1 to 500, default 100) |
 | List observed services and agents | `list_services`, `list_agents` | Read telemetry-discovered `service.name` and `agent.name` values |
 | Manage Workspace Ingestion Keys | `list_ingestion_keys`, `create_ingestion_key`, `get_ingestion_key`, `rotate_ingestion_key` | Default key reveals without arguments; treat outputs as secrets |
