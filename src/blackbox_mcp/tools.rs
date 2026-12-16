@@ -1459,14 +1459,26 @@ pub async fn execute_mcp_tool(
             if !is_valid_safe_telemetry_id(tid) {
                 return invalid_arg("Invalid trace_id");
             }
-            let (ok, _, mut body) = thelake_query_call(
-                state,
-                ctx,
-                Method::GET,
-                &format!("/v1/traces/{}", enc(tid)),
-                None,
-            )
-            .await;
+            let mut path = format!("/v1/traces/{}", enc(tid));
+            let query = {
+                let mut serializer = form_urlencoded::Serializer::new(String::new());
+                for key in ["from", "to"] {
+                    if let Some(value) = args
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    {
+                        serializer.append_pair(key, value);
+                    }
+                }
+                serializer.finish()
+            };
+            if !query.is_empty() {
+                path.push('?');
+                path.push_str(&query);
+            }
+            let (ok, _, mut body) = thelake_query_call(state, ctx, Method::GET, &path, None).await;
             if ok {
                 let raw = body
                     .get("spans")

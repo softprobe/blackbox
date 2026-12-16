@@ -11,7 +11,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from clients import AuthSession, TheLakeClient, extract_spans_payload
+from clients import AuthSession, McpClient, TheLakeClient, extract_spans_payload
 from conftest import BlackboxEnv
 from runtime import LiveCaptureHandle
 
@@ -67,6 +67,39 @@ _MINIMAL_OTLP_LOGS_PAYLOAD = {
 
 def _logs_endpoint_for(traces_endpoint: str) -> str:
     return re.sub(r"/v1/traces/?$", "/v1/logs", traces_endpoint.strip())
+
+
+def test_get_trace_respects_explicit_time_bounds(
+    blackbox_env: BlackboxEnv,
+    auth_session: AuthSession,
+    mcp_client: McpClient,
+    thelake_client: TheLakeClient,
+) -> None:
+    trace_id = uuid4().hex
+    session_id = str(uuid4())
+    now = datetime.now(timezone.utc)
+    payload = deepcopy(_MINIMAL_OTLP_TRACES_PAYLOAD)
+    spans = payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    spans.append(deepcopy(spans[0]))
+    for index, span in enumerate(spans):
+        start = int((now - timedelta(minutes=index * 10 + 1)).timestamp() * 1e9)
+        span.update({
+            "traceId": trace_id, "spanId": uuid4().hex[:16],
+            "startTimeUnixNano": str(start), "endTimeUnixNano": str(start + 1_000_000),
+            "attributes": [{"key": "session.id", "value": {"stringValue": session_id}}],
+        })
+    response = httpx.post(
+        blackbox_env.traces_endpoint, json=payload, timeout=10,
+        headers={"Authorization": f"Bearer {auth_session.agent_api_key}"},
+    )
+    response.raise_for_status()
+    thelake_client.poll_session_spans(session_id, predicate=lambda rows: len(rows) == 2)
+
+    trace = mcp_client.get_trace(trace_id, **{
+        "from": (now - timedelta(minutes=12)).isoformat(),
+        "to": (now - timedelta(minutes=10)).isoformat(),
+    })
+    assert [span["span_id"] for span in trace["spans"]] == [spans[1]["spanId"]]
 
 
 def test_thelake_rejects_invalid_agent_key(blackbox_env: BlackboxEnv) -> None:
