@@ -10,7 +10,9 @@ publish = false
 
 [dependencies]
 mimalloc = "0.1"
-softprobe_runtime = { package = "thelake", git = "https://github.com/softprobe/thelake.git", rev = "02473ef6468815dbe789dbb7dacafed56ab90cfe" }
+# Blackbox consumes TheLake main. Land runtime changes in TheLake main first.
+# Cargo.lock records the exact main commit used for reproducible builds.
+softprobe_runtime = { package = "thelake", git = "https://github.com/softprobe/thelake.git", branch = "main" }
 # Caret range so resolution stays on the newest DuckDB crate compatible with
 # thelake (floor 1.20001.0, DuckDB 2.0.1). Do not pin an older exact version.
 duckdb = "1.20001.0"
