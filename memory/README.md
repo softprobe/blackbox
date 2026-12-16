@@ -1,0 +1,121 @@
+# Agent memory for Blackbox
+
+Send OTLP logs or spans to a workspace gateway. Read a conversation as soon as the gateway commits it. In the background, [LangMem](https://github.com/langchain-ai/langmem) can turn an explicit statement into a typed claim, revise it on correction, or withdraw it. Each revision links to the event and the original trace or span IDs when supplied.
+
+This optional service runs alongside Blackbox. The [TheLake package](https://github.com/softprobe/thelake/tree/6376b284880583683686fb66efbeca440412ab25/packages/agent-memory) owns journal ordering, graph revisions, evidence, checkpoints and exact vector search. Use a dedicated serving database. Existing Blackbox binaries and capture paths continue to work independently.
+
+## Run the example
+
+You need Git, Python 3.12+, [uv](https://docs.astral.sh/uv/) and the [Blackbox CLI](../README.md). Start a local instance with `blackbox up` in a separate terminal, or use your existing local instance on port 4318. From this directory run the following in one shell. The database lives under your home directory. Use fresh demo credentials.
+
+```sh
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install '.[mcp,vertex]'
+mkdir -p "$HOME/.blackbox/agent-demo"
+export BLACKBOX_MEMORY_DATABASE="sqlite:///$HOME/.blackbox/agent-demo/attributes.db"
+export BLACKBOX_MEMORY_URL=http://127.0.0.1:4320
+export BLACKBOX_MEMORY_READ_TOKEN="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+export BLACKBOX_MEMORY_INGEST_TOKEN="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+blackbox-memory examples/attributes.yaml &
+gateway=$!
+```
+
+Once the gateway reports startup, run `python examples/demo.py --attributes`. The program generates a synthetic actor, sends three OTLP logs, checks source links, and prints the values as they change.
+
+```text
+I usually fly from SEA. ['SEA']
+Change my usual departure airport to PDX. ['PDX']
+Forget my departure airport. I no longer have a preference. []
+```
+
+### Use LangMem to infer the changes
+
+Stop that demo gateway with `kill "$gateway"`. Configure Google Application Default Credentials for Vertex AI. The [sample profile](examples/langmem.yaml) uses Gemini 4 Hydrogen and the optional Gemini embedding model. Set the project, model and location in the YAML to ones available to your account. The API calls can incur charges. Use a Python build with SQLite extension loading enabled for local vector search.
+
+```sh
+export BLACKBOX_MEMORY_DATABASE="sqlite:///$HOME/.blackbox/agent-demo/langmem.db"
+blackbox-memory examples/langmem.yaml &
+gateway=$!
+```
+
+After startup, run `python examples/demo.py`. This time the producer supplies only the text and event metadata. Use `kill "$gateway"` when finished. Separate files let you compare first builds without a promotion step. For a source-only service, omit both `profiles` and `embeddings` from the configuration and install the base package.
+
+## What the gateway commits
+
+Point OTLP/HTTP exporters at the gateway with the ingest bearer token. It handles `/v1/traces` and `/v1/logs` in JSON or protobuf with optional gzip. Keep metrics and other endpoints pointed at Blackbox. The gateway forwards the uncompressed payload and W3C baggage. Configure `BLACKBOX_UPSTREAM_TOKEN` separately if Blackbox requires a bearer token.
+
+An ordinary unmarked span stays in Blackbox. Mark a log, span or span event to publish a logical observation. See the [wire example](examples/demo.py) and [attribute decoder](src/blackbox_memory/otlp.py).
+
+| Field | Meaning |
+| --- | --- |
+| `sp.event.id` | Stable, workspace-unique ID on the record. Avoid the reserved `rev:` prefix. |
+| `user.id`, `sp.session.id` | Actor and conversation. A non-message observation may omit the session. Supported aliases include `gen_ai.conversation.id` for sessions. |
+| Native event name or `sp.event.type` | For example, `message.accepted`. Use `sp.event.type` to give a span a domain event name. |
+| Log body or `sp.event.content` | Message content. A structured log can carry a `content` field. |
+| `sp.task.id` | Optional explicit task scope across visits. A task-specific claim overrides the actor default for that task. |
+| `sp.event.ref` | Event ID for a delivery receipt, interruption or source retraction. |
+
+The gateway requires full upstream acceptance before committing the normalized events. A failed response can leave telemetry upstream. Retry with the same logical IDs and content. Different span IDs and timestamps are allowed. Conflicting reused IDs fail with HTTP 409. The two stores have separate transactions. Keep durable client buffering until `get` returns the accepted event and its commit cursor. Traffic that bypasses this gateway and historical traces do not enter its journal.
+
+## Read from an agent
+
+The read credential grants access to the configured workspace. Use a trusted caller to select permitted actors. Deploy one gateway for each workspace and upstream credential. The CLI listens on loopback. Use distinct read and ingest secrets. Keep the database URL and credentials out of version control.
+
+```python
+import os
+from blackbox_memory.client import Client
+
+with Client(os.environ["BLACKBOX_MEMORY_URL"], os.environ["BLACKBOX_MEMORY_READ_TOKEN"]) as bb:
+    page = bb.history("visit-2", user_id="traveler")
+    result = bb.recall("traveler", task_id="trip-42", types=["travel.departure_airport"])
+    for hit in result["items"]:
+        print(bb.get(hit["id"], "traveler", include=["evidence", "derivation"]))
+```
+
+| HTTP | Python / MCP | Behavior |
+| --- | --- | --- |
+| `GET /v1/sessions/{id}/messages` | `history` / `blackbox_history` | User messages plus generated responses with matching delivery receipts. Page with `before` and `snapshot=commit`. Coverage is unknown because producers may sample or omit records. |
+| `POST /v1/memory/recall` | `recall` / `blackbox_recall` | Select an actor, optional task, profile, types and query. `known_at` bounds commit positions and `as_of` bounds event times in Unix nanoseconds. |
+| `GET /v1/records/{id}` | `get` / `blackbox_get` | Retrieve an event or exact revision. Expand `evidence` and `derivation` for provenance. For an event, derivation lists up to 100 directly derived revisions. |
+
+Use `blackbox-memory-mcp` as a stdio command with `BLACKBOX_MEMORY_URL` and `BLACKBOX_MEMORY_READ_TOKEN`. The three tools require `user_id`. No model or ingest credentials are needed by the MCP process.
+
+- `profile="simple"` searches original visible messages by substring across sessions. This works during processor outages. A configured graph profile resolves task precedence first, then ranks by matching words or exact cosine when embeddings are configured. Send an empty query for structured recall. `max_tokens` conservatively budgets UTF-8 content bytes. It excludes metadata.
+- `commit` is the journal position and `indexed_through` is the graph checkpoint. Supply `min_commit` for read-after-write consistency. HTTP 503 with `not_ready` means retry later. Missing embeddings keep structured results with null distance and a stale indicator. An unavailable query embedding provider returns 503. Try structured recall or the simple profile.
+- A preference withdrawal changes current recall and preserves history. A `source.retracted` event immediately hides an existing source in the same actor and task scope and its directly supported revisions. The original Blackbox data remains subject to its own retention policy.
+
+## Plug in a processor
+
+[The ontology](examples/travel.yaml) declares a single actor type, string entity keys, scalar properties expressed as predicates, and one value per actor, predicate and task scope. [The profile](examples/langmem.yaml) selects an algorithm independently. The built-in `langmem` processor creates typed schemas, calls `create_memory_manager` with existing claims in the same scope, and converts the result to validated updates or withdrawals. Only accepted user messages reach this processor. The `attributes` processor maps declared fields on configured event types. An explicit unset value withdraws a claim.
+
+Register trusted Python packages through distribution entry points. A class accepts the profile's `options` as keyword arguments. See [the executable plugin test](tests/test_service.py) for a complete example.
+
+```toml
+[project.entry-points."blackbox.memory_processors"]
+desk_moves = "seating:Move"
+
+[project.entry-points."blackbox.memory_embeddings"]
+tiny = "seating:Vector"
+```
+
+- `process(event, existing, ontology)` receives copies and returns a list of operations. Return `[]` to leave knowledge unchanged. Valid operations include `{"op":"set","predicate":"desk","value":"B2"}` and `{"op":"withdraw","predicate":"desk"}`. The store binds subject, scope, revision, cursor and source. Invalid output leaves the checkpoint unchanged.
+- An embedding plugin provides a stable `space` identifier and `embed(text, *, query=False)`. Change the space when the model, dimensions, input format, normalization or distance convention changes.
+- Only install trusted plugins. They execute in the worker process. They receive no store handle through the protocol. Process isolation and sandboxing are outside this package.
+
+## Operate and verify
+
+Run `blackbox-memory CONFIG` for the combined service or use separate invocations with `--mode serve` and `--mode worker`. Each profile advances independently. Inference runs outside the append transaction. A processor failure retries the same event with backoff. Inspect the checkpoint if a profile stalls. For PostgreSQL add the `postgres` extra, use a `postgresql+psycopg://` URL and enable pgvector in the dedicated database.
+
+Treat each ontology version as immutable. Increment the processor version whenever implementation or model behavior changes. Configuration options contribute to the build digest. Run a worker with the new configuration to replay into an isolated build. Keep the old worker available during replay. Run `blackbox-memory NEW_CONFIG --mode activate --profile default` to switch once caught up. Reapply the old configuration and activate it after catch-up for rollback.
+
+```sh
+uv pip install '.[test,vertex,mcp,postgres]'
+python -m pytest -q tests
+BLACKBOX_BIN="$(command -v blackbox)" BLACKBOX_LIVE_LANGMEM=1 BLACKBOX_LIVE_EMBEDDINGS=1 \
+  python -m pytest -q tests/test_live.py
+```
+
+The live test starts real processes on ephemeral ports, restarts the gateway between visits, checks vector search, applies a withdrawal and verifies the old source against the Blackbox session API. Set `MEMORY_TEST_POSTGRES` to a disposable pgvector database to repeat on PostgreSQL. The default tests use synthetic data without cloud calls.
+
+This implementation covers a single-valued actor graph and one producing source per revision. General multi-source truth maintenance, arbitrary validity intervals, inference-time usage links, distributed replay from existing DuckLake files and Explorer graph navigation remain open in the [design](../docs/agent-storage.md).

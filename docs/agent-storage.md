@@ -1,6 +1,6 @@
 # Agent storage in Blackbox
 
-**Design proposal · open for review.** The memory APIs, SDK methods, delivery guarantees and plugins below are proposed. For available features, see [session queries](../README.md#query-your-sessions) and the [MCP tool reference](../mcp-skills/blackbox/references/mcp-tools.md).
+**Implementation status.** The [optional gateway](../memory/README.md) implements OTLP/HTTP ingestion, the three reads, Python and MCP clients, versioned ontology builds, LangMem updates and exact cosine retrieval. The examples below describe the broader target. Use the [runnable configuration](../memory/examples/langmem.yaml) for supported fields and [TheLake graph store](https://github.com/softprobe/thelake/tree/6376b284880583683686fb66efbeca440412ab25/packages/agent-memory) for the persistence contract. The gateway only journals traffic directed through it. Existing standalone Blackbox deployments continue to serve [session queries](../README.md#query-your-sessions).
 
 An agent should be able to resume a conversation, find relevant knowledge from other sessions and show the observations behind a claim. A team should be able to change how it extracts and retrieves knowledge without changing its instrumentation or losing the original record.
 
@@ -159,12 +159,14 @@ name: travel
 version: "1"
 entities:
   Person:
+    key: [traveler_id]
     properties:
-      name: string
+      traveler_id: string
   Airport:
+    key: [iata]
     properties:
-      code: string
-relationships:
+      iata: string
+relations:
   departure_airport:
     from: Person
     to: Airport

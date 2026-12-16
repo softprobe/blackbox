@@ -1,0 +1,285 @@
+"""HTTP integration with real storage and a controlled OTLP upstream."""
+
+import gzip
+import json
+
+import httpx
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+
+from blackbox_memory.service import create_app
+
+WRITE = {"Authorization": "Bearer write"}
+READ = {"Authorization": "Bearer read"}
+
+
+@pytest.fixture
+def config(monkeypatch, tmp_path):
+    monkeypatch.setenv("BLACKBOX_MEMORY_READ_TOKEN", "read")
+    monkeypatch.setenv("BLACKBOX_MEMORY_INGEST_TOKEN", "write")
+    monkeypatch.delenv("BLACKBOX_UPSTREAM_TOKEN", raising=False)
+    path = tmp_path / "config.yaml"
+    (tmp_path / "office.yaml").write_text("""
+name: office
+version: "1"
+entities:
+  Employee: {key: [name], properties: {name: string}}
+relations:
+  desk: {from: Employee, to: string}
+""")
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "workspace": "team",
+                "database": f"sqlite:///{tmp_path}/memory.db",
+                "upstream": "http://blackbox.test:4318",
+                "profiles": {
+                    "default": {
+                        "ontology": "office.yaml",
+                        "processor": "attributes",
+                        "version": "1",
+                        "options": {"fields": {"desk": "desk.number"}},
+                    }
+                },
+            }
+        )
+    )
+    return path
+
+
+def message(content="A4", eid="event1"):
+    attrs = [
+        {"key": k, "value": {"stringValue": v}}
+        for k, v in {
+            "sp.event.id": eid,
+            "user.id": "u",
+            "sp.session.id": "chat",
+            "desk.number": content,
+        }.items()
+    ]
+    return {
+        "resourceLogs": [
+            {
+                "scopeLogs": [
+                    {
+                        "logRecords": [
+                            {
+                                "eventName": "message.accepted",
+                                "body": {"stringValue": content},
+                                "attributes": attrs,
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+
+
+def gateway(path, upstream):
+    return TestClient(
+        create_app(path, transport=httpx.MockTransport(upstream), workers=False)
+    )
+
+
+def test_only_verified_acceptance(config):
+    calls = []
+
+    def accept(req):
+        assert req.url == httpx.URL("http://blackbox.test:4318/v1/logs")
+        assert "authorization" not in req.headers
+        assert json.loads(req.content) == message()
+        calls.append(req)
+        return httpx.Response(200, json={"success": True, "ingested_count": 1})
+
+    with gateway(config, accept) as client:
+        assert client.post("/v1/logs", headers=READ, json=message()).status_code == 401
+        assert (
+            client.post(
+                "/v1/memory/recall", headers=WRITE, json={"user_id": "u"}
+            ).status_code
+            == 401
+        )
+        assert not calls
+        for _ in range(2):
+            res = client.post(
+                "/v1/logs",
+                headers={
+                    **WRITE,
+                    "Content-Type": "application/json",
+                    "Content-Encoding": "gzip",
+                },
+                content=gzip.compress(json.dumps(message()).encode()),
+            )
+            assert res.status_code == 200 and res.json() == {}
+        assert len(calls) == 2
+        assert (
+            client.get("/v1/records/event1?user_id=u", headers=READ).json()["commit"]
+            == 1
+        )
+        assert (
+            client.get("/v1/records/event1?user_id=v", headers=READ).status_code == 404
+        )
+        assert (
+            client.get("/v1/sessions/chat/messages?user_id=u", headers=READ).json()[
+                "items"
+            ][0]["content"]
+            == "A4"
+        )
+        args = {"user_id": "u", "min_commit": 1}
+        assert (
+            client.post("/v1/memory/recall", headers=READ, json=args).status_code == 503
+        )
+        assert client.app.state.runtime.step("default")
+        item = client.post("/v1/memory/recall", headers=READ, json=args).json()[
+            "items"
+        ][0]
+        assert item["value"] == "A4"
+        got = client.get(
+            f"/v1/records/{item['id']}?user_id=u&include=evidence&include=derivation",
+            headers=READ,
+        ).json()
+        assert (
+            got["sources"][0]["event_id"] == "event1"
+            and got["derivation"]["version"] == "1"
+        )
+    with gateway(config, accept) as client:
+        assert not client.app.state.runtime.step("default")
+        assert client.post("/v1/memory/recall", headers=READ, json=args).json()[
+            "items"
+        ] == [item]
+
+
+@pytest.mark.parametrize(
+    "status,data",
+    [
+        (503, {}),
+        (200, {"success": False}),
+        (200, {"partialSuccess": {"rejectedLogRecords": "1"}}),
+        (200, {"success": True, "ingested_count": 0}),
+    ],
+)
+def test_unconfirmed_does_not_commit(config, status, data):
+    with gateway(config, lambda req: httpx.Response(status, json=data)) as client:
+        assert client.post("/v1/logs", headers=WRITE, json=message()).status_code == 503
+        assert (
+            client.get("/v1/records/event1?user_id=u", headers=READ).status_code == 404
+        )
+
+
+def test_configuration(config, monkeypatch):
+    monkeypatch.setenv("BLACKBOX_MEMORY_READ_TOKEN", "write")
+    with pytest.raises(ValueError):
+        create_app(config)
+    monkeypatch.setenv("BLACKBOX_MEMORY_READ_TOKEN", "read")
+    config.write_text(config.read_text() + "\nworkspace: another\n")
+    with pytest.raises(ValueError):
+        create_app(config)
+
+
+def test_without_ontology(config):
+    settings = yaml.safe_load(config.read_text())
+    del settings["profiles"]
+    config.write_text(yaml.safe_dump(settings))
+    with gateway(config, lambda req: httpx.Response(200, json={})) as client:
+        client.post("/v1/logs", headers=WRITE, json=message()).raise_for_status()
+        got = (
+            client.post(
+                "/v1/memory/recall", headers=READ, json={"user_id": "u", "query": "a4"}
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert got["profile"] == "simple" and got["items"][0]["id"] == "event1"
+
+
+def test_external_processor_and_embedding_entry_points(config, tmp_path, monkeypatch):
+    # Discover real Python distribution entry points without publishing a wheel.
+    metadata = tmp_path / "seating-1.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Name: seating\nVersion: 1.0\n")
+    (metadata / "entry_points.txt").write_text("""
+[blackbox.memory_processors]
+desk_moves = seating:Move
+[blackbox.memory_embeddings]
+tiny = seating:Vector
+""")
+    (tmp_path / "seating.py").write_text("""
+class Move:
+    def __init__(self,prefix):
+        self.prefix=prefix
+    def process(self,event,existing,ontology):
+        event['user_id']='other'
+        return [{'op':'set','predicate':'desk','value':self.prefix+event['content']}]
+
+class Vector:
+    space='demo_v1'
+    def embed(self,text,*,query=False):
+        return [1.0,0.0]
+""")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    settings = yaml.safe_load(config.read_text())
+    settings["profiles"]["external"] = {
+        "ontology": "office.yaml",
+        "version": "1.0",
+        "processor": "desk_moves",
+        "options": {"prefix": "floor2-"},
+    }
+    settings["embeddings"] = {"provider": "tiny"}
+    config.write_text(yaml.safe_dump(settings))
+    with gateway(config, lambda req: httpx.Response(200, json={})) as client:
+        client.post("/v1/logs", headers=WRITE, json=message()).raise_for_status()
+        runtime = client.app.state.runtime
+        for profile in ("default", "external"):
+            assert runtime.step(profile)
+            assert runtime.index(profile)
+            assert not runtime.index(profile)
+
+        def lookup(profile, user="u"):
+            return (
+                client.post(
+                    "/v1/memory/recall",
+                    headers=READ,
+                    json={"user_id": user, "profile": profile, "query": "A4"},
+                )
+                .raise_for_status()
+                .json()["items"]
+            )
+
+        assert lookup("external")[0]["value"] == "floor2-A4"
+        assert lookup("external", "other") == []
+        assert lookup("default")[0]["value"] == "A4"
+        assert lookup("default")[0]["distance"] == pytest.approx(0.0)
+        assert lookup("simple")[0]["id"] == "event1"
+
+
+def test_baggage_and_server_authorization(config, monkeypatch):
+    monkeypatch.setenv("BLACKBOX_UPSTREAM_TOKEN", "server")
+    seen = []
+
+    def upstream(req):
+        seen.append(req)
+        return httpx.Response(200, json={"success": True, "ingested_count": 1})
+
+    with gateway(config, upstream) as client:
+        body = {"resourceSpans": [{"scopeSpans": [{"spans": [{"name": "unmarked"}]}]}]}
+        client.post(
+            "/v1/traces",
+            json=body,
+            headers=[
+                *WRITE.items(),
+                ("baggage", "a=1"),
+                ("baggage", "b=2"),
+                ("x-workspace", "wrong"),
+            ],
+        ).raise_for_status()
+        assert seen[0].headers.get_list("baggage") == ["a=1", "b=2"]
+        assert seen[0].headers["authorization"] == "Bearer server"
+        assert "x-workspace" not in seen[0].headers
+        assert (
+            client.get("/v1/sessions/chat/messages?user_id=u", headers=READ).json()[
+                "commit"
+            ]
+            == 0
+        )

@@ -17,6 +17,8 @@ It’s the flight recorder for your business. It keeps a record of what customer
 
 See the [Blackbox documentation](https://docs.softprobe.ai/en/blackbox/) for setup and investigation workflows. [Choose an instrumentation method](https://docs.softprobe.ai/en/blackbox/instrumentation/) for OpenTelemetry language SDKs, automatic instrumentation, OBI, browser capture, or AI frameworks.
 
+For conversational agents, the [optional agent memory gateway](memory/README.md) derives source-linked knowledge from OTLP events. Try its Python client or MCP tools to resume a conversation, recall a preference and inspect its evidence.
+
 ## Observability from first principles
 
 **Capture the whole session. Query on demand.** Blackbox keeps the full record in low-cost object storage. Looking up a session by ID and time range keeps the read focused as your archive grows.

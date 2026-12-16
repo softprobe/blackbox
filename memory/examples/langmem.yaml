@@ -1,0 +1,16 @@
+workspace: demo
+upstream: http://127.0.0.1:4318
+profiles:
+  default:
+    ontology: travel.yaml
+    processor: langmem
+    version: "1"
+    options:
+      model: gemini-4-hydrogen
+      location: global
+embeddings:
+  provider: vertex
+  options:
+    model: gemini-embedding-001
+    location: us-central1
+    dimensions: 768
