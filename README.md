@@ -6,9 +6,11 @@ Your business runs on software. How much of what happens inside it can you go ba
 
 It’s the flight recorder for your business. It keeps a record of what customers do, what models see and generate, which tools agents call, and what your services send back. Keep that record affordably at scale and learn which workflows succeed, where customers get stuck, and how your agents handle real requests.
 
+[![Blackbox Explorer follows a flight search from browser replay through the agent’s travel_search tool to the airline’s HTTP response.](docs/images/flight-search.gif)](https://docs.softprobe.ai/en/blackbox/#watch-a-session-in-explorer)
+
 - **Inspect the full session in [Softprobe Explorer](https://explorer.softprobe.ai).** Replay the browser session, read model inputs and outputs, and trace tool calls into backend traces with full HTTP request and response bodies. Trajectory shows what happened in order. Session Graph shows how the calls connect.
 - **Work with your existing tools.** Send OpenTelemetry traces and logs over OTLP, directly or through a Collector. Query sessions in the built-in Explorer, explore traces and logs in Grafana with TraceQL and LogQL, or analyze open Parquet with DuckDB, Spark, Trino, ClickHouse, Databricks, Athena, BigQuery, and Snowflake.
-- **Keep the evidence that used to cost too much to store.** Teams sample traces and drop payloads to control storage costs. Blackbox uses compressed Parquet to make it practical to retain full HTTP bodies, model messages, and tool results at scale. When you self-host, you choose where the evidence lives.
+- **Keep the evidence that used to cost too much to store.** Teams sample traces and drop payloads to control storage costs. Blackbox uses compressed Parquet to make it practical to retain full HTTP bodies, model messages, and tool results at scale. When you self-host, you choose where the evidence lives. [Redaction and encryption](#redaction-and-encryption)
 - **Speed up recurring queries.** Promote frequently queried attributes such as `user.id` or `order.id` to typed columns. TheLake’s benchmark measured **about 3× to 6× faster** workflow aggregations using a promoted column. [Column promotion](https://docs.softprobe.ai/en/blackbox/query/column-promotion) · [Benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#2-workspace-column-promotion-promoted-vs-variant-sql--sml-read-scaling)
 
 [Watch a flight search in Explorer](https://docs.softprobe.ai/en/blackbox/#watch-a-session-in-explorer) to see the browser replay, model and tool activity, and the airline's HTTP response in one session.
@@ -25,6 +27,35 @@ S3 Standard storage costs 2.3¢ per GB-month for the first 50 TB in US East (N. 
 
 **What a lookup reads.** In the same benchmark, a session lookup skipped more than 99% of Parquet files and returned all 160 spans in 396 ms at warm p50. [TheLake session-read benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#1-sustained-full-payload-ingestion--single-session-read-1w-to-32w)
 
+## Full payloads at scale
+
+### Perfect linear horizontal scaling
+
+In [TheLake’s December 8, 2026 benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#1-sustained-full-payload-ingestion--single-session-read-1w-to-32w), **doubling the writers from 16 to 32 doubled sustained HTTP ingest from 1.83 GB/s to 3.65 GB/s**. Both runs averaged **114.1 MB/s per writer**.
+
+![TheLake write throughput scales from 99.6 MB/s with one writer to 3.65 GB/s with 32 writers. Median warm reads stay under 400 ms at all six sizes.](docs/images/writer-linear-scaling.png)
+
+At 32 writers, TheLake ingested **195,605 spans per second** in one workspace. Each simulated AI session carried 2.50 MiB of payloads across 160 spans.
+
+| Writers | HTTP ingest | Committed flush | Parquet size | Warm read (p50) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 99.6 MB/s | 99.6 MB/s | 2.82 GB | 229 ms |
+| 2 | 216.1 MB/s | 204.6 MB/s | 5.44 GB | 228 ms |
+| 4 | 459.1 MB/s | 444.4 MB/s | 11.17 GB | 159 ms |
+| 8 | 863.7 MB/s | 829.7 MB/s | 37.71 GB | 283 ms |
+| 16 | 1.83 GB/s | 1.77 GB/s | 85.59 GB | 312 ms |
+| 32 | 3.65 GB/s | 3.54 GB/s | 196.37 GB | 396 ms |
+
+TheLake ran on GKE with Google Cloud Storage and PostgreSQL. Each writer had 4 vCPUs and 8 GiB of memory. Ingest and flush rates cover 30 seconds. After ingestion, one 2-vCPU reader fetched a session by ID and time range. The first lookup in the 32-writer dataset took 603 ms. Each median covers 10 warm reads.
+
+[Reproduce the benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#3-reproduce) · [Writer sizing and delivery failures](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#4-writer-sizing-and-catalog-tuning)
+
+### Read scaling and column promotion
+
+In [TheLake’s read benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#2-workspace-column-promotion-promoted-vs-variant-sql--sml-read-scaling), warm read throughput rose from **5.09 MB/s** on the small cluster to **32.87 MB/s** on the large cluster. On the large cluster, promoting the workflow attribute to a typed column made `GROUP BY` **6.12× faster**. Median query time fell from 597.6 ms to 97.7 ms.
+
+![Warm read throughput across three cluster sizes and GROUP BY latency for a typed workflow column versus a VARIANT attribute.](docs/images/sml-read-scaling.png)
+
 ## Query your sessions
 
 Open [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/query/explorer) to find sessions and run SQL. Ask your coding agent to query sessions with [MCP](https://docs.softprobe.ai/en/blackbox/query/mcp), or connect scripts and internal tools with the [HTTP API](https://docs.softprobe.ai/en/blackbox/query/http-api).
@@ -32,6 +63,24 @@ Open [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/quer
 For traces and logs, use Grafana with TraceQL and LogQL. Query the live DuckLake catalog directly from DuckDB. Check the connector, table types and catalog versions before using another direct reader. For Iceberg engines, follow the [Iceberg catalog guide](https://docs.softprobe.ai/en/blackbox/query/iceberg) to query existing files through a catalog integration. See [Query your sessions](https://docs.softprobe.ai/en/blackbox/query/) for engine-specific paths.
 
 Already instrumented? [Send OTLP directly](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-directly) or [forward with a Collector](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-with-collector).
+
+## Redaction and encryption
+
+**Redact before export.** The [browser SDK](https://docs.softprobe.ai/en/blackbox/reference/web-record#configure-capture) captures same-origin JSON bodies by default. Set `redactJsonPaths: ["$.traveler"]` on the flight search route to replace passenger details in recorded requests and responses while keeping the offer ID and fare.
+
+```json
+{
+  "offerId": "A1",
+  "priceUsd": 330,
+  "traveler": "[REDACTED]"
+}
+```
+
+Mask private fields in browser replay separately. For structured tool inputs and outputs, extend the default redaction keys in [JavaScript](https://docs.softprobe.ai/en/blackbox/reference/tracing) or [Python](https://docs.softprobe.ai/en/blackbox/reference/softprobe-py). Filter or omit sensitive free text in prompts and responses. Test with synthetic data and check both **Replay** and **Graph** in Explorer.
+
+**Encrypt in transit.** Keep local mode private because it allows access without sign-in. For [team deployments](deploy/helm/blackbox/README.md#access), require authentication and HTTPS for ingestion, Explorer and MCP. If you use an OpenTelemetry Collector, [configure TLS](https://opentelemetry.io/docs/collector/configuration/#using-certificates-in-the-collector) on both its receiver and exporter.
+
+**Encrypt at rest.** Use encrypted storage for Parquet files, the catalog and backups. [Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingServerSideEncryption.html) and [Google Cloud Storage](https://cloud.google.com/storage/docs/encryption) encrypt new objects by default. For local files, use an encrypted volume.
 
 ## Run locally
 
