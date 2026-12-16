@@ -10,7 +10,7 @@ It’s the flight recorder for your business. It keeps a record of what customer
 
 - **Inspect the full session in [Softprobe Explorer](https://explorer.softprobe.ai).** Replay the browser session, read model inputs and outputs, and trace tool calls into backend traces with full HTTP request and response bodies. Trajectory shows what happened in order. Session Graph shows how the calls connect.
 - **Work with your existing tools.** Send OpenTelemetry traces and logs over OTLP, directly or through a Collector. Query sessions in the built-in Explorer, explore traces and logs in Grafana with TraceQL and LogQL, or analyze open Parquet with DuckDB, Spark, Trino, ClickHouse, Databricks, Athena, BigQuery, and Snowflake.
-- **Keep the evidence that used to cost too much to store.** Teams sample traces and drop payloads to control storage costs. Blackbox uses compressed Parquet to make it practical to retain full HTTP bodies, model messages, and tool results at scale. When you self-host, you choose where the evidence lives.
+- **Keep the evidence that used to cost too much to store.** Teams sample traces and drop payloads to control storage costs. Blackbox uses compressed Parquet to make it practical to retain full HTTP bodies, model messages, and tool results at scale. When you self-host, you choose where the evidence lives. [Redaction and encryption](#redaction-and-encryption)
 - **Speed up recurring queries.** Promote frequently queried attributes such as `user.id` or `order.id` to typed columns. TheLake’s benchmark measured **about 3× to 6× faster** workflow aggregations using a promoted column. [Column promotion](https://docs.softprobe.ai/en/blackbox/query/column-promotion) · [Benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#2-workspace-column-promotion-promoted-vs-variant-sql--sml-read-scaling)
 
 [Watch a flight search in Explorer](https://docs.softprobe.ai/en/blackbox/#watch-a-session-in-explorer) to see the browser replay, model and tool activity, and the airline's HTTP response in one session.
@@ -63,6 +63,24 @@ Open [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/quer
 For traces and logs, use Grafana with TraceQL and LogQL. Query the live DuckLake catalog directly from DuckDB. Check the connector, table types and catalog versions before using another direct reader. For Iceberg engines, follow the [Iceberg catalog guide](https://docs.softprobe.ai/en/blackbox/query/iceberg) to query existing files through a catalog integration. See [Query your sessions](https://docs.softprobe.ai/en/blackbox/query/) for engine-specific paths.
 
 Already instrumented? [Send OTLP directly](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-directly) or [forward with a Collector](https://docs.softprobe.ai/en/blackbox/how-to/send-otlp-with-collector).
+
+## Redaction and encryption
+
+**Redact before export.** The [browser SDK](https://docs.softprobe.ai/en/blackbox/reference/web-record#configure-capture) captures same-origin JSON bodies by default. Set `redactJsonPaths: ["$.traveler"]` on the flight search route to replace passenger details in recorded requests and responses while keeping the offer ID and fare.
+
+```json
+{
+  "offerId": "A1",
+  "priceUsd": 330,
+  "traveler": "[REDACTED]"
+}
+```
+
+Mask private fields in browser replay separately. For structured tool inputs and outputs, extend the default redaction keys in [JavaScript](https://docs.softprobe.ai/en/blackbox/reference/tracing) or [Python](https://docs.softprobe.ai/en/blackbox/reference/softprobe-py). Filter or omit sensitive free text in prompts and responses. Test with synthetic data and check both **Replay** and **Graph** in Explorer.
+
+**Encrypt in transit.** Keep local mode private because it allows access without sign-in. For [team deployments](deploy/helm/blackbox/README.md#access), require authentication and HTTPS for ingestion, Explorer and MCP. If you use an OpenTelemetry Collector, [configure TLS](https://opentelemetry.io/docs/collector/configuration/#using-certificates-in-the-collector) on both its receiver and exporter.
+
+**Encrypt at rest.** Use encrypted storage for Parquet files, the catalog and backups. [Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingServerSideEncryption.html) and [Google Cloud Storage](https://cloud.google.com/storage/docs/encryption) encrypt new objects by default. For local files, use an encrypted volume.
 
 ## Run locally
 
