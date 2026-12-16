@@ -27,6 +27,23 @@ S3 Standard storage costs 2.3¢ per GB-month for the first 50 TB in US East (N. 
 
 **What a lookup reads.** In the same benchmark, a session lookup skipped more than 99% of Parquet files and returned all 160 spans in 396 ms at warm p50. [TheLake session-read benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#1-sustained-full-payload-ingestion--single-session-read-1w-to-32w)
 
+## Full payloads at scale
+
+In [TheLake’s December 8, 2026 benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#1-sustained-full-payload-ingestion--single-session-read-1w-to-32w), 32 writers sustained **3.65 GB/s** of HTTP ingest (**195,605 spans per second**) in one workspace. Each simulated AI session carried 2.50 MiB of payloads across 160 spans.
+
+| Writers | HTTP ingest | Committed flush | Parquet size | Warm read (p50) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 99.6 MB/s | 99.6 MB/s | 2.82 GB | 229 ms |
+| 2 | 216.1 MB/s | 204.6 MB/s | 5.44 GB | 228 ms |
+| 4 | 459.1 MB/s | 444.4 MB/s | 11.17 GB | 159 ms |
+| 8 | 863.7 MB/s | 829.7 MB/s | 37.71 GB | 283 ms |
+| 16 | 1.83 GB/s | 1.77 GB/s | 85.59 GB | 312 ms |
+| 32 | 3.65 GB/s | 3.54 GB/s | 196.37 GB | 396 ms |
+
+TheLake ran on GKE with Google Cloud Storage and PostgreSQL. Each writer had 4 vCPUs and 8 GiB of memory. Ingest and flush rates cover 30 seconds. After ingestion, one 2-vCPU reader fetched a session by ID and time range. The first lookup in the 32-writer dataset took 603 ms. Each median covers 10 warm reads.
+
+[Reproduce the benchmark](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#3-reproduce) · [Writer sizing and delivery failures](https://github.com/softprobe/thelake/blob/main/docs/benchmarks/report.md#4-writer-sizing-and-catalog-tuning)
+
 ## Query your sessions
 
 Open [Blackbox’s built-in Explorer](https://docs.softprobe.ai/en/blackbox/query/explorer) to find sessions and run SQL. Ask your coding agent to query sessions with [MCP](https://docs.softprobe.ai/en/blackbox/query/mcp), or connect scripts and internal tools with the [HTTP API](https://docs.softprobe.ai/en/blackbox/query/http-api).
