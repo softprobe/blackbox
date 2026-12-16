@@ -18,8 +18,8 @@ use url::form_urlencoded;
 use uuid::Uuid;
 
 use super::semantic_actions::{
-    format_semantic_actions_timeline, infer_semantic_actions_from_spans, parse_attr_map,
-    strip_sp_json_prefix,
+    downstream_http_labels, format_semantic_actions_timeline, infer_semantic_actions_from_spans,
+    mobile_platform, parse_attr_map, strip_sp_json_prefix,
 };
 
 pub fn is_blackbox_core_tool_name(name: &str) -> bool {
@@ -1929,6 +1929,9 @@ pub async fn execute_mcp_tool(
                 .unwrap_or(false);
             let actions =
                 infer_semantic_actions_from_spans(&raw_spans, max_actions, include_passive);
+            let has_mobile_actions = actions
+                .iter()
+                .any(|action| mobile_platform(action).is_some());
 
             let mut trace_ids = HashSet::new();
             for act in &actions {
@@ -1949,14 +1952,21 @@ pub async fn execute_mcp_tool(
                     )
                     .await;
                     if tok {
-                        let root_name = tbody
+                        let spans = tbody
                             .get("spans")
                             .and_then(Value::as_array)
-                            .and_then(|arr| arr.first())
+                            .map(Vec::as_slice)
+                            .unwrap_or_default();
+                        let root_name = spans
+                            .first()
                             .and_then(|s| s.get("name"))
                             .and_then(Value::as_str)
                             .unwrap_or("trace");
-                        (tid, Some(json!({ "rootName": root_name })))
+                        let mut summary = json!({ "rootName": root_name });
+                        if has_mobile_actions {
+                            summary["downstream"] = json!(downstream_http_labels(spans));
+                        }
+                        (tid, Some(summary))
                     } else {
                         (tid, None)
                     }
