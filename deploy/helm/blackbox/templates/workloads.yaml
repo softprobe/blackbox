@@ -158,9 +158,10 @@ spec:
             - name: data
               mountPath: /var/lib/blackbox
             {{- end }}
-            {{- if or (not $root.Values.extraVolumeRoles) (has $role $root.Values.extraVolumeRoles) }}
-            {{- with $root.Values.extraVolumeMounts }}
-              {{- toYaml . | nindent 12 }}
+            {{- range $item := $root.Values.extraVolumeMounts }}
+            {{- $roles := $item.roles | default $root.Values.extraVolumeRoles }}
+            {{- if or (not $roles) (has $role $roles) }}
+            - {{- omit $item "roles" | toYaml | nindent 14 }}
             {{- end }}
             {{- end }}
           startupProbe:
@@ -201,9 +202,10 @@ spec:
           persistentVolumeClaim:
             claimName: {{ default (printf "%s-data" $base) $root.Values.persistence.existingClaim | quote }}
         {{- end }}
-        {{- if or (not $root.Values.extraVolumeRoles) (has $role $root.Values.extraVolumeRoles) }}
-        {{- with $root.Values.extraVolumes }}
-          {{- toYaml . | nindent 8 }}
+        {{- range $item := $root.Values.extraVolumes }}
+        {{- $roles := $item.roles | default $root.Values.extraVolumeRoles }}
+        {{- if or (not $roles) (has $role $roles) }}
+        - {{- omit $item "roles" | toYaml | nindent 10 }}
         {{- end }}
         {{- end }}
     {{- if or $ui (eq $role "ingest") }}
