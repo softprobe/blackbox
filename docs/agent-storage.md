@@ -2,9 +2,11 @@
 
 **Design proposal for review.** An agent should be able to resume a conversation, recall knowledge across sessions and show its sources. Keep the original OpenTelemetry observations. Describe derived knowledge with [published ontologies](#ontologies-and-memory-algorithms). A team can then change its memory algorithm without changing instrumentation or rewriting history.
 
+The [storage design](#storage-and-retrieval) uses SQL for the knowledge graph, FAISS for semantic search and DuckLake for original evidence. The [query reference](agent-memory-queries.md) includes schemas and sample queries.
+
 Expose three reads, `history`, `recall` and `get`. Independent workers derive knowledge from committed observations. A reader or plugin groups observations into episodes when needed. Producers do not need to mark episode boundaries.
 
-**Current behavior.** See [session queries](../README.md#query-your-sessions) and the [MCP tool reference](../mcp-skills/blackbox/references/mcp-tools.md) for the available Blackbox features. The separate [gateway](https://github.com/softprobe/blackbox/blob/f2615769e8a80195c2d49a66146d5a421d349bf7/memory/README.md) and [store](https://github.com/softprobe/thelake/blob/6376b284880583683686fb66efbeca440412ab25/packages/agent-memory/README.md) prototypes accept one value per actor, predicate and task. Their YAML schema and `set` and `withdraw` commands are implementation details. The examples below specify the proposed design, including RDF and SHACL support that the prototype lacks.
+**Current behavior.** See [session queries](../README.md#query-your-sessions) and the [MCP tool reference](../mcp-skills/blackbox/references/mcp-tools.md) for the available Blackbox features. The separate [gateway](https://github.com/softprobe/blackbox/blob/f2615769e8a80195c2d49a66146d5a421d349bf7/memory/README.md) and [store](https://github.com/softprobe/thelake/blob/6376b284880583683686fb66efbeca440412ab25/packages/agent-memory/README.md) prototypes accept one value per actor, predicate and task. The prototypes use database vector search. Their YAML schema and `set` and `withdraw` commands are implementation details. The examples below specify the proposed design, including RDF and SHACL support that the prototype lacks.
 
 ## One request across two sessions
 
@@ -85,7 +87,11 @@ For delivery-aware applications, keep `message.generated`, `message.delivered` a
 | Observability | Accept ordinary exporters and collectors. Trace inspection works with partial inputs. Expose gaps or unknown completeness to readers. |
 | Durable session storage | Require stable event and session IDs, unsampled input, durable buffering, retries and a commit receipt from the storage service. Make the committed item readable by the next turn. |
 
-[OTLP permits duplicates and specifies delivery per hop](https://opentelemetry.io/docs/specs/otlp/#duplicate-data). A collector acknowledgment cannot serve as a storage receipt. Keep standard OTLP responses. A durable client retains pending events until `get` confirms their stable IDs and returns a commit cursor. Read that confirmation from the committed record, independently of asynchronous session summaries and semantic indexes. For atomic batch append, expected-revision checks or undo, use a transactional framework adapter that returns a commit cursor and exports the committed events with the same IDs. Avoid independent application writes to both paths.
+[OTLP permits duplicates and specifies delivery per hop](https://opentelemetry.io/docs/specs/otlp/#duplicate-data). A collector acknowledgment cannot serve as a storage receipt. Keep standard OTLP responses. A durable client retains pending events until `get` confirms their stable IDs, matching payload digests and commit cursor. Both parties hash the same versioned canonical content, including actor, session, task, event kind and typed body. Exclude transport IDs that change on retry. A digest mismatch is a conflict, even if the event ID exists. Read that confirmation from the committed record, independently of asynchronous session summaries and semantic indexes. For atomic batch append, expected-revision checks or undo, use a transactional framework adapter that returns a commit cursor and exports the committed events with the same IDs. Avoid independent application writes to both paths.
+
+Durable ingestion must capture native event names and typed bodies before normalization. The [prototype log model](https://github.com/softprobe/thelake/blob/6376b284880583683686fb66efbeca440412ab25/src/models/log.rs#L11-L44) stores string bodies and lacks a native event name field. Preserve the original fields before projecting this model.
+
+For the proposed durable OTLP path, commit a manifest of memory-bearing traces and logs with their DuckLake evidence. Include stable IDs, logical locators and order within the commit. Project the feed in DuckLake commit order and then by ordinal within each commit. Serialize workspace position assignment and bind each locator to the accepted attempt. Projection retries preserve that position. Advance its cursor in the same transaction as the readable journal entries. Retain the feed for replay. A [best-effort span hook](https://github.com/softprobe/thelake/blob/6376b284880583683686fb66efbeca440412ab25/src/ingest/post_commit.rs#L1-L15) can wake a worker. Recovery needs the durable feed for both signals.
 
 Deduplicate logical events by workspace and event ID before paging. An identical retry returns the original identity. Conflicting content under the same ID is an error. Keep transport attempts separately. Assign a stable session position at commit. A single ordered producer can supply sequence numbers to detect gaps before advancing the contiguous prefix. Concurrent writers use expected revisions. Never order a resumable feed by producer timestamps.
 
@@ -146,11 +152,13 @@ Accept free text, structured filters or both. Use the authorized actor as `user_
 }
 ```
 
-`as_of` selects when a claim applies. `known_at` limits the evidence and revisions available to the agent at that time. Report the resolved profile version, indexing progress and any truncation. A lagging profile reports `stale`. If it cannot satisfy `min_commit`, return a retryable `not_ready` error. The `simple` profile retrieves scoped source text without an ontology, embeddings or a model call.
+`as_of` selects when a claim applies. `known_at` selects a server recording boundary. The server orders observations, published revisions, derivations and decisions at their actual SQL commits. A rebuild cannot backdate new knowledge. Every required input and supporting decision must already be recorded at the cutoff. Apply current permissions and suppression in all cases.
+
+`min_commit` is a separate lower bound on evidence coverage. Reject an incompatible request if the requested evidence commit had not been recorded by `known_at`. Report the resolved profile version, indexing progress and any truncation. A lagging profile reports `stale`. If it cannot satisfy `min_commit`, return a retryable `not_ready` error. The `simple` profile retrieves scoped source text without an ontology, embeddings or a model call.
 
 ### Get
 
-Resolve one opaque, workspace-scoped reference to an event, message, claim revision or other evidence. Return original content or a reference to a large payload. Optional `include=evidence,derivation` adds a bounded expansion with source IDs, ontology version and generating run. Keep a stable reference to an unavailable source and report its availability within the caller's scope. Never silently substitute a newer revision.
+Resolve one opaque, workspace-scoped reference to an event, message, claim revision or other evidence. Resolve the original record kind and build even after a profile switch. Check readability separately from current applicability. A superseded SEA revision remains readable to an authorized caller. Return original content or a reference to a large payload. Optional `include=evidence,derivation` adds a bounded expansion with source IDs, ontology version and generating run. Keep a stable reference to an unavailable source and report its availability within the caller's scope. Never silently substitute a newer revision.
 
 ## Ontologies and memory algorithms
 
@@ -253,16 +261,60 @@ Read observations by commit position, including late arrivals. Keep a checkpoint
 
 When a source is retracted, immediately exclude affected results from reads and caches, including historical and vector reads. Recompute dependent decisions from remaining eligible evidence in commit order. Mark unaffected results `stale` or return `not_ready` until repair finishes. Compare live processing with a rebuild using the same recorded extractions and resolver version. Replaying stored decisions must respect their evidence dependencies. Calling a model again creates a separate derivation.
 
-## Storage and framework compatibility
+## Storage and retrieval
 
-Preserve [TheLake's time-bounded trace layout](https://github.com/softprobe/thelake/blob/30062b5f856c02d582af00fb52f140bbd9aae07b/docs/architecture/event-time-layout.md). A session index maps committed positions to bounded source windows. A current preference may come from years before the active visit. Keep direct access to its revision and source references. SQLite and PostgreSQL can store RDF terms, graph membership and provenance alongside application metadata. The design requires no separate graph service.
+TheLake stores the answer and its RDF graph in application tables in SQLite locally or PostgreSQL in hosted deployments. A memory can outlive the session that produced it. Both a ten-year-old preference and today's trip exception need indexed access. See the [table schemas and runnable queries](agent-memory-queries.md) for the two trips.
 
-| Logical data | Required identity and access |
-| --- | --- |
-| Observations and session items | Workspace, stable ID, actor, task, session, commit position, source time and trace reference |
-| Claim revisions | Workspace, build, graph name, bound scope, RDF triples, applicability interval when known and recorded position |
-| Derivations and decisions | Source and revision references in both directions, generating activity, vocabulary, shapes, model and resolver versions |
-| Checkpoints and search generations | Workspace, build, input stream, committed cursor and active generation |
+| Store | Durable data | When a reader uses it |
+| --- | --- | --- |
+| SQLite or PostgreSQL | Message order and visible text, claim revisions, RDF terms and quads, vocabulary versions, shapes, permissions, evidence links, full-text indexes and FAISS manifests | Every read, including the final batch of ranked results |
+| DuckLake Parquet | Original traces, logs, documents and large payloads | Explicit evidence expansion, replay of original inputs and bulk analysis |
+| FAISS | A derived search index with compressed codes, codebooks, centroids and integer labels | Semantic search within a permitted set of revisions |
+
+Keep the SQL tables separate from DuckLake's internal catalog. Store short, self-contained passage text with its document and revision references. Ordinary recall reads no Parquet files. A source reference can lead to a separate authorized read of the original.
+
+### Choose a query method
+
+1. Bind the workspace and principal from authentication. Intersect the principal's grants with any delegation to the agent. A request can narrow this scope.
+2. Select supported revisions for the requested subject, task, profile and time. Resolve defaults, exceptions and conflicts before applying a limit. Include mandatory rules even if they have low text similarity.
+3. Use indexed SQL for identifiers, history, typed graph patterns and time. Use full text for words or phrases. For similarity, search eligible labels in FAISS. Search personal and shared knowledge separately when both matter.
+4. Combine the ranked lists by rank and deduplicate by revision. For example, use the sum of `1 / (60 + rank)` across lists, starting at rank one. Keep conflicting facts and their scopes visible. Reserve space for each requested audience.
+5. Batch-fetch the exact revisions from SQL in rank order. Check current access and source suppression again before release. Apply the response budget and report truncation. A caller can follow the citations with `get`.
+
+For "book my usual flight for trip 42 under our travel policy", the graph selects PDX. The company rule on cabin class comes from a separate authorized policy lookup. Semantic search can find relevant guidance. If a rule prohibits PDX, report the conflict and keep the traveler's preference unchanged.
+
+### Protect personal and shared memory
+
+Distinguish the caller, the subject of a fact, its audience and the task where it applies. Alice's assistant can have fewer rights than Alice. Treat producer-supplied `user.id` and task attributes as assertions. Require an authenticated application mapping or delegation for the subject, task and audience at ingestion and publication. Exclude unverified assertions from private history and derivations. New personal records are private. A team, project or organization receives access through an explicit grant. Publishing a shared procedure requires an authorized action and approved sources.
+
+Local mode assumes one trusted principal. Keep memory tables and FAISS files inaccessible to ordinary SQL clients. [Raw trace readers](../README.md#query-your-sessions), including direct DuckLake access, can bypass memory filters. Restrict these credentials to trusted roles within the data domain. Apply equivalent source checks or isolate workspaces for shared Explorer, MCP, Grafana, plugin and export access.
+
+Check access before every graph hop, search, expansion and export. For an ordinary derived revision, require access to every necessary input of at least one surviving derivation. Return only visible evidence. Bind the text, triples, snippets and compressed code to that revision. A public fact cannot authorize details taken from a private source. Evaluate each correction through its visible support. A private decision cannot close a shared interval for other readers.
+
+Enforce current revocation, deletion and source invalidation even on historical reads. Cache only stable revision IDs. Key eligibility by workspace, principal, delegation, build, scope, time cutoffs, policy version and suppression epoch. Map IDs to labels only for the pinned generation. Recheck the versions against fresh state before returning a page or committing worker output. If a change could alter the answer, repeat the affected read or deny it. Never reveal hidden IDs, counts or scores. Audit access and publication. Track physical erasure separately across source snapshots, SQL rows, search artifacts, backups and caches.
+
+### Locate original evidence after compaction
+
+Keep [TheLake's time-bounded trace layout](https://github.com/softprobe/thelake/blob/30062b5f856c02d582af00fb52f140bbd9aae07b/docs/architecture/event-time-layout.md). Resolve the evidence ID in SQL to the signal, persisted row timestamp, session, trace, span and event keys. A nested event at 00:01 can belong to a span that started at 23:59 the previous day. Use the parent row's timestamp for pruning and the nested event ID for selection. For a log without trace or span IDs, match `sp.event.id` in the attributes and verify the accepted digest. Group requests by UTC day. Use TheLake's checked engine with finite lower and upper timestamp bounds.
+
+For a separate document table, store an immutable logical block and sequence number in the source locator. Partition by block and sort by sequence. Bind the block, a narrow sequence range and exact IDs in each batch. Query the logical table at one snapshot so DuckLake applies file visibility and deletes. Limit expansion by blocks and bytes. Scattered IDs can still touch many files.
+
+[DuckLake row IDs survive file moves](https://ducklake.select/docs/stable/duckdb/advanced_features/row_lineage), but an ID filter alone gives no file-read bound. [Compaction](https://www.ducklake.select/docs/stable/duckdb/maintenance/merge_adjacent_files) can change every file path. No SQL citation or FAISS label stores a path, row group or offset. Compaction alone requires no index update.
+
+### Build and recover semantic search
+
+Use one index per workspace, build and embedding space. A space pins the model revision, input format, document and query modes, dimensions, normalization and metric. Keep the exact permitted input text or a deterministic rendering of retained revision fields. Record the input digest. If a provider retires a model, create a new space and rebuild before switching queries.
+
+Train FAISS IVF-PQ on a representative authorized sample. During training and indexing, compute full vectors in bounded batches and discard them after use. **Persist no full embeddings in SQL or Parquet.** For normalized 768-dimensional float32 vectors, evaluate 256-byte PQ codes with 256 subquantizers of 8 bits each and 8-byte labels. The original vector uses 3,072 bytes. Budget separately for dictionaries, the direct map and SQL. Measure filtered recall before choosing code size and probe count. If training data is insufficient, expose that gap and keep graph and text reads available.
+
+- For small authorized sets, resolve dense labels in SQL and use [FAISS DirectMap](https://github.com/facebookresearch/faiss/wiki/Special-operations-on-indexes) to reconstruct and score those approximate vectors. No original vector is required.
+- For large sets, probe the nearest lists with a [FAISS ID selector](https://github.com/facebookresearch/faiss/wiki/Setting-search-parameters-for-one-query). Sparse filters can leave too few results. Probe more lists within budget or report incomplete search. Filtering a global top ten afterward can miss all of a user's records.
+
+Publish a complete, immutable generation. Stage changes against a private copy or rebuild from all retained, searchable revisions. Include superseded revisions needed for historical queries. Assign dense labels with `add` and construct the direct map before saving. Verify the artifact checksum, label mapping and coverage before atomically activating the SQL manifest. Pin the generation and matching map for each reader. Retain the old pair until readers finish. Recheck live suppression even when the artifact is stale. Report coverage separately for the resolver and semantic index. Index coverage ends at the last contiguous resolver position with all required jobs complete. Expose gaps and permanent failures. Do not advance past a missing job. Enforce `min_commit` on every required path.
+
+On restart, [load a trusted snapshot](https://github.com/facebookresearch/faiss/wiki/Index-IO%2C-cloning-and-hyper-parameter-tuning) with its matching map. Restore the last verified pair after corruption. Use its coverage cursor and replay all later work, including jobs marked complete for a lost generation. Return `not_ready` while required coverage lags. If no usable pair survives, re-embed retained inputs and train a new generation. This costs provider calls and recovery time. PQ reconstruction is approximate. Exact reranking, exact offline evaluation and retraining require new full vectors. A new embedding run need not reproduce the old scores.
+
+## Framework compatibility
 
 Framework adapters translate native lifecycle operations. An [OpenAI session](https://openai.github.io/openai-agents-python/ref/memory/session/) needs ordered reads, batch append, pop and clear. A [LangGraph store and checkpointer](https://docs.langchain.com/oss/python/langgraph/persistence) handle different state and recovery contracts. For example, an OpenAI session may supply `e1` and a LangGraph application may supply `e2`. With the same authorized traveler and workspace, both can recall the trip exception through MCP. Each framework retains its own recovery state. Test retries, interruption and restart against the native contract before advertising an adapter.
 
@@ -273,5 +325,8 @@ Framework adapters translate native lifecycle operations. An [OpenAI session](ht
 3. **Ontology and validation.** Parse the TriG dataset and validate the named graph with the Turtle shapes. Reject a missing departure, a second airport on one flight and a non-airport. Separately reject a valid graph for an unauthorized actor. Follow invalid output with a valid request from another traveler and verify that processing continues. Accept two independent valid requests. Exercise every row in [the travel cases](#decide-which-claims-apply).
 4. **Evidence and replay.** Retract the correction before processing, after publication and before rebuilding. Require identical visible answers and sources for all three schedules, including when another source survives. Verify a withdrawal preserves history. The original inference must still identify the exact revision used, subject to access and retention.
 5. **Independent changes.** Hold extraction and resolution fixed while changing the vocabulary version, then hold the vocabulary fixed while switching processors. Compare each build with source-only recall. Interrupt publication and retry. Require stable prior revisions, no duplicate claims and unchanged producers.
+6. **Enterprise search.** Run the [query examples](agent-memory-queries.md) on SQLite and PostgreSQL. Test overlapping grants, a revoked team membership during retrieval, cross-workspace ID collisions and a hidden correction. Verify that a historical cursor cannot bypass current authorization.
+7. **Storage and recovery.** Count Parquet reads for ordinary recall and require zero. Expand a cited nested event across midnight before and after compaction. Interrupt index publication, restore a matching snapshot, then test reconstruction from retained text after losing both index and backup. Measure recovery time and re-embedding cost.
+8. **Filtered recall.** Compare both FAISS methods with a transient exact baseline. Include sparse grants, label reuse after revocation, direct map restoration and historical queries after a rebuild. Verify a superseded revision remains readable, a revoked one disappears and expired payloads preserve authorized references.
 
 Measure time from commit to first visible message, p95 retrieval latency, indexing lag, evidence recall, incorrect attribution, task completion and model cost per profile. Keep the retrieval budget, evidence cutoff and answering model fixed when comparing algorithms. A faster query that loses the exception fails the travel example.
