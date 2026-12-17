@@ -1,14 +1,14 @@
 # Agent storage in Blackbox
 
-**Design proposal · open for review.** The memory APIs, SDK methods, delivery guarantees and plugins below are proposed. For available features, see [session queries](../README.md#query-your-sessions) and the [MCP tool reference](../mcp-skills/blackbox/references/mcp-tools.md).
+**Design proposal for review.** An agent should be able to resume a conversation, recall knowledge across sessions and show its sources. Keep the original OpenTelemetry observations. Describe derived knowledge with [published ontologies](#ontologies-and-memory-algorithms). A team can then change its memory algorithm without changing instrumentation or rewriting history.
 
-An agent should be able to resume a conversation, find relevant knowledge from other sessions and show the observations behind a claim. A team should be able to change how it extracts and retrieves knowledge without changing its instrumentation or losing the original record.
+Expose three reads, `history`, `recall` and `get`. Independent workers derive knowledge from committed observations. A reader or plugin groups observations into episodes when needed. Producers do not need to mark episode boundaries.
 
-Use OpenTelemetry for inputs. Expose three reads, `history`, `recall` and `get`. Let independent workers derive knowledge from committed observations. **An episode is a grouping chosen by a reader or a plugin.** A producer never has to decide where an episode begins or ends.
+**Current behavior.** See [session queries](../README.md#query-your-sessions) and the [MCP tool reference](../mcp-skills/blackbox/references/mcp-tools.md) for the available Blackbox features. The separate [gateway](https://github.com/softprobe/blackbox/blob/f2615769e8a80195c2d49a66146d5a421d349bf7/memory/README.md) and [store](https://github.com/softprobe/thelake/blob/6376b284880583683686fb66efbeca440412ab25/packages/agent-memory/README.md) prototypes accept one value per actor, predicate and task. Their YAML schema and `set` and `withdraw` commands are implementation details. The examples below specify the proposed design, including RDF and SHACL support that the prototype lacks.
 
 ## One request across two sessions
 
-A traveler says “I usually fly from SEA.” Later, in a different session, they say “For trip 42 only, fly from PDX.” A travel agent calls a search tool twice after a timeout. It prepares a reply, but the connection drops before delivery.
+A traveler says “I prefer flights from SEA.” Later, in a different session, they say “For trip 42 only, fly from PDX.” A travel agent calls a search tool twice after a timeout. It prepares a reply, but the connection drops before delivery.
 
 | Question | Read | Expected result |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ Agent framework, application, tool or external event source
 
 - **TheLake** stores original records, stable references and versioned derived data. Keep the local SQLite catalog and filesystem warehouse, and the PostgreSQL catalog and object storage deployment.
 - **Blackbox** authenticates the workspace, normalizes supported conventions, serves the read API and lets Explorer follow references in either direction. A local installation and a hosted deployment share the same contracts.
-- **Plugins** choose how to group observations, resolve identities, extract claims and rank results. An external provider can implement the entire pipeline.
+- **Plugins** choose how to group observations, resolve identities, extract claims and rank results. An external provider can handle all four tasks. Blackbox and TheLake retain control of authorization and publication.
 - **The application** owns actor selection, tool execution, scheduled work and confirmation of effects. A search result or model response alone cannot establish that a booking succeeded.
 
 ## Ingest once
@@ -100,20 +100,22 @@ Deduplicate logical events by workspace and event ID before paging. An identical
 Use the same request validation and typed results for HTTP, SDKs and [MCP structured output](https://modelcontextprotocol.io/specification/latest/server/tools). Resolve authorized scope before retrieval, ranking or expansion. Actor filters narrow that scope. Check every referenced record on expansion.
 
 ```python
-page = bb.history(session_id="s2", limit=20)
+page = bb.history(session_id="s2", user_id="traveler-7", limit=20)
 context = bb.recall(
     query="Which airport should I use?",
     user_id="traveler-7",
     task_id="trip-42",
+    profile="travel@2",
+    min_commit=page["commit"],
     max_tokens=800,
 )
-for item in context.items:
-    source = bb.get(item.id, include=["evidence", "derivation"])
+for item in context["items"]:
+    source = bb.get(item["id"], user_id="traveler-7", include=["evidence", "derivation"])
 ```
 
 ### History
 
-Return the latest visible items in chronological order. An opaque `before` cursor retrieves older pages against the same snapshot. Return a separate `commit` cursor for subsequent reads. This cursor identifies the workspace evidence snapshot and can be compared with the selected profile’s `indexed_through` position by the server. With `min_commit`, serve at least that committed revision or return a retryable `not_ready` error. A pending summary must never look like an empty conversation. Filter out instrumentation and apply delivery rules before the limit.
+Return the latest visible items in chronological order. Use `complete` only when the producer and commit record establish full coverage. Otherwise report gaps or unknown coverage. An opaque `before` cursor retrieves older pages against the same snapshot. Return a separate `commit` cursor for subsequent reads. This cursor identifies the workspace evidence snapshot and can be compared with the selected profile’s `indexed_through` position by the server. With `min_commit`, serve at least that committed revision or return a retryable `not_ready` error. A pending summary must never look like an empty conversation. Filter out instrumentation and apply delivery rules before the limit.
 
 ```json
 {
@@ -126,13 +128,13 @@ Return the latest visible items in chronological order. An opaque `before` curso
 
 ### Recall
 
-Accept free text, structured filters or both. Optional fields include `user_id`, `task_id`, `types`, `as_of`, `known_at`, `max_tokens` and `profile`. A task query can include applicable actor defaults alongside task-specific exceptions. Exclude unrelated tasks. The selected profile declares precedence and conflict handling. Preserve unresolved alternatives and their sources.
+Accept free text, structured filters or both. Use the authorized actor as `user_id`. Optional fields include `task_id`, `types`, `as_of`, `known_at`, `max_tokens` and `profile`. A task query can include applicable actor defaults alongside task-specific exceptions. Exclude unrelated tasks. The selected profile declares precedence and conflict handling. Preserve unresolved alternatives and their sources.
 
 ```json
 {
   "items": [{
     "id": "claim-17-r1",
-    "type": "travel.departure_airport",
+    "type": "https://schema.org/WantAction",
     "content": "Use PDX for trip 42 only.",
     "task_id": "trip-42",
     "evidence": ["e2"]
@@ -144,109 +146,132 @@ Accept free text, structured filters or both. Optional fields include `user_id`,
 }
 ```
 
-`as_of` selects when a claim applies. `known_at` limits the evidence and revisions available to the agent at that time. Report the resolved profile version, indexing progress and any truncation. A lagging profile returns `stale` or a retryable error when freshness is required. The default profile retrieves scoped source text without an ontology, embeddings or a model call.
+`as_of` selects when a claim applies. `known_at` limits the evidence and revisions available to the agent at that time. Report the resolved profile version, indexing progress and any truncation. A lagging profile reports `stale`. If it cannot satisfy `min_commit`, return a retryable `not_ready` error. The `simple` profile retrieves scoped source text without an ontology, embeddings or a model call.
 
 ### Get
 
 Resolve one opaque, workspace-scoped reference to an event, message, claim revision or other evidence. Return original content or a reference to a large payload. Optional `include=evidence,derivation` adds a bounded expansion with source IDs, ontology version and generating run. Keep a stable reference to an unavailable source and report its availability within the caller's scope. Never silently substitute a newer revision.
 
-## Pluggable ontologies and memory algorithms
+## Ontologies and memory algorithms
 
-An ontology describes the allowed entities, properties and relations. A profile selects how to obtain and use them. Each has an independent version. Adding a domain should require a package and configuration change, with no change to the ingestion protocol.
+An **ontology** supplies the terms a domain uses and their meaning. A **shape** checks the data a particular application needs. A **memory algorithm** decides how evidence changes the answer. For example, “PDX also works” and “PDX instead of SEA” can describe the same desired flight from PDX. Only the second message gives a reason to stop offering SEA. A constraint on the number of airports cannot make that decision.
 
-```yaml
-name: travel
-version: "1"
-entities:
-  Person:
-    properties:
-      name: string
-  Airport:
-    properties:
-      code: string
-relationships:
-  departure_airport:
-    from: Person
-    to: Airport
-    temporal: true
-    qualifiers:
-      task_id: string
+### Use an existing vocabulary
+
+Represent an interpretation as an [RDF graph](https://www.w3.org/TR/rdf11-concepts/). Use the published identifiers of the selected domain vocabulary. A customer can supply an existing [RDFS vocabulary](https://www.w3.org/TR/rdf-schema/) or [OWL ontology](https://www.w3.org/TR/owl2-syntax/#Ontologies) without translating its classes and properties into a Blackbox schema. Use the same identifiers in graph data, type filters and read results. When a term is missing, preserve the source for review. A domain owner can publish a new vocabulary version without changing the storage protocol.
+
+A profile pins the vocabulary release or version IRI, the exact artifacts and the validation shapes. Record the extraction and resolution versions separately. Changing any of these creates a new build over the same evidence. Existing revisions keep their original meanings.
+
+The travel example uses [Schema.org 30.1](https://schema.org/version/30.1/schemaorg-current-https.ttl). In message `e2` the traveler wants a flight departing from PDX. [WantAction](https://schema.org/WantAction) expresses that desire. [departureAirport](https://schema.org/departureAirport) belongs to the desired flight. This evidence says nothing about whether a booking succeeded.
+
+The following [TriG](https://www.w3.org/TR/trig/) dataset shows the result of publishing one interpretation. Blackbox uses the name of an [RDF named graph](https://www.w3.org/TR/rdf11-concepts/#section-dataset) to identify one immutable claim revision. The default graph uses [PROV-O](https://www.w3.org/TR/prov-o/) to link that revision to its source and the activity that produced it. All `ex:` names identify instances. Every class and property comes from a published vocabulary.
+
+```trig
+@prefix ex:   <https://example.org/workspaces/demo/> .
+@prefix s:    <https://schema.org/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+
+ex:claim-17-r1 {
+  ex:request-2 a s:WantAction ;
+      s:agent ex:traveler-7 ;
+      s:object ex:desired-flight-2 .
+  ex:traveler-7 a s:Person .
+  ex:desired-flight-2 a s:Flight ; s:departureAirport ex:PDX .
+  ex:PDX a s:Airport ; s:iataCode "PDX" .
+}
+
+ex:claim-17-r1 a prov:Entity ;
+    prov:wasDerivedFrom ex:e2 ;
+    prov:wasGeneratedBy ex:run-8 .
+ex:e2 a prov:Entity .
+ex:run-8 a prov:Activity ; prov:used ex:e2 .
 ```
 
-Validate packages against a versioned schema. Namespace types by ontology. Permit adapters for typed SDK models, JSON Schema and RDF/OWL. Keep provider-specific data alongside common fields. A plugin can propose new types in a separate version. Existing claims retain their original interpretation.
+The graph describes **what** was requested. The application supplies **where it applies**. Blackbox binds the authenticated workspace and checks the actor and task from the authorized observation. TheLake stores that scope with the revision. In this case `e2` carries `sp.task.id=trip-42`. The restriction travels with every result and export. A graph alone cannot authorize a read or turn a trip request into a default. The writer assigns revision and source references and rejects attempts by a model to change scope.
 
-```yaml
-profiles:
-  simple:
-    retriever: builtin.fulltext@1
-  travel@2:
-    ontology: travel@1
-    extractor: message-facts@3
-    resolver: temporal@2
-    indexer: hybrid@1
-    retriever: scoped@2
-  experiment:
-    provider: external-memory@1
+### Validate a request
+
+This [SHACL](https://www.w3.org/TR/shacl/) shape, written in [Turtle](https://www.w3.org/TR/turtle/), applies to the named graph above. The travel profile requires one departure airport per proposed flight. A traveler can express several preferences in separate requests. Validation checks the explicit triples without requiring an OWL reasoner.
+
+```turtle
+@prefix s:  <https://schema.org/> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+[] a sh:NodeShape ;
+   sh:targetClass s:WantAction ;
+   sh:property [
+       sh:path s:agent ; sh:class s:Person ;
+       sh:minCount 1 ; sh:maxCount 1
+   ] ;
+   sh:property [
+       sh:path s:object ; sh:class s:Flight ;
+       sh:minCount 1 ; sh:maxCount 1 ;
+       sh:node [
+           sh:property [
+               sh:path s:departureAirport ; sh:class s:Airport ;
+               sh:minCount 1 ; sh:maxCount 1
+           ]
+       ]
+   ] .
 ```
 
-The package names illustrate configuration. Pin the exact versions used by each run. A caller can compare `simple`, `travel@2` and `experiment` over the same evidence snapshot without changing producers.
+Require a request as the validation target before accepting a travel candidate. An empty graph would otherwise pass without checking any request. Two airports on the **same flight** produce a violation. Two valid requests from the **same traveler** pass.
 
-| Plugin | Input | Output |
+The writer checks scope independently of SHACL. A different traveler could satisfy the shape and still be unauthorized. For invalid output, preserve the source, record a failed validation against the input and build, and publish no claim. Advance past a permanent failure only when the rejection is durably recorded and visible in the build report. This lets later observations proceed. A transient processor failure leaves the checkpoint unchanged for retry.
+
+### Decide which claims apply
+
+The resolver considers the message, its scope, the extracted graph and earlier supported claims. Record the evidence for each decision, including which earlier revision a correction supersedes. Preserve unresolved alternatives when the evidence is ambiguous. Resolve scope and corrections before ranking or applying a token budget.
+
+Each row starts independently with `e1`, “I prefer flights from SEA.” These are decisions of the example travel profile.
+
+| Later evidence | Expected recall |
+| --- | --- |
+| “PDX also works.” | SEA and PDX, each with its own evidence. |
+| “Use PDX instead of SEA.” | PDX. An authorized read before the correction still returns SEA. |
+| “Use PDX for trip 42 only.” | PDX for trip 42 and SEA elsewhere. |
+| “I used to prefer PDX.” | No new current preference. The statement alone gives no exact dates. |
+| “I no longer have a preference.” | No current preference. The messages remain in history. |
+| A second message independently confirms SEA. | One SEA answer with both sources. Removing either source leaves the other. |
+
+**Withdrawing a preference** is new evidence about what the traveler wants. **Retracting a source** invalidates evidence. If the sole source for “instead” is retracted, its effect on SEA also loses support. The travel profile returns SEA again, provided `e1` remains eligible. Other profiles must declare their own conflict policy.
+
+Keep independent derivations separate. A conclusion requiring two sources loses that derivation if either source disappears. A second, independent derivation can still support the conclusion. Record inputs used only for context separately from supporting evidence. When an inference actually consumes a revision, record the inference activity's `prov:used` link to that revision. A search hit alone does not establish use.
+
+### Publish and replay
+
+| Responsibility | Input | Output |
 | --- | --- | --- |
-| Extractor | Observations plus optional ontology | Candidate entities and claims with evidence references |
-| Resolver | Candidates and existing revisions | Identity links, scoped exceptions, corrections and withdrawals |
-| Indexer | Committed evidence or claim changes | Rebuildable search, vector or adjacency index |
-| Retriever | Authorized scope, query, filters and budget | Ranked, source-linked records and freshness metadata |
+| Extractor | Authorized observations and pinned vocabulary | Candidate RDF graphs and source references |
+| Resolver | Valid candidates, messages and relevant existing revisions | Supported conclusions and decisions about their applicability |
+| TheLake writer | Authorized, validated results and expected checkpoint | Immutable revisions, provenance and a new checkpoint in one transaction |
+| Indexer and retriever | Committed revisions and authorized query scope | Rebuildable search structures and ranked, source-linked results |
 
-A provider can implement all four stages behind one adapter. Keep model execution outside the ingest process. Workers may run locally or remotely and communicate through a versioned change feed and publication contract.
+The source-only profile reads messages directly. For semantic recall, a provider can implement extraction, resolution and retrieval together. Keep inference outside ingestion and storage transactions. An adapter may use operations such as `set` internally. The shared contract describes evidence and interpretations, so a new provider can preserve multiple values without learning a Blackbox mutation language.
 
-```python
-for batch in bb.changes(consumer="travel-v2", after=checkpoint):
-    results = pipeline.derive(batch.events)
-    bb.publish(consumer="travel-v2", results=results,
-               expected_checkpoint=batch.start, checkpoint=batch.end)
-```
+Read observations by commit position, including late arrivals. Keep a checkpoint per workspace, build and input stream. Deduplicate retries by input and output identity and compare the expected checkpoint at publication. Publish an external search generation only after it is complete, by committing its reference with the checkpoint. Crashes leave the prior generation readable subject to current access and retention rules.
 
-Read in commit order, including late arrivals and retractions. Scope checkpoints by workspace, pipeline version and input stream. Default to source events as input to prevent feedback loops. Deduplicate publication by batch and output identity. Atomically publish results and advance the checkpoint. For external indexes, build an immutable generation first and publish its reference with the checkpoint. A crash before publication leaves the old generation readable. Reprocessing into a new version must leave the prior version available for comparison.
+When a source is retracted, immediately exclude affected results from reads and caches, including historical and vector reads. Recompute dependent decisions from remaining eligible evidence in commit order. Mark unaffected results `stale` or return `not_ready` until repair finishes. Compare live processing with a rebuild using the same recorded extractions and resolver version. Replaying stored decisions must respect their evidence dependencies. Calling a model again creates a separate derivation.
 
-## Physical storage and compatibility
+## Storage and framework compatibility
 
-Keep [TheLake's time-bounded trace layout](https://github.com/softprobe/thelake/blob/30062b5f856c02d582af00fb52f140bbd9aae07b/docs/architecture/event-time-layout.md). A session index maps positions to bounded source windows. Maintain separate access paths for frequently queried entities and relationships. A current preference may originate years before the active visit.
+Preserve [TheLake's time-bounded trace layout](https://github.com/softprobe/thelake/blob/30062b5f856c02d582af00fb52f140bbd9aae07b/docs/architecture/event-time-layout.md). A session index maps committed positions to bounded source windows. A current preference may come from years before the active visit. Keep direct access to its revision and source references. SQLite and PostgreSQL can store RDF terms, graph membership and provenance alongside application metadata. The design requires no separate graph service.
 
 | Logical data | Required identity and access |
 | --- | --- |
-| Original traces, logs and scores | Workspace, event or span identity, source time and session |
-| Session items | Workspace, session, committed position, event ID and source reference |
-| Entities and assertions | Profile version, entity ID, typed predicate, entity or literal value, qualifiers, validity interval and recorded revision |
-| Evidence links and derivations | Claim revision, source references, generating run, model and ontology versions. Support reverse lookup for corrections. |
-| Checkpoints and index generations | Consumer, input stream, committed cursor and active generation |
+| Observations and session items | Workspace, stable ID, actor, task, session, commit position, source time and trace reference |
+| Claim revisions | Workspace, build, graph name, bound scope, RDF triples, applicability interval when known and recorded position |
+| Derivations and decisions | Source and revision references in both directions, generating activity, vocabulary, shapes, model and resolver versions |
+| Checkpoints and search generations | Workspace, build, input stream, committed cursor and active generation |
 
-For example, the semantic record behind the travel result might look like this.
-
-```json
-{
-  "id": "claim-17-r1",
-  "subject": "person:traveler-7",
-  "predicate": "travel.departure_airport",
-  "object": {"entity": "airport:PDX"},
-  "qualifiers": {"task_id": "trip-42"},
-  "valid_from": "2026-12-15T11:00:00Z",
-  "valid_until": null,
-  "recorded_at": "2026-12-15T11:00:02Z",
-  "ontology": "travel@1",
-  "derivation": "travel@2/run-8",
-  "evidence": ["e2"]
-}
-```
-
-The task qualifier limits the exception even when its end date is unknown. Corrections append revisions. Distinguish a one-trip exception from a change to the usual airport. Record deletions and invalidate affected derived results and caches. A replay must honor the same workspace and retention rules. [W3C PROV-O](https://www.w3.org/TR/prov-o/) supplies vocabulary for derivations and revisions. [GraphRAG's output tables](https://microsoft.github.io/graphrag/index/outputs/) illustrate keeping source references alongside derived entities.
-
-Framework adapters translate native lifecycle operations. An [OpenAI session](https://openai.github.io/openai-agents-python/ref/memory/session/) needs ordered reads, batch append, pop and clear. A [LangGraph store and checkpointer](https://docs.langchain.com/oss/python/langgraph/persistence) handle different state and recovery contracts. Google ADK separates session and memory services. Hermes can consume recall through a memory provider. MCP clients can use the three reads directly. Advertise each adapter only after testing its native contract, including retries, interruption and restart.
+Framework adapters translate native lifecycle operations. An [OpenAI session](https://openai.github.io/openai-agents-python/ref/memory/session/) needs ordered reads, batch append, pop and clear. A [LangGraph store and checkpointer](https://docs.langchain.com/oss/python/langgraph/persistence) handle different state and recovery contracts. For example, an OpenAI session may supply `e1` and a LangGraph application may supply `e2`. With the same authorized traveler and workspace, both can recall the trip exception through MCP. Each framework retains its own recovery state. Test retries, interruption and restart against the native contract before advertising an adapter.
 
 ## Delivery sequence and acceptance tests
 
 1. **History and evidence.** Normalize two independent framework exports. Verify [OTLP success and partial-success responses](https://opentelemetry.io/docs/specs/otlp/), native event names, stable IDs and lossless content. Exercise immediate first read, duplicate export, conflicting retry, concurrent append, crash after commit and paging past 1,000 unrelated tool spans. Confirm a missing receipt never becomes confirmed speech.
 2. **Source retrieval.** Ship the three reads with the simple profile and equivalent MCP results. Replay the two-trip example with a second traveler. Check scope, exact source references, page stability, token limits, late events and stale indexes on SQLite and both [PostgreSQL workspace configurations](../README.md#verification).
-3. **Plugins and provenance.** Compare a declarative ontology pipeline and an external provider against the same raw baseline. Interrupt a worker before and after publication, rebuild an index, retract a source and replay a historical decision. Require stable old revisions, no duplicate claims and no ingestion changes when switching profiles.
+3. **Ontology and validation.** Parse the TriG dataset and validate the named graph with the Turtle shapes. Reject a missing departure, a second airport on one flight and a non-airport. Separately reject a valid graph for an unauthorized actor. Follow invalid output with a valid request from another traveler and verify that processing continues. Accept two independent valid requests. Exercise every row in [the travel cases](#decide-which-claims-apply).
+4. **Evidence and replay.** Retract the correction before processing, after publication and before rebuilding. Require identical visible answers and sources for all three schedules, including when another source survives. Verify a withdrawal preserves history. The original inference must still identify the exact revision used, subject to access and retention.
+5. **Independent changes.** Hold extraction and resolution fixed while changing the vocabulary version, then hold the vocabulary fixed while switching processors. Compare each build with source-only recall. Interrupt publication and retry. Require stable prior revisions, no duplicate claims and unchanged producers.
 
 Measure time from commit to first visible message, p95 retrieval latency, indexing lag, evidence recall, incorrect attribution, task completion and model cost per profile. Keep the retrieval budget, evidence cutoff and answering model fixed when comparing algorithms. A faster query that loses the exception fails the travel example.

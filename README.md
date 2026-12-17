@@ -119,4 +119,4 @@ For a candidate branch, run `gh workflow run release.yml --ref feat/rc`. The [na
 
 ## Design proposals
 
-[Agent storage in Blackbox](docs/agent-storage.md) proposes a shared history and recall API over OpenTelemetry evidence, with replaceable ontologies and memory algorithms. The proposal is open for review.
+[Agent storage in Blackbox](docs/agent-storage.md) describes how agents could resume conversations, recall preferences and trace them to OpenTelemetry evidence. The proposal uses published ontologies, SHACL validation and independently versioned memory algorithms.
