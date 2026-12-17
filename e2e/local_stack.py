@@ -309,7 +309,13 @@ class LocalBlackboxStack:
             raise RuntimeError("\n".join(failures))
 
 
-def start_local_blackbox_stack(*, storage_mode: str, image: str) -> LocalBlackboxStack:
+def start_local_blackbox_stack(
+    *,
+    storage_mode: str,
+    image: str,
+    extra_environment: dict[str, str] | None = None,
+    explorer_port: int | None = None,
+) -> LocalBlackboxStack:
     """Start a fresh SQLite or PostgreSQL Blackbox instance on a dedicated network."""
     backend, _ = parse_storage_mode(storage_mode)
     project = f"blackbox-e2e-{uuid.uuid4().hex[:12]}"
@@ -361,6 +367,7 @@ def start_local_blackbox_stack(*, storage_mode: str, image: str) -> LocalBlackbo
         }
         if postgres_url:
             container_env["GATEWAY_DATABASE_URL"] = postgres_url
+        container_env.update(extra_environment or {})
 
         mounts = []
         for name in ("ducklake-data", "ingest-cache", "sqlite-db") if backend == "sqlite" else ("ducklake-data", "ingest-cache"):
@@ -370,7 +377,8 @@ def start_local_blackbox_stack(*, storage_mode: str, image: str) -> LocalBlackbo
         env_args = [arg for key in container_env for arg in ("-e", key)]
         _start_container(
             stack.server_container, "--network", stack.network,
-            "-p", f"127.0.0.1::{EXPLORER_PORT}", "-p", f"127.0.0.1::{THELAKE_PORT}",
+            "-p", f"127.0.0.1:{explorer_port or ''}:{EXPLORER_PORT}",
+            "-p", f"127.0.0.1::{THELAKE_PORT}",
             "-u", f"{os.getuid()}:{os.getgid()}",
             "-v", f"{cfg_path}:/work/config.yaml:ro", *mounts, *env_args,
             "--entrypoint", "blackbox", image, "serve",
@@ -378,9 +386,10 @@ def start_local_blackbox_stack(*, storage_mode: str, image: str) -> LocalBlackbo
         )
         stack.wait_for_ready()
         _wait_for_http(stack.explorer_url, container=stack.server_container, timeout=30)
-        stack.workspace_id, stack.agent_id, stack.agent_api_key = provision_workspace(
-            explorer_url=stack.explorer_url,
-        )
+        if container_env["AUTH_MODE"] == "local":
+            stack.workspace_id, stack.agent_id, stack.agent_api_key = provision_workspace(
+                explorer_url=stack.explorer_url,
+            )
         return stack
     except BaseException as exc:
         details = f"{storage_mode} startup failed: {exc}"
