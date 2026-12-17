@@ -76,7 +76,7 @@ Services use ClusterIP. The default `auth.mode: local` gives anyone who can reac
 
 ## Existing hosted deployments
 
-The chart takes a Kubernetes service account name in `serviceAccountName` and existing volumes and mounts in `extraVolumes` and `extraVolumeMounts`. Mount a retained policy uploads claim and set `POLICY_SOURCE_UPLOAD_DIR` in `extraEnv` to keep policy attachments across upgrades. With a single replica and a single-writer volume, set `roles.all.strategy: Recreate`. Put deployment-specific URLs and integration settings in `extraEnv`. Use Secret key references for credentials, or list the keys to import from `auth.existingSecret` with `auth.secretKeys`.
+The chart takes a Kubernetes service account name in `serviceAccountName` and existing volumes and mounts in `extraVolumes` and `extraVolumeMounts`. Those mounts are added to every role unless `extraVolumeRoles` lists the roles that should receive them. Use that for a ReadWriteOnce claim, and set it to `query` when only workspace administration needs the claim. Mount a retained policy uploads claim and set `POLICY_SOURCE_UPLOAD_DIR` in `extraEnv` to keep policy attachments across upgrades. With a single replica and a single-writer volume, set `roles.all.strategy: Recreate`. Put deployment-specific URLs and integration settings in `extraEnv`. Use Secret key references for credentials, or list the keys to import from `auth.existingSecret` with `auth.secretKeys`.
 
 The main HTTP port is 8090. Set `listeners.unified` and `listeners.thelake` to keep those additional HTTP listeners on specific ports. Enable `listeners.otlpGrpc` for OTLP/gRPC on port 4317 in the combined or ingest workload. Existing Ingresses can forward to the chart Service's `http`, `unified`, or `thelake` named ports.
 
