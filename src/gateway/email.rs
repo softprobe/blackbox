@@ -40,17 +40,17 @@ pub struct InviteEmailInput {
     pub token: String,
 }
 
-pub(super) struct InviteTrace<'a> {
-    state: &'a GatewayAppState,
+pub(super) struct InviteTrace {
+    thelake: softprobe_runtime::api::AppState,
     workspace_id: Uuid,
     trace_id: Vec<u8>,
     parent_span_id: Vec<u8>,
     baggage: Vec<String>,
 }
 
-impl<'a> InviteTrace<'a> {
+impl InviteTrace {
     pub(super) fn from_request(
-        state: &'a GatewayAppState,
+        state: &GatewayAppState,
         workspace_id: Uuid,
         headers: &HeaderMap,
     ) -> Option<Self> {
@@ -59,7 +59,7 @@ impl<'a> InviteTrace<'a> {
             return None;
         }
         Some(Self {
-            state,
+            thelake: state.thelake.clone(),
             workspace_id,
             trace_id: hex::decode(parent.trace_id).ok()?,
             parent_span_id: hex::decode(parent.parent_span_id).ok()?,
@@ -71,8 +71,15 @@ impl<'a> InviteTrace<'a> {
         })
     }
 
-    async fn record(&self, endpoint: &str, redacted_body: String, start: u64, status: Option<u16>) {
-        let Ok(mut url) = Url::parse(endpoint) else {
+    async fn record(
+        self,
+        endpoint: String,
+        redacted_body: String,
+        start: u64,
+        end: u64,
+        status: Option<u16>,
+    ) {
+        let Ok(mut url) = Url::parse(&endpoint) else {
             return;
         };
         let _ = url.set_username("");
@@ -98,13 +105,13 @@ impl<'a> InviteTrace<'a> {
             ));
         }
         let span = Span {
-            trace_id: self.trace_id.clone(),
+            trace_id: self.trace_id,
             span_id: rand::random::<[u8; 8]>().to_vec(),
-            parent_span_id: self.parent_span_id.clone(),
+            parent_span_id: self.parent_span_id,
             name: format!("POST {}", url.path()),
             kind: SpanKind::Client as i32,
             start_time_unix_nano: start,
-            end_time_unix_nano: unix_time_nanos(),
+            end_time_unix_nano: end,
             attributes,
             status: Some(Status {
                 code: if status.is_some_and(|code| (200..300).contains(&code)) {
@@ -141,7 +148,7 @@ impl<'a> InviteTrace<'a> {
             agent_name: None,
         };
         if let Err(error) = softprobe_runtime::api::ingest::process_traces_with_baggage(
-            self.state.thelake.clone(),
+            self.thelake,
             request,
             size,
             Some(auth),
@@ -233,7 +240,7 @@ pub(super) async fn send_invite_email(
     client: &Client,
     config: &GatewayConfig,
     input: &InviteEmailInput,
-    trace: Option<&InviteTrace<'_>>,
+    trace: Option<InviteTrace>,
 ) -> Result<(), String> {
     match config.invite_email_provider {
         InviteEmailProvider::Resend => send_resend_invite_email(client, config, input, trace).await,
@@ -247,7 +254,7 @@ async fn send_emailengine_invite_email(
     client: &Client,
     config: &GatewayConfig,
     input: &InviteEmailInput,
-    trace: Option<&InviteTrace<'_>>,
+    trace: Option<InviteTrace>,
 ) -> Result<(), String> {
     let api_url = config
         .emailengine_api_url
@@ -332,7 +339,7 @@ async fn send_resend_invite_email(
     client: &Client,
     config: &GatewayConfig,
     input: &InviteEmailInput,
-    trace: Option<&InviteTrace<'_>>,
+    trace: Option<InviteTrace>,
 ) -> Result<(), String> {
     let api_key = config
         .resend_api_key
@@ -403,7 +410,7 @@ async fn deliver_invite(
     endpoint: &str,
     credential: &str,
     request_body: String,
-    trace: Option<&InviteTrace<'_>>,
+    trace: Option<InviteTrace>,
 ) -> Result<(), String> {
     let redacted = redact_invite_body_for_telemetry(&request_body);
     tracing::info!(
@@ -426,7 +433,13 @@ async fn deliver_invite(
         .await;
     if let Some(trace) = trace {
         let status = response.as_ref().ok().map(|value| value.status().as_u16());
-        trace.record(endpoint, redacted, start, status).await;
+        tokio::spawn(trace.record(
+            endpoint.to_owned(),
+            redacted,
+            start,
+            unix_time_nanos(),
+            status,
+        ));
     }
 
     let resp =

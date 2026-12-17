@@ -355,7 +355,7 @@ async fn dispatch_invitation(
             role: role.to_string(),
             token,
         },
-        trace.as_ref(),
+        trace,
     )
     .await
     {
