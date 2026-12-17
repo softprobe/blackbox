@@ -1,11 +1,9 @@
 use crate::crypto::{random_urlsafe_token, sha256_hex};
-use crate::gateway::email::{
-    fetch_supabase_admin_user, send_invite_email, InviteEmailInput, InviteTrace,
-};
+use crate::gateway::email::{fetch_supabase_admin_user, send_invite_email, InviteEmailInput};
 use crate::gateway::middleware::{gateway_error, gateway_json, GatewayAppState, GatewayIdentity};
 use crate::gateway::repo::{AcceptInviteOutcome, CreateInviteOutcome, WorkspaceInviteRow};
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::Response;
 use axum::Json;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -272,7 +270,6 @@ async fn dispatch_invitation(
     role: &str,
     actor: &AdminContext,
     success_status: StatusCode,
-    headers: &HeaderMap,
 ) -> Response {
     let Some(repo) = state.repo() else {
         return gateway_error(
@@ -345,7 +342,6 @@ async fn dispatch_invitation(
         } => (workspace_name, invite),
     };
 
-    let trace = InviteTrace::from_request(state, workspace_id, headers);
     match send_invite_email(
         &state.gateway.http_client,
         &state.gateway.config,
@@ -355,7 +351,6 @@ async fn dispatch_invitation(
             role: role.to_string(),
             token,
         },
-        trace,
     )
     .await
     {
@@ -396,7 +391,6 @@ pub async fn create_workspace_invite_handler(
     State(state): State<GatewayAppState>,
     identity: GatewayIdentity,
     Path(raw_ws_id): Path<String>,
-    headers: HeaderMap,
     body: Result<Json<CreateInviteBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let Ok(workspace_id) = Uuid::parse_str(raw_ws_id.trim()) else {
@@ -433,7 +427,6 @@ pub async fn create_workspace_invite_handler(
         role,
         &admin,
         StatusCode::CREATED,
-        &headers,
     )
     .await
 }
@@ -442,7 +435,6 @@ pub async fn resend_workspace_invite_handler(
     State(state): State<GatewayAppState>,
     identity: GatewayIdentity,
     Path((raw_ws_id, raw_invite_id)): Path<(String, String)>,
-    headers: HeaderMap,
 ) -> Response {
     let (Ok(workspace_id), Ok(invite_id)) = (
         Uuid::parse_str(raw_ws_id.trim()),
@@ -486,7 +478,6 @@ pub async fn resend_workspace_invite_handler(
         &invite.role,
         &admin,
         StatusCode::OK,
-        &headers,
     )
     .await
 }

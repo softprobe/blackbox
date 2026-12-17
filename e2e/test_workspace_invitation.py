@@ -1,4 +1,4 @@
-"""Drive a hosted-auth invitation through Blackbox and its persisted trace."""
+"""Verify hosted-auth invitation delivery and membership through Blackbox."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import hmac
 import json
 import re
 import time
-from contextlib import closing
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -16,10 +15,9 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from clients import TheLakeClient
-from local_stack import E2E_DIR, _docker, start_local_blackbox_stack
+from local_stack import _docker, start_local_blackbox_stack
 from playwright.sync_api import expect, sync_playwright
-from runtime import browser_launch_options, find_free_port, prepare_web_record_bundle
+from runtime import browser_launch_options, find_free_port
 
 pytestmark = pytest.mark.e2e
 
@@ -203,7 +201,7 @@ def _sign_in(page, email):
     page.get_by_role("button", name="Continue", exact=True).click()
 
 
-def test_browser_accepts_invitation_and_reads_redacted_email_trace(invite_stack):
+def test_browser_accepts_delivered_invitation(invite_stack):
     stack, tokens, inbox = invite_stack
     base = stack.explorer_url
     with httpx.Client(
@@ -216,15 +214,6 @@ def test_browser_accepts_invitation_and_reads_redacted_email_trace(invite_stack)
         )
         workspace_id = workspace["id"]
         workspace_path = f"/api/workspaces/{workspace_id}"
-        keys = owner.get(f"{workspace_path}/ingestion-keys").raise_for_status().json()
-        key = (
-            owner.post(
-                f"{workspace_path}/ingestion-keys/{keys['defaultKeyId']}/reveal",
-                json={},
-            )
-            .raise_for_status()
-            .json()["ingestionKey"]
-        )
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(**browser_launch_options())
@@ -235,22 +224,6 @@ def test_browser_accepts_invitation_and_reads_redacted_email_trace(invite_stack)
         expect(
             owner_page.get_by_role("button", name="Members", exact=True)
         ).to_be_visible(timeout=30_000)
-
-        bundle = prepare_web_record_bundle(E2E_DIR / ".cache" / "web-record")
-        options = {
-            "ingestionKey": key,
-            "otlp": {
-                "tracesEndpoint": f"{stack.direct_thelake_url}/v1/traces",
-                "protocol": "http/protobuf",
-            },
-            "serviceName": "explorer-invite-browser",
-            "maskAllInputs": True,
-        }
-        owner_page.evaluate(
-            f"() => {{ const softprobeOptions = {json.dumps(options)}; {bundle.read_text()} }}"
-        )
-        owner_page.wait_for_function("window.__softprobeSession?.sessionId")
-        session_id = owner_page.evaluate("window.__softprobeSession.sessionId")
 
         owner_page.get_by_role("button", name="Members", exact=True).click()
         owner_page.get_by_label("Email address").fill(INVITEE)
@@ -264,16 +237,12 @@ def test_browser_accepts_invitation_and_reads_redacted_email_trace(invite_stack)
             f"Invitation email sent to {INVITEE}."
         )
         expect(owner_page.get_by_role("button", name="Revoke")).to_be_visible()
-        _, trace_id, parent_id, _ = sent.value.request.all_headers()[
-            "traceparent"
-        ].split("-")
         assert len(inbox) == 1
         delivered = inbox[0]
         assert delivered["to"] == [{"address": INVITEE}]
         match = re.search(r'href="([^"]+/invite/[A-Za-z0-9_-]+)"', delivered["html"])
         assert match
         link = match[1]
-        token = urlsplit(link).path.rsplit("/", 1)[-1]
         assert link.startswith(f"{base}/invite/") and link in delivered["text"]
 
         invitee_context = browser.new_context(permissions=["local-network-access"])
@@ -303,40 +272,4 @@ def test_browser_accepts_invitation_and_reads_redacted_email_trace(invite_stack)
             "already an active workspace member"
         )
         assert len(inbox) == 1
-        _, rejected_trace_id, rejected_parent_id, _ = (
-            rejected.value.request.all_headers()["traceparent"].split("-")
-        )
-
-        with closing(TheLakeClient(stack.direct_thelake_url, tokens[OWNER])) as lake:
-            lake.poll_session_spans(
-                session_id,
-                predicate=lambda spans: (
-                    {parent_id, rejected_parent_id}.issubset(
-                        {span["span_id"] for span in spans}
-                    )
-                    and any(
-                        span["trace_id"] == trace_id
-                        and span["name"] == f"POST {RELAY_PATH}"
-                        for span in spans
-                    )
-                ),
-            )
-            recorded = lake.get_trace_details(trace_id)["spans"]
-            rejected_spans = lake.get_trace_details(rejected_trace_id)["spans"]
-        assert not any(span["name"] == f"POST {RELAY_PATH}" for span in rejected_spans)
-        assert any(
-            span["span_id"] == parent_id
-            and span["service_name"] == "explorer-invite-browser"
-            for span in recorded
-        )
-        [relay] = [span for span in recorded if span["name"] == f"POST {RELAY_PATH}"]
-        assert relay["parent_span_id"] == parent_id and relay["span_kind"] == "CLIENT"
-        assert int(relay["attributes"]["http.response.status_code"]) == 200
-        assert token not in json.dumps(relay) and RELAY_KEY not in json.dumps(relay)
-        captured = json.loads(relay["attributes"]["http.request.body.content"])
-        assert captured["to"] == delivered["to"]
-        assert captured["subject"] == delivered["subject"]
-        assert all(
-            "/invite/[REDACTED]" in captured[field] for field in ("text", "html")
-        )
         browser.close()
