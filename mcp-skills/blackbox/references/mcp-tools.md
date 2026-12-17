@@ -18,6 +18,11 @@ Use `tools/list` to discover the tools available to your workspace at `https://e
   - Optional: `limit` (integer, default 200)
 - `get_session_spans`
   - Required: `session_id` (string)
+  - Omits screen recordings
+- `get_session_ui_recording`
+  - Required: `session_id` (string)
+  - Optional: `limit` (integer `1..200`, default 50)
+  - Returns the browser screen recording for that session (`batches` and `events`). A screen recording is not a span or a trace.
 - `get_session_semantic_actions`
   - Required: `session_id` (string)
   - Optional: `include_passive` (boolean, default `false`), `format` (`"text"` | `"json"`, default `"text"`)
@@ -28,6 +33,7 @@ Use `tools/list` to discover the tools available to your workspace at `https://e
 - `search_spans`
   - Required: `from_time` (ISO-8601 UTC), `to_time` (ISO-8601 UTC)
   - Optional: `session_id` (string), `trace_id` (string), `span_types` (comma-separated string), `model_name` (string), `user_id` (string), `limit` (integer), `cursor` (string)
+  - Omits screen recordings. Use `get_session_ui_recording` for the browser recording.
   - The Blackbox server's MCP endpoint also accepts `name` (exact stored span name), `service` (exact service name), and `status` (`unset`, `ok`, or `error`). Pass the same filters when following a cursor.
 - `get_span`
   - Required: `span_id` (string)

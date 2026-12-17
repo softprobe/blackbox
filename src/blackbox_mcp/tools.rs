@@ -51,8 +51,9 @@ fn blackbox_tool_defs() -> Vec<Value> {
             tool_def("select_workspace", "Switch the active workspace for subsequent tool calls.", json!({"type":"object","properties":{"workspace_id":{"type":"string"}},"required":["workspace_id"],"additionalProperties":false}), false, false, true, false),
             tool_def("search_sessions", "Search recorded Blackbox sessions within a bounded UTC time window.", json!({"type":"object","properties":{"from_time":{"type":"string"},"to_time":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"agent_name":{"type":"string"},"model_name":{"type":"string"},"user_id":{"type":"string"},"has_errors":{"type":"boolean"},"order_by":{"type":"string","enum":["start_time","error_count","duration","total_tokens","total_cost"]},"order":{"type":"string","enum":["asc","desc"]},"service":{"type":"string"},"agent_id":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
             tool_def("get_session", "Get summary and details for a recorded Blackbox session_id.", json!({"type":"object","properties":{"session_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"include_spans":{"type":"boolean"},"workspace_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}), true, false, true, false),
-            tool_def("get_session_spans", "List spans belonging to session_id with HTTP body coalescing and normalized titles.", json!({"type":"object","properties":{"session_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"service":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200},"cursor":{"type":"string"},"workspace_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}), true, false, true, false),
-            tool_def("search_spans", "Search spans across the active workspace within a bounded UTC time window.", json!({"type":"object","properties":{"from_time":{"type":"string"},"to_time":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"service":{"type":"string","description":"Exact service name"},"session_id":{"type":"string"},"trace_id":{"type":"string"},"span_types":{"type":"string"},"span_type":{"type":"string"},"model_name":{"type":"string"},"user_id":{"type":"string"},"name":{"type":"string","description":"Exact stored span name"},"status":{"type":"string","description":"OTLP status: unset, ok, or error"},"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
+            tool_def("get_session_spans", "List spans belonging to session_id with HTTP body coalescing and normalized titles. Omits screen recordings.", json!({"type":"object","properties":{"session_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"service":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200},"cursor":{"type":"string"},"workspace_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}), true, false, true, false),
+            tool_def("get_session_ui_recording", "Read the browser screen recording for session_id. Returns playback batches and events. A screen recording is not a span or a trace.", json!({"type":"object","properties":{"session_id":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200},"workspace_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}), true, false, true, false),
+            tool_def("search_spans", "Search spans across the active workspace within a bounded UTC time window. Omits screen recordings.", json!({"type":"object","properties":{"from_time":{"type":"string"},"to_time":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"service":{"type":"string","description":"Exact service name"},"session_id":{"type":"string"},"trace_id":{"type":"string"},"span_types":{"type":"string"},"span_type":{"type":"string"},"model_name":{"type":"string"},"user_id":{"type":"string"},"name":{"type":"string","description":"Exact stored span name"},"status":{"type":"string","description":"OTLP status: unset, ok, or error"},"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
             tool_def("get_span", "Fetch full attributes, input, output, and coalesced HTTP body payloads for one span_id.", json!({"type":"object","properties":{"span_id":{"type":"string"},"session_id":{"type":"string"},"trace_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"workspace_id":{"type":"string"}},"required":["span_id"],"additionalProperties":false}), true, false, true, false),
             tool_def("search_traces", "Search traces via Tempo TraceQL filters and time range. Replay traces are excluded by default.", json!({"type":"object","properties":{"query":{"type":"string"},"include_replay":{"type":"boolean","description":"Include Arex replay alongside recorded traffic."},"from_time":{"type":"string"},"to_time":{"type":"string"},"min_duration":{"type":"string"},"max_duration":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"start":{"type":"string"},"end":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
             tool_def("list_trace_tags", "List available trace search tag names.", json!({"type":"object","properties":{"from_time":{"type":"string"},"to_time":{"type":"string"},"start":{"type":"string"},"end":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
@@ -1205,6 +1206,22 @@ pub async fn execute_mcp_tool(
             }
             (ok, body)
         }
+        "get_session_ui_recording" => {
+            let Some(sid) = args.get("session_id").and_then(Value::as_str) else {
+                return invalid_arg("session_id is required");
+            };
+            if !is_valid_safe_telemetry_id(sid) {
+                return invalid_arg("Invalid session_id");
+            }
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(50)
+                .clamp(1, 200);
+            let path = format!("/v1/sessions/{}/recording?limit={limit}", enc(sid));
+            let (ok, _, body) = thelake_query_call(state, ctx, Method::GET, &path, None).await;
+            (ok, body)
+        }
         "search_spans" => {
             let from_arg = args
                 .get("from_time")
@@ -2106,6 +2123,7 @@ mod tests {
         "search_sessions",
         "get_session",
         "get_session_spans",
+        "get_session_ui_recording",
         "search_spans",
         "get_span",
         "search_traces",
@@ -2142,13 +2160,13 @@ mod tests {
     }
 
     #[test]
-    fn mcp_tools_list_exposes_exactly_25_blackbox_tools_without_arex_federation() {
+    fn mcp_tools_list_exposes_blackbox_tools_without_arex_federation() {
         let list = mcp_tools_list();
         let tools = list
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools array");
-        assert_eq!(tools.len(), 25);
+        assert_eq!(tools.len(), 26);
         for t in tools {
             let name = t.get("name").and_then(Value::as_str).unwrap_or("");
             assert!(
@@ -2293,7 +2311,7 @@ mod tests {
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
             .collect();
-        assert_eq!(names.len(), 15);
+        assert_eq!(names.len(), 16);
         for omitted in [
             "list_workspaces",
             "select_workspace",
@@ -2308,7 +2326,13 @@ mod tests {
         ] {
             assert!(!names.contains(&omitted), "unexpected cloud tool {omitted}");
         }
-        for retained in ["whoami", "search_sessions", "get_trace", "logs_by_session"] {
+        for retained in [
+            "whoami",
+            "search_sessions",
+            "get_trace",
+            "get_session_ui_recording",
+            "logs_by_session",
+        ] {
             assert!(names.contains(&retained), "missing local tool {retained}");
         }
     }

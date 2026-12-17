@@ -1,7 +1,7 @@
 /**
  * Web session replay pane — rrweb-player ported from softprobe/dashboard
  * `SessionDetailsModal` (main). Loads batches from thelake
- * `GET /v1/llm/sessions/{id}/recording`.
+ * `GET /v1/sessions/{id}/recording`.
  *
  * Scales the recording to the pane width (and available height) so the
  * session viewport is not clipped inside a fixed box.

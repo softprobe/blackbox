@@ -17,7 +17,8 @@ If `blackbox` tools are unavailable, tell the user to add the server in their cl
 | Check auth and workspaces | `whoami`, `list_workspaces` | Run when auth or workspace context is unclear |
 | Switch active workspace | `select_workspace` | Call when the API returns `workspace_picker_required` |
 | Search sessions in a window | `search_sessions` | Requires UTC `from_time` and `to_time` |
-| Inspect one session | `get_session`, `get_session_spans` | Pass `session_id` |
+| Inspect one session | `get_session`, `get_session_spans` | Pass `session_id`. Span lists omit screen recordings |
+| Read the browser screen recording | `get_session_ui_recording` | Pass `session_id`. Playback batches and events, not spans or traces |
 | Read UI semantic action timeline | `get_session_semantic_actions` | Pass `session_id`; used by `ui-testing` |
 | Search spans in a window | `search_spans` | Requires UTC `from_time` and `to_time` |
 | Inspect one span | `get_span` | Pass `span_id`; optional `from`, `to`, `session_id` |

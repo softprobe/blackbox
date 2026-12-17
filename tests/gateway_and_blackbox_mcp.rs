@@ -1175,7 +1175,7 @@ async fn separated_listeners_gateway_crud_spk_ingest_and_blackbox_mcp_oauth() {
         .json()
         .await
         .unwrap();
-    assert_eq!(list_tools["result"]["tools"].as_array().unwrap().len(), 25);
+    assert_eq!(list_tools["result"]["tools"].as_array().unwrap().len(), 26);
 
     let whoami_res: Value = client
         .post(format!("{thelake_base}/mcp"))
