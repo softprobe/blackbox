@@ -11,11 +11,12 @@ Use `tools/list` to discover the tools available to your workspace at `https://e
 ## Sessions
 
 - `search_sessions`
-  - Required: `from_time` (ISO-8601 UTC), `to_time` (ISO-8601 UTC)
-  - Optional: `limit` (integer, default 50), `cursor` (string, supported when `order_by` is `start_time`), `agent_name` (string), `model_name` (string), `user_id` (string), `has_errors` (boolean), `order_by` (`start_time` | `error_count` | `duration` | `total_tokens` | `total_cost`), `order` (`asc` | `desc`)
+  - Required: `from_time` (ISO-8601 UTC), `to_time` (ISO-8601 UTC). `from` and `to` are aliases.
+  - Optional: `limit` (integer, default 50, max 100), `cursor` (string, supported when `order_by` is `start_time`), `agent_name` (string; `agent_id` is an alias), `model_name` (string), `user_id` (string), `has_errors` (boolean), `order_by` (`start_time` | `error_count` | `duration` | `total_tokens` | `total_cost`), `order` (`asc` | `desc`)
 - `get_session`
   - Required: `session_id` (string)
-  - Optional: `limit` (integer, default 200)
+  - Optional: `from` (ISO-8601 UTC), `to` (ISO-8601 UTC)
+  - There is no `limit` argument. When the session payload already includes spans, the result keeps those spans.
 - `get_session_spans`
   - Required: `session_id` (string)
   - Omits screen recordings

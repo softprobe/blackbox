@@ -33,6 +33,8 @@ If `blackbox` tools are unavailable, tell the user to add the server in their cl
 
 For full parameter schemas, defaults, and enum values, read [references/mcp-tools.md](references/mcp-tools.md).
 
+Hosted Explorer serves the 26 tools in the table. A local `blackbox up` server omits `list_workspaces`, `select_workspace`, the ingestion-key tools, `bootstrap_project`, and the Lisa tools. Calling one returns `not available in local mode`. That same server adds Arex replay tools, including `search_test_cases` and `run_replay`. `whoami` and the session, span, trace, and log tools work on both.
+
 ## Investigation workflow
 
 1. If workspace selection is required, call `list_workspaces` then `select_workspace`.

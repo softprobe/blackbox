@@ -74,7 +74,7 @@ pub fn get_mcp_prompt(name: &str, args: &Value) -> Result<Value, String> {
     }
 
     let mut lines = Vec::new();
-    lines.push("Start with MCP skill discovery via `skills/list`, then load `ui-testing` using `skills/get` or `resources/read` for `skill://ui-testing`.".to_string());
+    lines.push("Start with MCP skill discovery via `skills/list`, then load `ui-testing` using `skills/get` or `resources/read` for `skill://ui-testing/SKILL.md`.".to_string());
     lines.push(format!("Target platform: `{platform}`."));
     if let Some(u) = target_url {
         lines.push(format!("Target application URL: `{u}`."));
@@ -140,7 +140,7 @@ mod tests {
             .as_str()
             .expect("prompt text");
         assert!(text.contains("skills/list"));
-        assert!(text.contains("skill://ui-testing"));
+        assert!(text.contains("skill://ui-testing/SKILL.md"));
         assert!(text.contains("get_session_semantic_actions"));
         assert!(text.contains("sess-123"));
         assert!(text.contains("trace-456"));
