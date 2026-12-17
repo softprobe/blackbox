@@ -119,6 +119,7 @@ def test_mcp_queries_match_ingested_session(
         "search_sessions",
         "get_session",
         "get_session_spans",
+        "get_session_ui_recording",
         "search_spans",
         "search_traces",
         "get_trace",

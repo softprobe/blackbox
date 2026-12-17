@@ -1502,7 +1502,7 @@ mod tests {
             .as_array()
             .map(|t| t.len())
             .unwrap_or(0);
-        assert_eq!(tool_count, 25);
+        assert_eq!(tool_count, 26);
         eprintln!(
             "stateless tools/list ok count={tool_count} resultType={} ttlMs={}",
             tools["result"]["resultType"], tools["result"]["ttlMs"]
