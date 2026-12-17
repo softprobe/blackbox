@@ -297,3 +297,52 @@ def test_memory_restart_correction_withdrawal(
             original = upstream_source(ui, "visit-2", span)
             assert original["sp.event.id"] == source["event_id"]
             assert original["sp.event.content"] == text
+
+
+@pytest.mark.skipif(not LANGMEM, reason="requires live Vertex extraction")
+@pytest.mark.parametrize(
+    "engine",
+    ["sqlite"] + (["postgres"] if os.environ.get("MEMORY_TEST_POSTGRES") else []),
+)
+def test_live_rdf_alternative_after_restart(tmp_path, monkeypatch, engine):
+    monkeypatch.setenv("BLACKBOX_MEMORY_READ_TOKEN", "synthetic-reader")
+    monkeypatch.setenv("BLACKBOX_MEMORY_INGEST_TOKEN", "synthetic-writer")
+    monkeypatch.delenv("BLACKBOX_UPSTREAM_TOKEN", raising=False)
+    with blackbox(tmp_path) as (ui, upstream):
+        examples = Path(__file__).parents[1] / "examples"
+        config = yaml.safe_load((examples / "rdf.yaml").read_text())
+        config["workspace"] = uuid4().hex
+        config["upstream"] = upstream
+        config["database"] = (
+            os.environ["MEMORY_TEST_POSTGRES"]
+            if engine == "postgres"
+            else f"sqlite:///{tmp_path / 'rdf.db'}"
+        )
+        config["profiles"]["default"]["ontology"] = str(examples / "requests.yaml")
+        path = tmp_path / "config.yaml"
+        path.write_text(yaml.safe_dump(config))
+        with gateway(path) as client:
+            pos, _ = submit(
+                client, "first", "one", "I prefer flights from SEA.", "SEA", True
+            )
+            assert [r["value"] for r in recall(client, pos)] == ["SEA"]
+        with gateway(path) as client:
+            pos, span = submit(
+                client,
+                "second",
+                "two",
+                "PDX also works for departures. Keep SEA as an option.",
+                "PDX",
+                True,
+            )
+            items = recall(client, pos)
+            assert {r["value"] for r in items} == {"SEA", "PDX"}
+            hit = next(r for r in items if r["value"] == "PDX")
+            with Client(str(client.base_url), "synthetic-reader") as sdk:
+                data = sdk.get(hit["id"], USER, ["graph", "evidence"])
+            assert data["graph_iri"] == hit["graph_iri"]
+            assert "departureAirport" in data["graph"] and "PDX" in data["graph"]
+            assert (
+                data["sources"][0]["event_id"]
+                == upstream_source(ui, "second", span)["sp.event.id"]
+            )

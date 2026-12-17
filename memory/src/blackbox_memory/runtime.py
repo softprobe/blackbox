@@ -90,6 +90,10 @@ def extension(group, name):
 
 
 def processor(name):
+    if name == "rdf":
+        from .rdf_processor import RDFProcessor
+
+        return RDFProcessor
     if name == "attributes":
         return Attributes
     if name == "langmem":
@@ -123,6 +127,13 @@ class Runtime:
             )
             for name, spec in self.settings.profiles.items():
                 ontology = load_ontology((path.parent / spec.ontology).read_text())
+                rdf = ontology["specVersion"] == "blackbox.ontology.v2"
+                if (spec.processor == "rdf" and not rdf) or (
+                    rdf and spec.processor in {"attributes", "langmem"}
+                ):
+                    raise ValueError(
+                        "processor and ontology have incompatible contracts"
+                    )
                 if spec.processor == "attributes":
                     fields = spec.options.get("fields")
                     if not fields or set(fields) - ontology["relations"].keys():
@@ -145,7 +156,7 @@ class Runtime:
         build = self.builds[name]
         todo = self.store.missing_vectors(build, model.space, limit=1)
         if not todo:
-            return False
+            return self.store.publish_index(build, model.space)
         row = todo[0]
         self.store.embed(build, row.id, model.space, model.embed(row.content))
         return True

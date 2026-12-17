@@ -118,4 +118,20 @@ BLACKBOX_BIN="$(command -v blackbox)" BLACKBOX_LIVE_LANGMEM=1 BLACKBOX_LIVE_EMBE
 
 The live test starts real processes on ephemeral ports, restarts the gateway between visits, checks vector search, applies a withdrawal and verifies the old source against the Blackbox session API. Set `MEMORY_TEST_POSTGRES` to a disposable pgvector database to repeat on PostgreSQL. The default tests use synthetic data without cloud calls.
 
-This implementation covers a single-valued actor graph and one producing source per revision. General multi-source truth maintenance, arbitrary validity intervals, inference-time usage links, distributed replay from existing DuckLake files and Explorer graph navigation remain open in the [design](../docs/agent-storage.md).
+The original v1 processor covers a single-valued actor graph and one producing source per revision. General multi-source truth maintenance, arbitrary validity intervals, inference-time usage links, distributed replay from existing DuckLake files and Explorer graph navigation remain open in the [design](../docs/agent-storage.md).
+
+## RDF memory
+
+Use the RDF profiles under [examples](examples/) for graph-backed travel preferences and attributed conversation evidence. Install the Vertex extra for extraction. Each accepted preference is a Schema.org WantAction with one desired Flight and one Airport. Distinct requests can coexist. The writer validates evidence before publishing. Exact travel reads expose supported codes or a sourced withdrawal. Message recall preserves speaker and date, including explicitly labeled assistant output. A generated message alone never proves delivery or a user assertion.
+
+### Run the travel example
+
+Use the database and credentials from the gateway setup above. Start `blackbox-memory examples/rdf.yaml` against an empty workspace. When moving from a different active profile, wait for replay and activate the new build as described above. The processor uses Vertex AI with Application Default Credentials. Select [requests.yaml](examples/requests.yaml) for travel or [messages.yaml](examples/messages.yaml) for general conversations. These are constrained Schema.org profiles, installed from trusted local YAML and Turtle. The software does not fetch external vocabularies at runtime.
+
+- The request processor resolves unique SKOS labels and explicit IATA codes. It proposes separate [WantAction](https://schema.org/WantAction) graphs. One desired [Flight](https://schema.org/Flight) has one [Airport](https://schema.org/Airport). Several supported requests can coexist. A replacement changes only its task scope. Independent confirmations contribute distinct source IDs.
+- Use `recall` with `task_id` for the applicable set and `known_at` for a journal cutoff. Inspect `items` and `evidence`. A complete exact result includes `answer`. An explicit withdrawal returns empty items and identifies its source in `withdrawal`. An empty search alone does not establish a withdrawal.
+- The [Message](https://schema.org/Message) profile retains role, date and the original text. It selects verbatim mentions with types such as Person or Organization. Mentions with the same name remain separate until identity is established. The profile never promotes a generated answer into a user's preference. Confirmed history still requires a delivery receipt.
+- Request `include=graph` on `get` to retrieve the revision as TriG. TheLake assigns the graph name and evidence links. Use `runtime.store.rejections(build)` to inspect rejected inputs. Network errors retry without advancing the cursor.
+- The HTTP service retains two workspace credentials for trusted applications. It does not authenticate end users. Bind actor selection at the application boundary. TheLake's `reader(principal, delegate=...)` enforces current actor-level grants when embedding the store in an authenticated application.
+
+The [design and benchmark plan](https://github.com/softprobe/blackbox/blob/377b482ebec35718594f427a8c098734b79a29c1/docs/agent-storage.md#benchmark-plan) includes broader proposals. These two profiles do not implement arbitrary customer graph mappings, multi-premise reasoning or automatic replay from existing DuckLake files.
