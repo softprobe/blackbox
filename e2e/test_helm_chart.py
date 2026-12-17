@@ -67,3 +67,85 @@ def test_hosted_profile_reuses_catalog_and_kubernetes_credentials(tmp_path):
     assert config["ducklake"]["data_path"] == "gs://warehouse/existing/"
     assert config["ducklake"]["data_inlining_row_limit"] == 500
     assert "metadata_path" not in config["ducklake"]
+
+
+@pytest.mark.skipif(not shutil.which("helm"), reason="requires Helm")
+def test_split_mounts_extra_volumes_only_on_selected_roles(tmp_path):
+    values = {
+        "topology": "split",
+        "image": {"repository": "example.org/blackbox", "tag": "local"},
+        "catalog": {
+            "type": "postgres",
+            "existingSecret": "catalog",
+            "workspaceScope": "shared",
+        },
+        "storage": {
+            "type": "gcs", "bucket": "warehouse", "prefix": "existing",
+            "existingSecret": "credentials",
+        },
+        "extraVolumeRoles": ["query"],
+        "extraVolumes": [{"name": "policy", "persistentVolumeClaim": {"claimName": "uploads"}}],
+        "extraVolumeMounts": [{"name": "policy", "mountPath": "/policy"}],
+        "roles": {
+            "query": {"replicas": 1},
+            "ingest": {"replicas": 1},
+            "maintenance": {"replicas": 1},
+            "session-summary": {"replicas": 1},
+        },
+    }
+    values_file = tmp_path / "split.yaml"
+    values_file.write_text(yaml.safe_dump(values))
+    output = subprocess.check_output(
+        ["helm", "template", "blackbox", str(CHART), "-f", str(values_file)], text=True,
+    )
+    deployments = [item for item in yaml.safe_load_all(output) if item and item["kind"] == "Deployment"]
+    names = {item["metadata"]["name"] for item in deployments}
+    assert names == {"blackbox-query", "blackbox-ingest", "blackbox-maintenance", "blackbox-session-summary"}
+    for item in deployments:
+        volumes = item["spec"]["template"]["spec"].get("volumes", [])
+        mounted = any(volume.get("name") == "policy" for volume in volumes)
+        assert mounted is (item["metadata"]["name"] == "blackbox-query")
+
+
+@pytest.mark.skipif(not shutil.which("helm"), reason="requires Helm")
+def test_split_keeps_unscoped_extra_volumes_on_every_role(tmp_path):
+    values = {
+        "topology": "split",
+        "image": {"repository": "example.org/blackbox", "tag": "local"},
+        "catalog": {
+            "type": "postgres",
+            "existingSecret": "catalog",
+            "workspaceScope": "shared",
+        },
+        "storage": {
+            "type": "gcs", "bucket": "warehouse", "prefix": "existing",
+            "existingSecret": "credentials",
+        },
+        "extraVolumes": [
+            {"name": "policy", "roles": ["query"], "persistentVolumeClaim": {"claimName": "uploads"}},
+            {"name": "ca", "configMap": {"name": "supabase-ca"}},
+        ],
+        "extraVolumeMounts": [
+            {"name": "policy", "roles": ["query"], "mountPath": "/policy"},
+            {"name": "ca", "mountPath": "/ca", "readOnly": True},
+        ],
+        "roles": {
+            "query": {"replicas": 1},
+            "ingest": {"replicas": 1},
+            "maintenance": {"replicas": 1},
+            "session-summary": {"replicas": 1},
+        },
+    }
+    values_file = tmp_path / "split.yaml"
+    values_file.write_text(yaml.safe_dump(values))
+    output = subprocess.check_output(
+        ["helm", "template", "blackbox", str(CHART), "-f", str(values_file)], text=True,
+    )
+    deployments = [item for item in yaml.safe_load_all(output) if item and item["kind"] == "Deployment"]
+    for item in deployments:
+        volumes = item["spec"]["template"]["spec"].get("volumes", [])
+        names = {volume.get("name") for volume in volumes}
+        query = item["metadata"]["name"] == "blackbox-query"
+        assert ("policy" in names) is query
+        assert "ca" in names
+        assert all("roles" not in volume for volume in volumes)
