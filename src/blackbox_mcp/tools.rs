@@ -57,7 +57,7 @@ fn blackbox_tool_defs() -> Vec<Value> {
             tool_def("search_traces", "Search traces via Tempo TraceQL filters and time range. Replay traces are excluded by default.", json!({"type":"object","properties":{"query":{"type":"string"},"include_replay":{"type":"boolean","description":"Include Arex replay alongside recorded traffic."},"from_time":{"type":"string"},"to_time":{"type":"string"},"min_duration":{"type":"string"},"max_duration":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"start":{"type":"string"},"end":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
             tool_def("list_trace_tags", "List available trace search tag names.", json!({"type":"object","properties":{"from_time":{"type":"string"},"to_time":{"type":"string"},"start":{"type":"string"},"end":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
             tool_def("list_trace_tag_values", "List observed values for a specific trace search tag name.", json!({"type":"object","properties":{"tag":{"type":"string"},"from_time":{"type":"string"},"to_time":{"type":"string"},"start":{"type":"string"},"end":{"type":"string"},"workspace_id":{"type":"string"}},"required":["tag"],"additionalProperties":false}), true, false, true, false),
-            tool_def("get_trace", "Retrieve all spans in one trace_id with HTTP body spans coalesced.", json!({"type":"object","properties":{"trace_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"workspace_id":{"type":"string"}},"required":["trace_id"],"additionalProperties":false}), true, false, true, false),
+            tool_def("get_trace", "Retrieve spans for one trace_id with HTTP body spans coalesced.", json!({"type":"object","properties":{"trace_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"session_id":{"type":"string"},"limit":{"type":"integer","minimum":1},"cursor":{"type":"string"},"workspace_id":{"type":"string"}},"required":["trace_id"],"additionalProperties":false}), true, false, true, false),
             tool_def("logs_by_session", "Fetch OpenTelemetry logs correlated with session_id.", json!({"type":"object","properties":{"session_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":500},"workspace_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}), true, false, true, false),
             tool_def("logs_by_trace", "Fetch OpenTelemetry logs correlated with trace_id.", json!({"type":"object","properties":{"trace_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":500},"workspace_id":{"type":"string"}},"required":["trace_id"],"additionalProperties":false}), true, false, true, false),
             tool_def("list_services", "List observed service.name values in the selected Softprobe workspace.", json!({"type":"object","properties":{"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
@@ -1459,14 +1459,40 @@ pub async fn execute_mcp_tool(
             if !is_valid_safe_telemetry_id(tid) {
                 return invalid_arg("Invalid trace_id");
             }
-            let (ok, _, mut body) = thelake_query_call(
-                state,
-                ctx,
-                Method::GET,
-                &format!("/v1/traces/{}", enc(tid)),
-                None,
-            )
-            .await;
+            let session_id = args
+                .get("session_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            if session_id.is_some_and(|id| !is_valid_safe_telemetry_id(id)) {
+                return invalid_arg("Invalid session_id");
+            }
+            let mut path = format!("/v1/traces/{}", enc(tid));
+            let query = {
+                let mut serializer = form_urlencoded::Serializer::new(String::new());
+                for key in ["from", "to", "cursor"] {
+                    if let Some(value) = args
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    {
+                        serializer.append_pair(key, value);
+                    }
+                }
+                if let Some(session_id) = session_id {
+                    serializer.append_pair("session_id", session_id);
+                }
+                if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
+                    serializer.append_pair("limit", &limit.to_string());
+                }
+                serializer.finish()
+            };
+            if !query.is_empty() {
+                path.push('?');
+                path.push_str(&query);
+            }
+            let (ok, _, mut body) = thelake_query_call(state, ctx, Method::GET, &path, None).await;
             if ok {
                 let raw = body
                     .get("spans")
