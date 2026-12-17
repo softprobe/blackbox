@@ -759,15 +759,13 @@ async fn fetch_supabase_auth_user(
     }
 
     let url = format!("{}/auth/v1/user", supa_url.trim_end_matches('/'));
-    let resp = state
-        .gateway
-        .http_client
+    let http = super::http::GatewayHttp::new(&state.gateway.http_client);
+    let request = http
+        .client()
         .get(&url)
         .header("apikey", apikey)
-        .header(header::AUTHORIZATION, format!("Bearer {access_token}"))
-        .send()
-        .await
-        .ok()?;
+        .header(header::AUTHORIZATION, format!("Bearer {access_token}"));
+    let resp = http.send(request).await.ok()?;
     if !resp.status().is_success() {
         return None;
     }

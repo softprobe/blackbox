@@ -2,12 +2,14 @@ pub mod agents;
 pub mod config;
 pub mod email;
 pub mod eval;
+mod http;
 pub mod invites;
 pub mod lisa;
 pub mod middleware;
 pub mod ops;
 pub mod repo;
 pub mod slack;
+mod supabase;
 pub mod workspaces;
 
 pub use config::{

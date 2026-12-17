@@ -30,6 +30,7 @@ JWT_SECRET = "blackbox-e2e-supabase-jwt-secret"
 SERVICE_KEY = "local-supabase-service-key"
 RELAY_KEY = "local-emailengine-key"
 RELAY_PATH = "/v1/account/invite/submit"
+SUPABASE_ADMIN_PATH = "/auth/v1/admin/users/"
 
 
 def _token(user: dict) -> str:
@@ -319,6 +320,11 @@ def test_browser_accepts_invitation_and_reads_redacted_email_trace(invite_stack)
                         and span["name"] == f"POST {RELAY_PATH}"
                         for span in spans
                     )
+                    and any(
+                        span["trace_id"] == trace_id
+                        and span["name"].startswith(f"GET {SUPABASE_ADMIN_PATH}")
+                        for span in spans
+                    )
                 ),
             )
             recorded = lake.get_trace_details(trace_id)["spans"]
@@ -332,7 +338,17 @@ def test_browser_accepts_invitation_and_reads_redacted_email_trace(invite_stack)
         [relay] = [span for span in recorded if span["name"] == f"POST {RELAY_PATH}"]
         assert relay["parent_span_id"] == parent_id and relay["span_kind"] == "CLIENT"
         assert int(relay["attributes"]["http.response.status_code"]) == 200
-        assert token not in json.dumps(relay) and RELAY_KEY not in json.dumps(relay)
+        [lookup] = [
+            span
+            for span in recorded
+            if span["name"].startswith(f"GET {SUPABASE_ADMIN_PATH}")
+        ]
+        assert lookup["parent_span_id"] == parent_id and lookup["span_kind"] == "CLIENT"
+        assert int(lookup["attributes"]["http.response.status_code"]) == 200
+        assert "http.request.body.content" not in lookup["attributes"]
+        assert "http.response.body.content" not in lookup["attributes"]
+        outbound = json.dumps([relay, lookup])
+        assert all(secret not in outbound for secret in (token, RELAY_KEY, SERVICE_KEY))
         captured = json.loads(relay["attributes"]["http.request.body.content"])
         assert captured["to"] == delivered["to"]
         assert captured["subject"] == delivered["subject"]

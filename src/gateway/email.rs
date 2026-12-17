@@ -1,22 +1,9 @@
 use crate::gateway::config::{GatewayConfig, InviteEmailProvider};
-use crate::gateway::middleware::GatewayAppState;
-use crate::mcp_jsonrpc::parse_traceparent;
-use axum::http::HeaderMap;
-use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
-use opentelemetry_proto::tonic::common::v1::{any_value, AnyValue, KeyValue};
-use opentelemetry_proto::tonic::resource::v1::Resource;
-use opentelemetry_proto::tonic::trace::v1::{
-    span::SpanKind, status::StatusCode, ResourceSpans, ScopeSpans, Span, Status,
-};
-use prost::Message;
+use crate::gateway::http::GatewayHttp;
 use regex::Regex;
-use reqwest::Client;
-use serde::Deserialize;
 use serde_json::json;
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
-use uuid::Uuid;
 
 static INVITE_PATH_RE: OnceLock<Regex> = OnceLock::new();
 static INVITE_ENCODED_RE: OnceLock<Regex> = OnceLock::new();
@@ -38,147 +25,6 @@ pub struct InviteEmailInput {
     pub workspace_name: String,
     pub role: String,
     pub token: String,
-}
-
-pub(super) struct InviteTrace {
-    thelake: softprobe_runtime::api::AppState,
-    workspace_id: Uuid,
-    trace_id: Vec<u8>,
-    parent_span_id: Vec<u8>,
-    baggage: Vec<String>,
-}
-
-impl InviteTrace {
-    pub(super) fn from_request(
-        state: &GatewayAppState,
-        workspace_id: Uuid,
-        headers: &HeaderMap,
-    ) -> Option<Self> {
-        let parent = parse_traceparent(headers.get("traceparent")?.to_str().ok()?)?;
-        if u8::from_str_radix(&parent.flags, 16).ok()? & 1 == 0 {
-            return None;
-        }
-        Some(Self {
-            thelake: state.thelake.clone(),
-            workspace_id,
-            trace_id: hex::decode(parent.trace_id).ok()?,
-            parent_span_id: hex::decode(parent.parent_span_id).ok()?,
-            baggage: headers
-                .get_all("baggage")
-                .iter()
-                .filter_map(|value| value.to_str().ok().map(str::to_owned))
-                .collect(),
-        })
-    }
-
-    async fn record(
-        self,
-        endpoint: String,
-        redacted_body: String,
-        start: u64,
-        end: u64,
-        status: Option<u16>,
-    ) {
-        let Ok(mut url) = Url::parse(&endpoint) else {
-            return;
-        };
-        let _ = url.set_username("");
-        let _ = url.set_password(None);
-        url.set_query(None);
-        url.set_fragment(None);
-
-        let mut attributes = vec![
-            trace_attribute(
-                "http.request.method",
-                any_value::Value::StringValue("POST".into()),
-            ),
-            trace_attribute("url.full", any_value::Value::StringValue(url.to_string())),
-            trace_attribute(
-                "http.request.body.content",
-                any_value::Value::StringValue(redacted_body),
-            ),
-        ];
-        if let Some(status) = status {
-            attributes.push(trace_attribute(
-                "http.response.status_code",
-                any_value::Value::IntValue(i64::from(status)),
-            ));
-        }
-        let span = Span {
-            trace_id: self.trace_id,
-            span_id: rand::random::<[u8; 8]>().to_vec(),
-            parent_span_id: self.parent_span_id,
-            name: format!("POST {}", url.path()),
-            kind: SpanKind::Client as i32,
-            start_time_unix_nano: start,
-            end_time_unix_nano: end,
-            attributes,
-            status: Some(Status {
-                code: if status.is_some_and(|code| (200..300).contains(&code)) {
-                    StatusCode::Unset as i32
-                } else {
-                    StatusCode::Error as i32
-                },
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let request = ExportTraceServiceRequest {
-            resource_spans: vec![ResourceSpans {
-                resource: Some(Resource {
-                    attributes: vec![trace_attribute(
-                        "service.name",
-                        any_value::Value::StringValue("blackbox".into()),
-                    )],
-                    ..Default::default()
-                }),
-                scope_spans: vec![ScopeSpans {
-                    spans: vec![span],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }],
-        };
-        let size = request.encoded_len();
-        let auth = softprobe_runtime::authn::WorkspaceAuth {
-            workspace_id: self.workspace_id.to_string(),
-            bucket_name: "warehouse".into(),
-            dataset_id: "default".into(),
-            agent_id: None,
-            agent_name: None,
-        };
-        if let Err(error) = softprobe_runtime::api::ingest::process_traces_with_baggage(
-            self.thelake,
-            request,
-            size,
-            Some(auth),
-            &self.baggage,
-        )
-        .await
-        {
-            tracing::warn!(%error, "Unable to record invitation email trace");
-        }
-    }
-}
-
-fn trace_attribute(key: &str, value: any_value::Value) -> KeyValue {
-    KeyValue {
-        key: key.into(),
-        value: Some(AnyValue { value: Some(value) }),
-    }
-}
-
-fn unix_time_nanos() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos() as u64
-}
-
-#[derive(Debug, Clone)]
-pub struct VerifiedAuthUser {
-    pub email: String,
-    pub verified: bool,
 }
 
 fn build_invite_url(config: &GatewayConfig, token: &str) -> Result<Url, String> {
@@ -237,24 +83,22 @@ fn is_loopback_host(host: &str) -> bool {
 }
 
 pub(super) async fn send_invite_email(
-    client: &Client,
+    http: &GatewayHttp<'_>,
     config: &GatewayConfig,
     input: &InviteEmailInput,
-    trace: Option<InviteTrace>,
 ) -> Result<(), String> {
     match config.invite_email_provider {
-        InviteEmailProvider::Resend => send_resend_invite_email(client, config, input, trace).await,
+        InviteEmailProvider::Resend => send_resend_invite_email(http, config, input).await,
         InviteEmailProvider::EmailEngine => {
-            send_emailengine_invite_email(client, config, input, trace).await
+            send_emailengine_invite_email(http, config, input).await
         }
     }
 }
 
 async fn send_emailengine_invite_email(
-    client: &Client,
+    http: &GatewayHttp<'_>,
     config: &GatewayConfig,
     input: &InviteEmailInput,
-    trace: Option<InviteTrace>,
 ) -> Result<(), String> {
     let api_url = config
         .emailengine_api_url
@@ -324,22 +168,13 @@ async fn send_emailengine_invite_email(
     }))
     .map_err(|e| e.to_string())?;
 
-    deliver_invite(
-        client,
-        "EmailEngine",
-        &target_url,
-        api_token,
-        serialized,
-        trace,
-    )
-    .await
+    deliver_invite(http, "EmailEngine", &target_url, api_token, serialized).await
 }
 
 async fn send_resend_invite_email(
-    client: &Client,
+    http: &GatewayHttp<'_>,
     config: &GatewayConfig,
     input: &InviteEmailInput,
-    trace: Option<InviteTrace>,
 ) -> Result<(), String> {
     let api_key = config
         .resend_api_key
@@ -401,46 +236,25 @@ async fn send_resend_invite_email(
     }))
     .map_err(|e| e.to_string())?;
 
-    deliver_invite(client, "Resend", &resend_url, api_key, serialized, trace).await
+    deliver_invite(http, "Resend", &resend_url, api_key, serialized).await
 }
 
 async fn deliver_invite(
-    client: &Client,
+    http: &GatewayHttp<'_>,
     provider: &str,
     endpoint: &str,
     credential: &str,
     request_body: String,
-    trace: Option<InviteTrace>,
 ) -> Result<(), String> {
     let redacted = redact_invite_body_for_telemetry(&request_body);
-    tracing::info!(
-        channel = "softprobe.http.body.capture",
-        method = "POST",
-        url = %endpoint,
-        request_body = %redacted,
-        provider,
-        "sending workspace invite email"
-    );
-
-    let start = unix_time_nanos();
-    let response = client
+    let request = http
+        .client()
         .post(endpoint)
         .bearer_auth(credential)
         .header("content-type", "application/json")
         .header("accept", "application/json")
-        .body(request_body)
-        .send()
-        .await;
-    if let Some(trace) = trace {
-        let status = response.as_ref().ok().map(|value| value.status().as_u16());
-        tokio::spawn(trace.record(
-            endpoint.to_owned(),
-            redacted,
-            start,
-            unix_time_nanos(),
-            status,
-        ));
-    }
+        .body(request_body);
+    let response = http.send_with_redacted_body(request, redacted).await;
 
     let resp =
         response.map_err(|_| format!("{provider} rejected the invitation (network error)"))?;
@@ -453,90 +267,11 @@ async fn deliver_invite(
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
-struct SupabaseAdminUserBody {
-    email: Option<String>,
-    email_confirmed_at: Option<String>,
-}
-
-pub async fn fetch_supabase_admin_user(
-    client: &Client,
-    config: &GatewayConfig,
-    user_id: &str,
-) -> Result<VerifiedAuthUser, String> {
-    let base = config
-        .supabase_url
-        .as_deref()
-        .map(|s| s.trim_end_matches('/'))
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Supabase is not configured".to_string())?;
-    let service_key = config
-        .supabase_service_role_key
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Supabase is not configured".to_string())?;
-    let url = format!("{base}/auth/v1/admin/users/{user_id}");
-    let resp = client
-        .get(&url)
-        .header("apikey", service_key)
-        .bearer_auth(service_key)
-        .send()
-        .await
-        .map_err(|_| "Could not verify the signed-in user".to_string())?;
-    if !resp.status().is_success() {
-        return Err("Could not verify the signed-in user".to_string());
-    }
-    let body: SupabaseAdminUserBody = resp
-        .json()
-        .await
-        .map_err(|_| "Could not verify the signed-in user".to_string())?;
-    Ok(VerifiedAuthUser {
-        email: body.email.unwrap_or_default(),
-        verified: body
-            .email_confirmed_at
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty()),
-    })
-}
-
-pub async fn delete_supabase_admin_user(
-    client: &Client,
-    config: &GatewayConfig,
-    user_id: &str,
-) -> Result<(), String> {
-    let base = config
-        .supabase_url
-        .as_deref()
-        .map(|s| s.trim_end_matches('/'))
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Supabase account deletion is not configured".to_string())?;
-    let service_key = config
-        .supabase_service_role_key
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Supabase account deletion is not configured".to_string())?;
-    let url = format!("{base}/auth/v1/admin/users/{user_id}");
-    let resp = client
-        .delete(&url)
-        .header("apikey", service_key)
-        .bearer_auth(service_key)
-        .header("accept", "application/json")
-        .send()
-        .await
-        .map_err(|_| "Supabase could not delete this account".to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "Supabase could not delete this account ({})",
-            resp.status().as_u16()
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::auth::DEFAULT_LOCAL_WORKSPACE_UUID;
+    use reqwest::Client;
     use std::io::Write;
     use std::sync::{Arc, Mutex};
     use tracing::instrument::WithSubscriber;
@@ -599,7 +334,7 @@ mod tests {
             .json()
             .with_writer(move || CaptureWriter(writer.clone()))
             .finish();
-        send_invite_email(&Client::new(), &config, &input, None)
+        send_invite_email(&GatewayHttp::new(&Client::new()), &config, &input)
             .with_subscriber(subscriber)
             .await
             .unwrap();

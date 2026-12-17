@@ -2,7 +2,7 @@ use crate::crypto::{
     decrypt_v1_aes_gcm, encrypt_v1_aes_gcm, mint_spk_ingestion_key, sha256_hex, spk_key_prefix,
     verify_jwt_hs256,
 };
-use crate::gateway::email::delete_supabase_admin_user;
+use crate::gateway::http::GatewayHttp;
 use crate::gateway::middleware::{
     bearer_token, gateway_error, gateway_json, is_opaque_ingestion_key, load_selected_workspace_id,
     load_user_membership_ids, mint_gateway_assertion, resolve_ingestion_key_in_process,
@@ -10,6 +10,7 @@ use crate::gateway::middleware::{
     GatewayIdentity, INTERNAL_EXPLORER_AUD, INTERNAL_THELAKE_ISS,
 };
 use crate::gateway::repo::WorkspaceIngestionKeyRow;
+use crate::gateway::supabase::delete_supabase_admin_user;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
@@ -696,7 +697,7 @@ pub async fn delete_account_handler(
     }
 
     if let Err(msg) = delete_supabase_admin_user(
-        &state.gateway.http_client,
+        &GatewayHttp::new(&state.gateway.http_client),
         &state.gateway.config,
         &user_id.to_string(),
     )
