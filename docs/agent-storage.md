@@ -2,7 +2,7 @@
 
 **Design proposal for review.** An agent should be able to resume a conversation, recall knowledge across sessions and show its sources. Keep the original OpenTelemetry observations. Describe derived knowledge with [published ontologies](#ontologies-and-memory-algorithms). A team can then change its memory algorithm without changing instrumentation or rewriting history.
 
-The [storage design](#storage-and-retrieval) uses SQL for the knowledge graph, FAISS for semantic search and DuckLake for original evidence. The [query reference](agent-memory-queries.md) includes schemas and sample queries.
+The [storage design](#storage-and-retrieval) uses SQL for the knowledge graph, FAISS for semantic search and DuckLake for original evidence. The [query reference](agent-memory-queries.md) includes schemas and sample queries. The [benchmark plan](#benchmark-plan) separates the existing prototype from proposed ontology capabilities.
 
 Expose three reads, `history`, `recall` and `get`. Independent workers derive knowledge from committed observations. A reader or plugin groups observations into episodes when needed. Producers do not need to mark episode boundaries.
 
@@ -227,6 +227,26 @@ Require a request as the validation target before accepting a travel candidate. 
 
 The writer checks scope independently of SHACL. A different traveler could satisfy the shape and still be unauthorized. For invalid output, preserve the source, record a failed validation against the input and build, and publish no claim. Advance past a permanent failure only when the rejection is durably recorded and visible in the build report. This lets later observations proceed. A transient processor failure leaves the checkpoint unchanged for retry.
 
+### Use the ontology throughout recall
+
+A vocabulary can improve what the agent extracts, how it joins evidence and which questions it can answer without a model. The profile declares the supported rules. Store the rule version with each build. Preserve the original terms and the derivation of every inferred fact.
+
+| Stage | Proposed behavior | Example or guard |
+| --- | --- | --- |
+| Extract | Give the extractor relevant classes, property definitions and examples from the pinned vocabulary. Validate the resulting graph. | A desired flight and a confirmed reservation have different types. A booking requires evidence of success. |
+| Identify | Resolve scoped keys first. Use [SKOS labels](https://www.w3.org/TR/skos-reference/) to retrieve candidates when words differ. | A name or a nearby embedding alone cannot establish identity. Keep two people named Alex separate. |
+| Expand types | Follow a profile's explicit [RDFS subclass and subproperty](https://www.w3.org/TR/rdf-schema/) edges. | A search for a place can include an airport if the installed vocabulary supplies that path. |
+| Traverse | Permit declared inverse properties and bounded joins. Track visited nodes, paths and required sources. | Find a service owner via a project and a team. Check every edge before exposing the result. |
+| Resolve time | Keep applicability and recording order separate. Map explicit dates and intervals to [OWL-Time](https://www.w3.org/TR/owl-time/) where the domain uses it. | A report about a past trip supplies no current default. |
+| Answer | Return supported values and visible citations directly for exact questions. Use full text and semantic search for ambiguous or descriptive questions. | A trip exception wins even if the default scores higher. |
+
+For example, an approved airport directory can link an alternate label to the resource with IATA code PDX. Resolve that resource before joining the desired flight. Preserve the directory version and message as support if both are required. A second candidate with the same label requires disambiguation. Never merge resources from a label match.
+
+Apply only the listed, tested entailments. [OWL 2 profiles](https://www.w3.org/TR/owl2-profiles/) describe broader reasoning options. This proposal makes no claim of full OWL support. Keep absent information unknown. Detect cycles and bound traversal. Mark truncated results incomplete. Resolve corrections through the profile's evidence policy. A functional property or a failed shape cannot determine which speaker is authoritative.
+
+Store inferred results separately from asserted graphs. Link each inferred revision to the rule, input revisions and vocabulary version. Require all necessary premises to be readable at the same cutoff. Suppress and recompute conclusions if any required premise loses support. A cached inferred answer obeys the same access checks as a fresh traversal.
+
+
 ### Decide which claims apply
 
 The resolver considers the message, its scope, the extracted graph and earlier supported claims. Record the evidence for each decision, including which earlier revision a correction supersedes. Preserve unresolved alternatives when the evidence is ambiguous. Resolve scope and corrections before ranking or applying a token budget.
@@ -317,6 +337,41 @@ On restart, [load a trusted snapshot](https://github.com/facebookresearch/faiss/
 ## Framework compatibility
 
 Framework adapters translate native lifecycle operations. An [OpenAI session](https://openai.github.io/openai-agents-python/ref/memory/session/) needs ordered reads, batch append, pop and clear. A [LangGraph store and checkpointer](https://docs.langchain.com/oss/python/langgraph/persistence) handle different state and recovery contracts. For example, an OpenAI session may supply `e1` and a LangGraph application may supply `e2`. With the same authorized traveler and workspace, both can recall the trip exception through MCP. Each framework retains its own recovery state. Test retries, interruption and restart against the native contract before advertising an adapter.
+
+## Benchmark plan
+
+**Decision.** Which parts of the ontology improve correct, authorized recall and task completion enough to justify their cost? Compare the existing prototype first. Keep its results separate from future RDF builds. The prototype uses LangMem, a single value per predicate and scope, SQL revisions and exact vector search.
+
+### Compare memory systems
+
+Use [MemEval](https://github.com/ProsusAI/MemEval) for dataset normalization and scoring. Pin the [Mem0](https://github.com/mem0ai/mem0), [Graphiti](https://github.com/getzep/graphiti) and [Hindsight](https://github.com/hindsightai/hindsight) open-source versions. Distinguish Graphiti from managed Zep. Include a lexical baseline, dense retrieval and full history where the context fits. Report any changes to the upstream adapters, prompts, models and judges.
+
+| Evaluation | What it tests | Primary outcome |
+| --- | --- | --- |
+| [LongMemEval](https://github.com/xiaowu0162/LongMemEval) | User and assistant facts, preferences, updates, time, multi-session questions and abstention | Binary judge accuracy per category, with token F1 as a diagnostic |
+| [LoCoMo](https://github.com/snap-research/locomo) | Long dialogues, temporal questions and reasoning across turns | Answer F1 and judged accuracy by question type |
+| [GroupMemBench](https://github.com/UCSB-NLP-Chang/GroupMemBench) | Multiple speakers, audience-specific wording, terminology and belief updates | Asker-specific accuracy and wrong-speaker attribution |
+| [STATE-Bench](https://github.com/microsoft/STATE-Bench) agent learning track | Apply prior experience in enterprise workflows, starting with travel | Task success, policy compliance and final database state |
+| [MemoryArena](https://arxiv.org/abs/2602.16313) and [LongMemEval-V2](https://github.com/xiaowu0162/LongMemEval-V2) | Interdependent tasks and learning from execution histories | Task completion and environment-specific answers |
+| Blackbox contract cases | Alternative, replacement, exception, withdrawal, lost support, late facts, two users, changed grants and replay | Exact applicable set, source IDs, historical reads and isolation |
+
+Start with a reproducible, category-balanced LongMemEval oracle sample and a separate travel diagnostic. The oracle split supplies evidence sessions without the full distractor history. It checks integration and answer quality under favorable conditions. Run the full cleaned S split and held-out enterprise cases before making comparative claims. Use the official runner where MemEval lacks a benchmark.
+
+### Isolate the contribution of ontology
+
+1. Compare lexical, vector and combined retrieval on the same visible source text.
+2. Add extracted facts without graph expansion. Repeat with typed extraction and SHACL checks. Count incorrect types, rejected facts and missing evidence.
+3. Add scoped identity resolution, then graph paths, temporal decisions and explicit entailments one at a time. Include unseen labels, overlapping names and contradictory messages. Remove each component from the complete build to check interactions.
+4. Compare graph-only answers with graph plus text and vector retrieval. Measure incremental gains by query family. Compare PQ with transient exact neighbors separately to isolate compression loss.
+
+Use the same evidence and recorded extractions when varying only retrieval. When varying extraction, measure the complete write and read path. Freeze schemas and prompts before test queries. Keep a held-out domain to catch vocabulary overfitting. Give each competitor the same source roles, dates, permissions and applicable task metadata. Record any lack of native support.
+
+### Score and report
+
+Use a fresh store per history. Keep the answer model, question, evidence cutoff, context budget and judge fixed. Record system-specific extraction and embedding settings. Deliver evidence chronologically without passing answers, evidence labels or future turns to the memory system. Separate missing answers from failed calls and publish denominators. Never treat an adapter error as a correct abstention.
+
+Report paired question results, macro scores, latency percentiles, indexing lag, tokens, model costs, storage and recovery time. Include uncertainty clustered by independent history and repeat stochastic runs before ranking systems. Trace errors to extraction, identity, resolution, retrieval or answer generation. Manually review judge disagreements. Flag any unauthorized disclosure as a release blocker regardless of average accuracy. A small pilot cannot establish enterprise isolation or a winner.
+
 
 ## Delivery sequence and acceptance tests
 
