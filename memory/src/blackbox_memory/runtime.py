@@ -120,6 +120,7 @@ class Runtime:
         self.threads = []
         self.builds = {}
         self.processors = {}
+        self.planners = {}
         try:
             vector = self.settings.embeddings
             self.embeddings = (
@@ -138,8 +139,16 @@ class Runtime:
                     fields = spec.options.get("fields")
                     if not fields or set(fields) - ontology["relations"].keys():
                         raise ValueError("fields must reference ontology predicates")
-                if load_processors:
-                    self.processors[name] = processor(spec.processor)(**spec.options)
+                planner = (
+                    spec.processor == "rdf"
+                    and ontology["root"] == "https://schema.org/Claim"
+                )
+                if load_processors or planner:
+                    proc = processor(spec.processor)(**spec.options)
+                    if load_processors:
+                        self.processors[name] = proc
+                    if planner:
+                        self.planners[name] = proc
                 pipeline = f"{spec.processor}@{spec.version}/{digest(spec.options)}"
                 self.builds[name] = self.store.install(
                     ontology, profile=name, pipeline=pipeline

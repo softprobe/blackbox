@@ -84,3 +84,86 @@ def test_provider_invalid_output_advances_and_network_errors_retry(tmp_path):
     assert db.process_one(build, processor)
     assert db.recall("u")["answer"] == "SEA"
     db.close()
+
+
+def test_event_proposals_bind_speaker_and_preserve_statement_evidence():
+    from thelake_memory.occurrences import Claim
+
+    from blackbox_memory.rdf_processor import Claims
+
+    proc = RDFProcessor()
+    excerpts = [
+        Claim(
+            kind="competition", quote="I competed in fencing", name="fencing", who="I"
+        ),
+        Claim(kind="competition", quote="baseball matches", name="baseball"),
+        Claim(kind="acquisition", quote="I want to get a bike", name="bike"),
+        Claim(kind="move", quote="She moved to Lima", name="Lima"),
+        Claim(
+            kind="fundraiser",
+            quote="I raised $75 for the library",
+            name="library",
+            when="Monday",
+        ),
+        Claim(kind="statement", quote="I have never said this"),
+    ]
+    proc.extract = lambda *_: Claims(claims=excerpts)
+    text = ". ".join(item.quote for item in excerpts[:-1])
+    accepted = proc.claims(dict(content=text, event_type="message.accepted"))
+    assert [c.kind for c in accepted] == [
+        "competition",
+        "statement",
+        "statement",
+        "statement",
+        "fundraiser",
+    ]
+    assert not any(c.who or c.when for c in accepted)
+    assert proc.claims(dict(content=text, event_type="message.generated")) == [
+        Claim(quote=text)
+    ]
+
+
+def test_first_person_attribution_does_not_turn_an_object_into_the_actor():
+    from thelake_memory.occurrences import Claim
+
+    from blackbox_memory.rdf_processor import Claims
+
+    proc = RDFProcessor()
+    events = [
+        Claim(
+            kind="occurrence",
+            name="Food Fair",
+            quote="I spoke with a vendor at the Food Fair today",
+            who="vendor",
+        ),
+        Claim(
+            kind="move",
+            name="Boston",
+            quote="My colleague Lisa moved to Boston",
+            who="Lisa",
+        ),
+    ]
+    proc.extract = lambda *_: Claims(claims=events)
+    result = proc.claims(
+        dict(content=". ".join(c.quote for c in events), event_type="message.accepted")
+    )
+    assert [r.who for r in result] == ["", "Lisa"]
+
+
+def test_reported_third_party_attendance_preserves_person():
+    from thelake_memory.occurrences import Claim
+
+    from blackbox_memory.rdf_processor import Claims
+
+    proc = RDFProcessor()
+    claim = Claim(
+        kind="occurrence",
+        who="Ari",
+        name="Expo",
+        when="yesterday",
+        quote="I learned that Ari attended Expo yesterday",
+    )
+    proc.extract = lambda *_: Claims(claims=[claim])
+    assert proc.claims(dict(content=claim.quote, event_type="message.accepted")) == [
+        claim
+    ]

@@ -9,7 +9,7 @@ description = "Blackbox OTLP memory gateway, asynchronous processors and agent r
 requires-python = ">=3.12"
 license = "Apache-2.0"
 dependencies = [
-  "thelake-memory @ git+https://github.com/softprobe/thelake.git@86213b4547fbc0bfb691515686f2a43c81a18c16#subdirectory=packages/agent-memory",
+  "thelake-memory @ git+https://github.com/softprobe/thelake.git@01be448107aa55e5eb1779219ad6706f5dbd6f56#subdirectory=packages/agent-memory",
   "fastapi>=0.115,<1",
   "httpx>=0.27,<1",
   "opentelemetry-proto>=1.36,<2",

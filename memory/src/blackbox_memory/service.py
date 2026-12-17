@@ -184,7 +184,19 @@ def create_app(
             except Exception as exc:
                 raise HTTPException(503, "query embedding unavailable") from exc
             req.space = model.space
-        return store.recall(**req.model_dump())
+        plan = None
+        planned_build = None
+        if (
+            req.profile in runtime.planners
+            and req.query.strip()
+            and store.is_active(runtime.builds[req.profile])
+        ):
+            planned_build = runtime.builds[req.profile]
+            try:
+                plan = runtime.planners[req.profile].plan(req.query)
+            except Exception as exc:
+                raise HTTPException(503, "query planning unavailable") from exc
+        return store.recall(plan=plan, planned_build=planned_build, **req.model_dump())
 
     return app
 

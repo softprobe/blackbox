@@ -2,6 +2,7 @@
 
 import gzip
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -283,3 +284,85 @@ def test_baggage_and_server_authorization(config, monkeypatch):
             ]
             == 0
         )
+
+
+def test_event_recall_uses_same_accepted_sources_as_gateway(config):
+    from thelake_memory.occurrences import Claim, Plan
+
+    from blackbox_memory import rdf_processor
+
+    settings = yaml.safe_load(config.read_text())
+    schema = Path(rdf_processor.__file__).with_name("events.yaml")
+    settings["profiles"]["default"] = dict(
+        ontology=str(schema), processor="rdf", version="events"
+    )
+    config.write_text(yaml.safe_dump(settings))
+    with gateway(config, lambda _: httpx.Response(200, json={})) as client:
+        rt = client.app.state.runtime
+        proc = rt.processors["default"]
+        text = "I compete in squash."
+
+        def extract(source, schema, instructions):
+            if schema is Plan:
+                return Plan(mode="count", kind="competition")
+            return rdf_processor.Claims(
+                claims=[Claim(kind="competition", quote=text, name="squash")]
+            )
+
+        proc.extract = extract
+        assert (
+            client.post("/v1/logs", headers=WRITE, json=message(text)).status_code
+            == 200
+        )
+        assert rt.step("default")
+        body = {"user_id": "u", "query": "How many competitive sports?"}
+        data = client.post("/v1/memory/recall", headers=READ, json=body).json()
+        assert data["calculation"]["sources"] == ["event1"]
+        assert "squash" in data["calculation"]["text"]
+        assert (
+            client.post(
+                "/v1/memory/recall", headers=READ, json={**body, "plan": {}}
+            ).status_code
+            == 422
+        )
+
+
+def test_event_planner_waits_for_build_promotion(config):
+    from thelake_memory.occurrences import Plan
+
+    from blackbox_memory import rdf_processor
+
+    settings = yaml.safe_load(config.read_text())
+    directory = Path(rdf_processor.__file__).parent
+
+    def configure(schema):
+        settings["profiles"]["default"] = dict(
+            ontology=str(directory / schema), processor="rdf", version="1"
+        )
+        config.write_text(yaml.safe_dump(settings))
+
+    configure("messages.yaml")
+    with gateway(config, lambda _: httpx.Response(200, json={})):
+        pass
+    configure("events.yaml")
+    with gateway(config, lambda _: httpx.Response(200, json={})) as client:
+        rt = client.app.state.runtime
+        queries = []
+
+        def plan(query):
+            queries.append(query)
+            return Plan()
+
+        rt.processors["default"].plan = plan
+
+        def read():
+            return client.post(
+                "/v1/memory/recall",
+                headers=READ,
+                json={"user_id": "u", "query": "my history"},
+            )
+
+        assert read().status_code == 200
+        assert queries == []
+        rt.store.activate(rt.builds["default"])
+        assert read().status_code == 200 and queries == ["my history"]

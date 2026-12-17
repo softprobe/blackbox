@@ -2,7 +2,7 @@
 
 Send OTLP logs or spans to a workspace gateway. Read a conversation as soon as the gateway commits it. In the background, [LangMem](https://github.com/langchain-ai/langmem) can turn an explicit statement into a typed claim, revise it on correction, or withdraw it. Each revision links to the event and the original trace or span IDs when supplied.
 
-This optional service runs alongside Blackbox. The [TheLake package](https://github.com/softprobe/thelake/tree/6376b284880583683686fb66efbeca440412ab25/packages/agent-memory) owns journal ordering, graph revisions, evidence, checkpoints and exact vector search. Use a dedicated serving database. Existing Blackbox binaries and capture paths continue to work independently.
+This optional service runs alongside Blackbox. The [TheLake package](https://github.com/softprobe/thelake/tree/01be448107aa55e5eb1779219ad6706f5dbd6f56/packages/agent-memory) owns journal ordering, graph revisions, evidence, checkpoints and exact vector search. Use a dedicated serving database. Existing Blackbox binaries and capture paths continue to work independently.
 
 ## Run the example
 
@@ -66,9 +66,13 @@ The read credential grants access to the configured workspace. Use a trusted cal
 import os
 from blackbox_memory.client import Client
 
-with Client(os.environ["BLACKBOX_MEMORY_URL"], os.environ["BLACKBOX_MEMORY_READ_TOKEN"]) as bb:
+with Client(
+    os.environ["BLACKBOX_MEMORY_URL"], os.environ["BLACKBOX_MEMORY_READ_TOKEN"]
+) as bb:
     page = bb.history("visit-2", user_id="traveler")
-    result = bb.recall("traveler", task_id="trip-42", types=["travel.departure_airport"])
+    result = bb.recall(
+        "traveler", task_id="trip-42", types=["travel.departure_airport"]
+    )
     for hit in result["items"]:
         print(bb.get(hit["id"], "traveler", include=["evidence", "derivation"]))
 ```
@@ -135,3 +139,7 @@ Use the database and credentials from the gateway setup above. Start `blackbox-m
 - The HTTP service retains two workspace credentials for trusted applications. It does not authenticate end users. Bind actor selection at the application boundary. TheLake's `reader(principal, delegate=...)` enforces current actor-level grants when embedding the store in an authenticated application.
 
 The [design and benchmark plan](https://github.com/softprobe/blackbox/blob/377b482ebec35718594f427a8c098734b79a29c1/docs/agent-storage.md#benchmark-plan) includes broader proposals. These two profiles do not implement arbitrary customer graph mappings, multi-premise reasoning or automatic replay from existing DuckLake files.
+
+### Event-centric recall
+
+Run `blackbox-memory examples/events.yaml` in the gateway environment described above. Use a fresh database or replay and promote the new profile. It extracts attributed claim excerpts from messages. A constrained query planner selects temporal, comparison and aggregate reads. For relative time queries use `as_of` in Unix nanoseconds to replay a question at a historical instant. Inspect the calculation and supporting revisions before relying on an answer. See the [event model](../docs/agent-storage.md#event-centric-memory) for semantics and limitations.

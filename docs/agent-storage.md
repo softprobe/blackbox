@@ -1,6 +1,6 @@
 # Agent storage in Blackbox
 
-**Implementation status.** The [optional gateway](../memory/README.md) implements OTLP/HTTP ingestion, the three reads, Python and MCP clients, and independent builds. Use [RDF travel](../memory/examples/rdf.yaml) for typed requests and [RDF messages](../memory/examples/messages.yaml) for role-attributed evidence. The [TheLake package](https://github.com/softprobe/thelake/tree/86213b4547fbc0bfb691515686f2a43c81a18c16/packages/agent-memory) describes supported entailments, graph queries, permissions and index recovery. The [original LangMem processor](../memory/examples/langmem.yaml) remains available. Only traffic sent through the gateway enters its journal.
+**Implementation status.** The [optional gateway](../memory/README.md) implements OTLP/HTTP ingestion, the three reads, Python and MCP clients, and independent builds. Use [event-centric claims](../memory/examples/events.yaml) for dated evidence and calculations, [RDF travel](../memory/examples/rdf.yaml) for typed requests and [RDF messages](../memory/examples/messages.yaml) for role-attributed evidence. The [TheLake package](https://github.com/softprobe/thelake/tree/01be448107aa55e5eb1779219ad6706f5dbd6f56/packages/agent-memory) describes supported entailments, graph queries, permissions and index recovery. The [original LangMem processor](../memory/examples/langmem.yaml) remains available. Only traffic sent through the gateway enters its journal.
 
 **Broader design proposal.** An agent should be able to resume a conversation, recall knowledge across sessions and show its sources. Keep the original OpenTelemetry observations. Describe derived knowledge with [published ontologies](#ontologies-and-memory-algorithms). A team can then change its memory algorithm without changing instrumentation or rewriting history.
 
@@ -283,6 +283,56 @@ Read observations by commit position, including late arrivals. Keep a checkpoint
 
 When a source is retracted, immediately exclude affected results from reads and caches, including historical and vector reads. Recompute dependent decisions from remaining eligible evidence in commit order. Mark unaffected results `stale` or return `not_ready` until repair finishes. Compare live processing with a rebuild using the same recorded extractions and resolver version. Replaying stored decisions must respect their evidence dependencies. Calling a model again creates a separate derivation.
 
+## Event-centric memory
+
+A message is evidence of what a speaker said. A described event can have a different date, subject, place and outcome. Keep the message in the journal and publish one named graph per supported [Schema.org Claim](https://schema.org/Claim). An actor's statement about a friend belongs to that actor's access scope. It does not change the friend's records. A generated reply stays attributed to software and can answer questions about prior advice. Only accepted user statements can contribute to calculations about the user.
+
+### From evidence to events
+
+1. Extract before seeing the question. Select exact spans in a single source. Distinguish completed activities and established routines from suggestions and future plans. Preserve other statements as attributed evidence. A span match checks provenance. It cannot establish the truth of a model interpretation.
+2. TheLake binds workspace, actor, task, speaker and source. It checks the constrained proposal, constructs the graph, validates local SHACL shapes and publishes its query fields, quads, evidence and commit position together. Multiple claims from one message have separate revision IDs. Retracting a source removes all its contributions, including earlier views. Replay uses the unchanged journal.
+3. Keep source time, journal position and occurrence date separate. Resolve today and yesterday against the source's UTC calendar date, never the server's current day. Leave missing occurrence dates unknown. Use report order by source time and then journal position for successive observed states. Avoid inferring the exact day a schedule changed from the day it was reported.
+
+For example the first report describes a weekly activity. A later report establishes a two-week interval. The graph below shows the latter assertion with shortened instance identifiers.
+
+```turtle
+@prefix s: <https://schema.org/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix ex: <https://example.org/> .
+
+ex:claim a s:Claim ;
+    s:author ex:traveler ;
+    s:text "I play tennis every other week" ;
+    s:about ex:activity .
+ex:activity a s:Event ; s:name "tennis" ; s:eventSchedule ex:cycle .
+ex:cycle a s:Schedule ; s:repeatFrequency "P2W" .
+ex:graph prov:wasDerivedFrom ex:observation .
+```
+
+Use [MoveAction](https://schema.org/MoveAction) with a destination, [Schedule](https://schema.org/Schedule) for recurring events, [SportsEvent](https://schema.org/SportsEvent) for competition, [ReceiveAction](https://schema.org/ReceiveAction) for acquisitions, and [Event](https://schema.org/Event) for dated participation. A reported fundraising result describes both an event and a [MonetaryAmount](https://schema.org/MonetaryAmount). Do not infer payment from receipt of an object. The authored claim and the attached resources preserve what each speaker reported. These are application mappings to published classes. Query modes and resolution policies belong to the application.
+
+### Retrieval and computation
+
+Blackbox maps a question to a bounded typed query or ordinary search. The planner sees only the question. It cannot supply SQL, identity, permissions, evidence, amounts, result values or dates for arithmetic. TheLake evaluates the query over the authorized projection before vector ranking, the page limit and the reader's character budget. Restrict the eligible set by workspace, actor, task, active build, source suppression, journal cutoff and observation cutoff. Never persist an aggregate as an independent assertion. Its support is the contributing revisions for that read.
+
+| Intent | Inputs | Resolution |
+| --- | --- | --- |
+| Current state or previous and current | Same subject and activity or move | Select chronologically distinct states and preserve their sources |
+| Distinct participation | Confirmed competitive activities | Count distinct normalized activity names, retaining independent evidence |
+| Fundraising total | Completed events with beneficiary and amount | Group repeated evidence by event identity, then sum once per event using decimal arithmetic. Never deduplicate by amount alone. Expose lower bounds and ambiguous totals. |
+| Elapsed calendar time | One occurrence and question date, or two named occurrences | Subtract resolved dates. Report whole weeks and remaining days where applicable. |
+| Other factual, preference or assistant queries | Dated excerpts with role attribution | Search compact text, preserving attribution and the path to the original message |
+
+For SQLite and PostgreSQL, reuse the tables in the [query reference](agent-memory-queries.md). Store the canonical typed projection in `am_claim_revision.value`, reader text in `content` and source IDs in `am_support`. Use the same projection to build `am_graph`, `am_quad` and `am_term`. Its normalized names are scoped grouping keys, never global identity assertions. No extra Parquet reads are needed. A complete calculation over extracted events cannot prove capture completeness. Require evidence inspection for ambiguous names, conflicting amounts or unclear dates. This design covers bounded personal histories. Large histories require measuring the cost of loading the eligible projection.
+
+### Supported interpretation boundaries
+
+The shared example handles English text with explicit dates, today and yesterday, and daily, weekly, fortnightly or monthly recurrence. For an omitted year it chooses the most recent matching past calendar date. The gateway accepts the original user and generated messages as source material. Generated replies remain attributed excerpts. The user-side extractor proposes quotations and task-specific fields. Unclassified text can remain a plain quotation. Verbatim matching, speaker checks and SHACL reject structural errors. An extraction model can still misunderstand attribution or miss an event.
+
+The resolver groups activity names with limited spelling and article normalization. It compares reports within a task before considering actor defaults. Unknown competing dates, conflicting states in one observation and ambiguous payment identity limit precision. For reported fundraising, it groups explicit dollar amounts by beneficiary, task and date, retaining repeated evidence. Differently worded reports of the same nominal contribution can only support a conservative bound. Do not treat that bound as an exact total. These rules do not establish identity across people with the same name.
+
+A calculation includes supporting event and revision IDs. Pagination affects the displayed rows. The caller can request an individual revision's graph and evidence through the normal authorized read. With a byte budget, the computed text consumes budget first. Unmatched requests use the evidence search path. The gateway plans only for an active event build and checks the planned build again when reading. The earlier build stays readable during replay.
+
 ## Storage and retrieval
 
 TheLake stores the answer and its RDF graph in application tables in SQLite locally or PostgreSQL in hosted deployments. A memory can outlive the session that produced it. Both a ten-year-old preference and today's trip exception need indexed access. See the [table schemas and runnable queries](agent-memory-queries.md) for the two trips.
@@ -341,6 +391,8 @@ On restart, [load a trusted snapshot](https://github.com/facebookresearch/faiss/
 Framework adapters translate native lifecycle operations. An [OpenAI session](https://openai.github.io/openai-agents-python/ref/memory/session/) needs ordered reads, batch append, pop and clear. A [LangGraph store and checkpointer](https://docs.langchain.com/oss/python/langgraph/persistence) handle different state and recovery contracts. For example, an OpenAI session may supply `e1` and a LangGraph application may supply `e2`. With the same authorized traveler and workspace, both can recall the trip exception through MCP. Each framework retains its own recovery state. Test retries, interruption and restart against the native contract before advertising an adapter.
 
 ## Benchmark plan
+
+Freeze the existing RDF message release and compare the event profile against that build, Mem0, Graphiti and Hindsight. Use fresh isolated stores, identical histories, models, budgets and the original judge. Reuse the travel profile as a regression control. Pass the public question date as the event query clock. Keep ranked candidates, calculation evidence, rendered reader input and answers locally. Publish only numeric outcomes and an audit of disputed grades. Separate a missed extraction, missing candidate, clipped evidence, incorrect calculation and reader error. The six diagnosed questions motivated the design and cannot estimate held-out generalization.
 
 **Decision.** Which parts of the ontology improve correct, authorized recall and task completion enough to justify their cost? Compare the existing prototype first. Keep its results separate from future RDF builds. The prototype uses LangMem, a single value per predicate and scope, SQL revisions and exact vector search.
 
