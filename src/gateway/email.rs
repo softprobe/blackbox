@@ -1,10 +1,22 @@
 use crate::gateway::config::{GatewayConfig, InviteEmailProvider};
+use crate::gateway::middleware::GatewayAppState;
+use crate::mcp_jsonrpc::parse_traceparent;
+use axum::http::HeaderMap;
+use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+use opentelemetry_proto::tonic::common::v1::{any_value, AnyValue, KeyValue};
+use opentelemetry_proto::tonic::resource::v1::Resource;
+use opentelemetry_proto::tonic::trace::v1::{
+    span::SpanKind, status::StatusCode, ResourceSpans, ScopeSpans, Span, Status,
+};
+use prost::Message;
 use regex::Regex;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
+use uuid::Uuid;
 
 static INVITE_PATH_RE: OnceLock<Regex> = OnceLock::new();
 static INVITE_ENCODED_RE: OnceLock<Regex> = OnceLock::new();
@@ -26,6 +38,141 @@ pub struct InviteEmailInput {
     pub workspace_name: String,
     pub role: String,
     pub token: String,
+}
+
+pub(super) struct InviteTrace {
+    thelake: softprobe_runtime::api::AppState,
+    workspace_id: Uuid,
+    trace_id: Vec<u8>,
+    parent_span_id: Vec<u8>,
+    baggage: Vec<String>,
+}
+
+impl InviteTrace {
+    pub(super) fn from_request(
+        state: &GatewayAppState,
+        workspace_id: Uuid,
+        headers: &HeaderMap,
+    ) -> Option<Self> {
+        let parent = parse_traceparent(headers.get("traceparent")?.to_str().ok()?)?;
+        if u8::from_str_radix(&parent.flags, 16).ok()? & 1 == 0 {
+            return None;
+        }
+        Some(Self {
+            thelake: state.thelake.clone(),
+            workspace_id,
+            trace_id: hex::decode(parent.trace_id).ok()?,
+            parent_span_id: hex::decode(parent.parent_span_id).ok()?,
+            baggage: headers
+                .get_all("baggage")
+                .iter()
+                .filter_map(|value| value.to_str().ok().map(str::to_owned))
+                .collect(),
+        })
+    }
+
+    async fn record(
+        self,
+        endpoint: String,
+        redacted_body: String,
+        start: u64,
+        end: u64,
+        status: Option<u16>,
+    ) {
+        let Ok(mut url) = Url::parse(&endpoint) else {
+            return;
+        };
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+        url.set_query(None);
+        url.set_fragment(None);
+
+        let mut attributes = vec![
+            trace_attribute(
+                "http.request.method",
+                any_value::Value::StringValue("POST".into()),
+            ),
+            trace_attribute("url.full", any_value::Value::StringValue(url.to_string())),
+            trace_attribute(
+                "http.request.body.content",
+                any_value::Value::StringValue(redacted_body),
+            ),
+        ];
+        if let Some(status) = status {
+            attributes.push(trace_attribute(
+                "http.response.status_code",
+                any_value::Value::IntValue(i64::from(status)),
+            ));
+        }
+        let span = Span {
+            trace_id: self.trace_id,
+            span_id: rand::random::<[u8; 8]>().to_vec(),
+            parent_span_id: self.parent_span_id,
+            name: format!("POST {}", url.path()),
+            kind: SpanKind::Client as i32,
+            start_time_unix_nano: start,
+            end_time_unix_nano: end,
+            attributes,
+            status: Some(Status {
+                code: if status.is_some_and(|code| (200..300).contains(&code)) {
+                    StatusCode::Unset as i32
+                } else {
+                    StatusCode::Error as i32
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let request = ExportTraceServiceRequest {
+            resource_spans: vec![ResourceSpans {
+                resource: Some(Resource {
+                    attributes: vec![trace_attribute(
+                        "service.name",
+                        any_value::Value::StringValue("blackbox".into()),
+                    )],
+                    ..Default::default()
+                }),
+                scope_spans: vec![ScopeSpans {
+                    spans: vec![span],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        let size = request.encoded_len();
+        let auth = softprobe_runtime::authn::WorkspaceAuth {
+            workspace_id: self.workspace_id.to_string(),
+            bucket_name: "warehouse".into(),
+            dataset_id: "default".into(),
+            agent_id: None,
+            agent_name: None,
+        };
+        if let Err(error) = softprobe_runtime::api::ingest::process_traces_with_baggage(
+            self.thelake,
+            request,
+            size,
+            Some(auth),
+            &self.baggage,
+        )
+        .await
+        {
+            tracing::warn!(%error, "Unable to record invitation email trace");
+        }
+    }
+}
+
+fn trace_attribute(key: &str, value: any_value::Value) -> KeyValue {
+    KeyValue {
+        key: key.into(),
+        value: Some(AnyValue { value: Some(value) }),
+    }
+}
+
+fn unix_time_nanos() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64
 }
 
 #[derive(Debug, Clone)]
@@ -89,15 +236,16 @@ fn is_loopback_host(host: &str) -> bool {
     normalized.eq_ignore_ascii_case("localhost") || normalized == "127.0.0.1" || normalized == "::1"
 }
 
-pub async fn send_invite_email(
+pub(super) async fn send_invite_email(
     client: &Client,
     config: &GatewayConfig,
     input: &InviteEmailInput,
+    trace: Option<InviteTrace>,
 ) -> Result<(), String> {
     match config.invite_email_provider {
-        InviteEmailProvider::Resend => send_resend_invite_email(client, config, input).await,
+        InviteEmailProvider::Resend => send_resend_invite_email(client, config, input, trace).await,
         InviteEmailProvider::EmailEngine => {
-            send_emailengine_invite_email(client, config, input).await
+            send_emailengine_invite_email(client, config, input, trace).await
         }
     }
 }
@@ -106,6 +254,7 @@ async fn send_emailengine_invite_email(
     client: &Client,
     config: &GatewayConfig,
     input: &InviteEmailInput,
+    trace: Option<InviteTrace>,
 ) -> Result<(), String> {
     let api_url = config
         .emailengine_api_url
@@ -175,38 +324,22 @@ async fn send_emailengine_invite_email(
     }))
     .map_err(|e| e.to_string())?;
 
-    let redacted = redact_invite_body_for_telemetry(&serialized);
-    tracing::info!(
-        channel = "softprobe.http.body.capture",
-        method = "POST",
-        url = %target_url,
-        request_body = %redacted,
-        "sending workspace invite email via EmailEngine"
-    );
-
-    let resp = client
-        .post(&target_url)
-        .bearer_auth(api_token)
-        .header("content-type", "application/json")
-        .header("accept", "application/json")
-        .body(serialized)
-        .send()
-        .await
-        .map_err(|_| "EmailEngine rejected the invitation (network error)".to_string())?;
-
-    if !resp.status().is_success() {
-        return Err(format!(
-            "EmailEngine rejected the invitation ({})",
-            resp.status().as_u16()
-        ));
-    }
-    Ok(())
+    deliver_invite(
+        client,
+        "EmailEngine",
+        &target_url,
+        api_token,
+        serialized,
+        trace,
+    )
+    .await
 }
 
 async fn send_resend_invite_email(
     client: &Client,
     config: &GatewayConfig,
     input: &InviteEmailInput,
+    trace: Option<InviteTrace>,
 ) -> Result<(), String> {
     let api_key = config
         .resend_api_key
@@ -268,28 +401,52 @@ async fn send_resend_invite_email(
     }))
     .map_err(|e| e.to_string())?;
 
-    let redacted = redact_invite_body_for_telemetry(&serialized);
+    deliver_invite(client, "Resend", &resend_url, api_key, serialized, trace).await
+}
+
+async fn deliver_invite(
+    client: &Client,
+    provider: &str,
+    endpoint: &str,
+    credential: &str,
+    request_body: String,
+    trace: Option<InviteTrace>,
+) -> Result<(), String> {
+    let redacted = redact_invite_body_for_telemetry(&request_body);
     tracing::info!(
         channel = "softprobe.http.body.capture",
         method = "POST",
-        url = %resend_url,
+        url = %endpoint,
         request_body = %redacted,
-        "sending workspace invite email via Resend"
+        provider,
+        "sending workspace invite email"
     );
 
-    let resp = client
-        .post(&resend_url)
-        .bearer_auth(api_key)
+    let start = unix_time_nanos();
+    let response = client
+        .post(endpoint)
+        .bearer_auth(credential)
         .header("content-type", "application/json")
         .header("accept", "application/json")
-        .body(serialized)
+        .body(request_body)
         .send()
-        .await
-        .map_err(|_| "Resend rejected the invitation (network error)".to_string())?;
+        .await;
+    if let Some(trace) = trace {
+        let status = response.as_ref().ok().map(|value| value.status().as_u16());
+        tokio::spawn(trace.record(
+            endpoint.to_owned(),
+            redacted,
+            start,
+            unix_time_nanos(),
+            status,
+        ));
+    }
 
+    let resp =
+        response.map_err(|_| format!("{provider} rejected the invitation (network error)"))?;
     if !resp.status().is_success() {
         return Err(format!(
-            "Resend rejected the invitation ({})",
+            "{provider} rejected the invitation ({})",
             resp.status().as_u16()
         ));
     }
@@ -442,7 +599,7 @@ mod tests {
             .json()
             .with_writer(move || CaptureWriter(writer.clone()))
             .finish();
-        send_invite_email(&Client::new(), &config, &input)
+        send_invite_email(&Client::new(), &config, &input, None)
             .with_subscriber(subscriber)
             .await
             .unwrap();
