@@ -1,11 +1,9 @@
 use crate::crypto::{random_urlsafe_token, sha256_hex};
-use crate::gateway::email::{send_invite_email, InviteEmailInput};
-use crate::gateway::http::GatewayHttp;
+use crate::gateway::email::{fetch_supabase_admin_user, send_invite_email, InviteEmailInput};
 use crate::gateway::middleware::{gateway_error, gateway_json, GatewayAppState, GatewayIdentity};
 use crate::gateway::repo::{AcceptInviteOutcome, CreateInviteOutcome, WorkspaceInviteRow};
-use crate::gateway::supabase::fetch_supabase_admin_user;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::Response;
 use axum::Json;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -157,7 +155,6 @@ pub async fn list_workspace_members_handler(
     State(state): State<GatewayAppState>,
     identity: GatewayIdentity,
     Path(raw_ws_id): Path<String>,
-    headers: HeaderMap,
 ) -> Response {
     let Ok(workspace_id) = Uuid::parse_str(raw_ws_id.trim()) else {
         return gateway_error(StatusCode::BAD_REQUEST, "Invalid workspace id");
@@ -176,19 +173,19 @@ pub async fn list_workspace_members_handler(
         }
     };
 
-    let http = GatewayHttp::for_workspace(&state, workspace_id, &headers);
     let mut members = Vec::with_capacity(rows.len());
     for row in rows {
         if !is_valid_member_role(&row.role) {
             continue;
         }
         let uid_str = row.user_id.to_string();
-        let email = fetch_supabase_admin_user(&http, &state.gateway.config, &uid_str)
-            .await
-            .ok()
-            .map(|u| u.email.trim().to_string())
-            .filter(|e| !e.is_empty())
-            .unwrap_or_else(|| "Email unavailable".to_string());
+        let email =
+            fetch_supabase_admin_user(&state.gateway.http_client, &state.gateway.config, &uid_str)
+                .await
+                .ok()
+                .map(|u| u.email.trim().to_string())
+                .filter(|e| !e.is_empty())
+                .unwrap_or_else(|| "Email unavailable".to_string());
 
         members.push(json!({
             "user_id": row.user_id,
@@ -273,7 +270,6 @@ async fn dispatch_invitation(
     role: &str,
     actor: &AdminContext,
     success_status: StatusCode,
-    headers: &HeaderMap,
 ) -> Response {
     let Some(repo) = state.repo() else {
         return gateway_error(
@@ -284,16 +280,18 @@ async fn dispatch_invitation(
     let token = random_urlsafe_token(32);
     let token_hash = sha256_hex(token.as_bytes());
     let expires_at = Utc::now() + ChronoDuration::days(7);
-    let http = GatewayHttp::for_workspace(state, workspace_id, headers);
 
     // Pre-check whether any active member in PG owns this email via Supabase Admin API when auth.users is absent.
     let mut external_already_member = false;
     if let Ok(members) = repo.list_active_workspace_members(workspace_id).await {
         let target_norm = email.trim().to_ascii_lowercase();
         for m in members {
-            if let Ok(u) =
-                fetch_supabase_admin_user(&http, &state.gateway.config, &m.user_id.to_string())
-                    .await
+            if let Ok(u) = fetch_supabase_admin_user(
+                &state.gateway.http_client,
+                &state.gateway.config,
+                &m.user_id.to_string(),
+            )
+            .await
             {
                 if u.email.trim().eq_ignore_ascii_case(&target_norm) {
                     external_already_member = true;
@@ -345,7 +343,7 @@ async fn dispatch_invitation(
     };
 
     match send_invite_email(
-        &http,
+        &state.gateway.http_client,
         &state.gateway.config,
         &InviteEmailInput {
             email: email.to_string(),
@@ -393,7 +391,6 @@ pub async fn create_workspace_invite_handler(
     State(state): State<GatewayAppState>,
     identity: GatewayIdentity,
     Path(raw_ws_id): Path<String>,
-    headers: HeaderMap,
     body: Result<Json<CreateInviteBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let Ok(workspace_id) = Uuid::parse_str(raw_ws_id.trim()) else {
@@ -430,7 +427,6 @@ pub async fn create_workspace_invite_handler(
         role,
         &admin,
         StatusCode::CREATED,
-        &headers,
     )
     .await
 }
@@ -439,7 +435,6 @@ pub async fn resend_workspace_invite_handler(
     State(state): State<GatewayAppState>,
     identity: GatewayIdentity,
     Path((raw_ws_id, raw_invite_id)): Path<(String, String)>,
-    headers: HeaderMap,
 ) -> Response {
     let (Ok(workspace_id), Ok(invite_id)) = (
         Uuid::parse_str(raw_ws_id.trim()),
@@ -483,7 +478,6 @@ pub async fn resend_workspace_invite_handler(
         &invite.role,
         &admin,
         StatusCode::OK,
-        &headers,
     )
     .await
 }
@@ -538,7 +532,7 @@ pub async fn accept_workspace_invite_handler(
     }
 
     let auth_user = match fetch_supabase_admin_user(
-        &GatewayHttp::new(&state.gateway.http_client),
+        &state.gateway.http_client,
         &state.gateway.config,
         &user_id.to_string(),
     )

@@ -1,6 +1,7 @@
 use crate::gateway::config::{GatewayConfig, InviteEmailProvider};
-use crate::gateway::http::GatewayHttp;
 use regex::Regex;
+use reqwest::Client;
+use serde::Deserialize;
 use serde_json::json;
 use std::sync::OnceLock;
 use url::Url;
@@ -25,6 +26,12 @@ pub struct InviteEmailInput {
     pub workspace_name: String,
     pub role: String,
     pub token: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct VerifiedAuthUser {
+    pub email: String,
+    pub verified: bool,
 }
 
 fn build_invite_url(config: &GatewayConfig, token: &str) -> Result<Url, String> {
@@ -82,21 +89,21 @@ fn is_loopback_host(host: &str) -> bool {
     normalized.eq_ignore_ascii_case("localhost") || normalized == "127.0.0.1" || normalized == "::1"
 }
 
-pub(super) async fn send_invite_email(
-    http: &GatewayHttp<'_>,
+pub async fn send_invite_email(
+    client: &Client,
     config: &GatewayConfig,
     input: &InviteEmailInput,
 ) -> Result<(), String> {
     match config.invite_email_provider {
-        InviteEmailProvider::Resend => send_resend_invite_email(http, config, input).await,
+        InviteEmailProvider::Resend => send_resend_invite_email(client, config, input).await,
         InviteEmailProvider::EmailEngine => {
-            send_emailengine_invite_email(http, config, input).await
+            send_emailengine_invite_email(client, config, input).await
         }
     }
 }
 
 async fn send_emailengine_invite_email(
-    http: &GatewayHttp<'_>,
+    client: &Client,
     config: &GatewayConfig,
     input: &InviteEmailInput,
 ) -> Result<(), String> {
@@ -168,11 +175,36 @@ async fn send_emailengine_invite_email(
     }))
     .map_err(|e| e.to_string())?;
 
-    deliver_invite(http, "EmailEngine", &target_url, api_token, serialized).await
+    let redacted = redact_invite_body_for_telemetry(&serialized);
+    tracing::info!(
+        channel = "softprobe.http.body.capture",
+        method = "POST",
+        url = %target_url,
+        request_body = %redacted,
+        "sending workspace invite email via EmailEngine"
+    );
+
+    let resp = client
+        .post(&target_url)
+        .bearer_auth(api_token)
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .body(serialized)
+        .send()
+        .await
+        .map_err(|_| "EmailEngine rejected the invitation (network error)".to_string())?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "EmailEngine rejected the invitation ({})",
+            resp.status().as_u16()
+        ));
+    }
+    Ok(())
 }
 
 async fn send_resend_invite_email(
-    http: &GatewayHttp<'_>,
+    client: &Client,
     config: &GatewayConfig,
     input: &InviteEmailInput,
 ) -> Result<(), String> {
@@ -236,31 +268,108 @@ async fn send_resend_invite_email(
     }))
     .map_err(|e| e.to_string())?;
 
-    deliver_invite(http, "Resend", &resend_url, api_key, serialized).await
-}
+    let redacted = redact_invite_body_for_telemetry(&serialized);
+    tracing::info!(
+        channel = "softprobe.http.body.capture",
+        method = "POST",
+        url = %resend_url,
+        request_body = %redacted,
+        "sending workspace invite email via Resend"
+    );
 
-async fn deliver_invite(
-    http: &GatewayHttp<'_>,
-    provider: &str,
-    endpoint: &str,
-    credential: &str,
-    request_body: String,
-) -> Result<(), String> {
-    let redacted = redact_invite_body_for_telemetry(&request_body);
-    let request = http
-        .client()
-        .post(endpoint)
-        .bearer_auth(credential)
+    let resp = client
+        .post(&resend_url)
+        .bearer_auth(api_key)
         .header("content-type", "application/json")
         .header("accept", "application/json")
-        .body(request_body);
-    let response = http.send_with_redacted_body(request, redacted).await;
+        .body(serialized)
+        .send()
+        .await
+        .map_err(|_| "Resend rejected the invitation (network error)".to_string())?;
 
-    let resp =
-        response.map_err(|_| format!("{provider} rejected the invitation (network error)"))?;
     if !resp.status().is_success() {
         return Err(format!(
-            "{provider} rejected the invitation ({})",
+            "Resend rejected the invitation ({})",
+            resp.status().as_u16()
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct SupabaseAdminUserBody {
+    email: Option<String>,
+    email_confirmed_at: Option<String>,
+}
+
+pub async fn fetch_supabase_admin_user(
+    client: &Client,
+    config: &GatewayConfig,
+    user_id: &str,
+) -> Result<VerifiedAuthUser, String> {
+    let base = config
+        .supabase_url
+        .as_deref()
+        .map(|s| s.trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Supabase is not configured".to_string())?;
+    let service_key = config
+        .supabase_service_role_key
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Supabase is not configured".to_string())?;
+    let url = format!("{base}/auth/v1/admin/users/{user_id}");
+    let resp = client
+        .get(&url)
+        .header("apikey", service_key)
+        .bearer_auth(service_key)
+        .send()
+        .await
+        .map_err(|_| "Could not verify the signed-in user".to_string())?;
+    if !resp.status().is_success() {
+        return Err("Could not verify the signed-in user".to_string());
+    }
+    let body: SupabaseAdminUserBody = resp
+        .json()
+        .await
+        .map_err(|_| "Could not verify the signed-in user".to_string())?;
+    Ok(VerifiedAuthUser {
+        email: body.email.unwrap_or_default(),
+        verified: body
+            .email_confirmed_at
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty()),
+    })
+}
+
+pub async fn delete_supabase_admin_user(
+    client: &Client,
+    config: &GatewayConfig,
+    user_id: &str,
+) -> Result<(), String> {
+    let base = config
+        .supabase_url
+        .as_deref()
+        .map(|s| s.trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Supabase account deletion is not configured".to_string())?;
+    let service_key = config
+        .supabase_service_role_key
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Supabase account deletion is not configured".to_string())?;
+    let url = format!("{base}/auth/v1/admin/users/{user_id}");
+    let resp = client
+        .delete(&url)
+        .header("apikey", service_key)
+        .bearer_auth(service_key)
+        .header("accept", "application/json")
+        .send()
+        .await
+        .map_err(|_| "Supabase could not delete this account".to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Supabase could not delete this account ({})",
             resp.status().as_u16()
         ));
     }
@@ -271,7 +380,6 @@ async fn deliver_invite(
 mod tests {
     use super::*;
     use crate::auth::DEFAULT_LOCAL_WORKSPACE_UUID;
-    use reqwest::Client;
     use std::io::Write;
     use std::sync::{Arc, Mutex};
     use tracing::instrument::WithSubscriber;
@@ -334,7 +442,7 @@ mod tests {
             .json()
             .with_writer(move || CaptureWriter(writer.clone()))
             .finish();
-        send_invite_email(&GatewayHttp::new(&Client::new()), &config, &input)
+        send_invite_email(&Client::new(), &config, &input)
             .with_subscriber(subscriber)
             .await
             .unwrap();
