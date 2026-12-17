@@ -351,16 +351,22 @@ fn with_list_result_fields(mut result: Value, era: McpEra) -> Value {
     result
 }
 
+fn blackbox_capabilities() -> Value {
+    json!({
+        "tools": { "listChanged": false },
+        "prompts": { "listChanged": false },
+        "resources": { "listChanged": false },
+        "extensions": {
+            "io.modelcontextprotocol/skills": { "listChanged": false }
+        }
+    })
+}
+
 fn discover_result() -> Value {
     json!({
         "resultType": "complete",
         "supportedVersions": [MCP_PROTOCOL_STATELESS, MCP_PROTOCOL_LEGACY],
-        "capabilities": {
-            "tools": { "listChanged": false },
-            "prompts": { "listChanged": false },
-            "resources": { "listChanged": false },
-            "io.modelcontextprotocol/skills": { "listChanged": false }
-        },
+        "capabilities": blackbox_capabilities(),
         "_meta": {
             "io.modelcontextprotocol/serverInfo": {
                 "name": "blackbox",
@@ -410,15 +416,7 @@ async fn dispatch_blackbox_mcp(
                 MCP_PROTOCOL_LEGACY
             };
             let (server_name, capabilities) = if surface.include_blackbox {
-                (
-                    "blackbox",
-                    json!({
-                        "tools": { "listChanged": false },
-                        "prompts": { "listChanged": false },
-                        "resources": { "listChanged": false },
-                        "io.modelcontextprotocol/skills": { "listChanged": false }
-                    }),
-                )
+                ("blackbox", blackbox_capabilities())
             } else {
                 ("arex-mcp", json!({ "tools": { "listChanged": false } }))
             };
@@ -1018,6 +1016,17 @@ mod tests {
         assert!(body["result"].get("resultType").is_none());
         assert!(body["result"].get("ttlMs").is_none());
         assert!(body["result"].get("cacheScope").is_none());
+        assert!(body["result"]["capabilities"]["tools"].is_object());
+        assert!(body["result"]["capabilities"]["prompts"].is_object());
+        assert!(body["result"]["capabilities"]["resources"].is_object());
+        assert_eq!(
+            body["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/skills"]
+                ["listChanged"],
+            false
+        );
+        assert!(body["result"]["capabilities"]
+            .get("io.modelcontextprotocol/skills")
+            .is_none());
     }
 
     #[tokio::test]
@@ -1042,6 +1051,15 @@ mod tests {
         assert!(body["result"]["ttlMs"].as_u64().unwrap_or(0) > 0);
         assert!(body["result"]["capabilities"]["tools"].is_object());
         assert!(body["result"]["capabilities"]["prompts"].is_object());
+        assert!(body["result"]["capabilities"]["resources"].is_object());
+        assert_eq!(
+            body["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/skills"]
+                ["listChanged"],
+            false
+        );
+        assert!(body["result"]["capabilities"]
+            .get("io.modelcontextprotocol/skills")
+            .is_none());
         assert_eq!(
             body["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
             "blackbox"
@@ -1216,49 +1234,69 @@ mod tests {
         let (status, list) =
             post_mcp(&[], json!({"jsonrpc":"2.0","id":1,"method":"skills/list"})).await;
         assert_eq!(status, StatusCode::OK);
+        assert!(list["result"].get("resultType").is_none());
+        assert!(list["result"].get("ttlMs").is_none());
+        assert!(list["result"].get("cacheScope").is_none());
         let skills = list["result"]["skills"].as_array().expect("skills");
         for required in ["blackbox", "ui-testing", "setup"] {
             let found = skills
                 .iter()
-                .find(|s| s["name"] == required)
+                .find(|s| s["frontmatter"]["name"] == required)
                 .expect("required skill");
-            assert_eq!(found["uri"], format!("skill://{required}"));
-            assert!(found["manifest"]["sha256"]
-                .as_str()
-                .is_some_and(|v| !v.is_empty()));
-            assert!(found["manifest"]["sizeBytes"]
-                .as_u64()
-                .is_some_and(|v| v > 0));
+            let skill_uri = format!("skill://{required}/SKILL.md");
+            assert_eq!(found["uri"], skill_uri);
+            let skill_md = found["resources"]
+                .as_array()
+                .expect("resources")
+                .iter()
+                .find(|resource| resource["uri"] == skill_uri)
+                .expect("SKILL.md resource");
+            assert!(skill_md["digest"].as_str().is_some_and(|digest| digest
+                .starts_with("sha256:")
+                && digest.len() > "sha256:".len()));
+            assert!(skill_md["size"].as_u64().is_some_and(|size| size > 0));
         }
 
         let (get_status, get_skill) = post_mcp(
             &[],
-            json!({"jsonrpc":"2.0","id":2,"method":"skills/get","params":{"name":"blackbox"}}),
+            json!({
+                "jsonrpc":"2.0",
+                "id":2,
+                "method":"skills/get",
+                "params":{"uri":"skill://blackbox/SKILL.md"}
+            }),
         )
         .await;
         assert_eq!(get_status, StatusCode::OK);
-        assert_eq!(get_skill["result"]["skill"]["name"], "blackbox");
-        assert_eq!(
-            get_skill["result"]["contents"][0]["uri"],
-            "skill://blackbox"
-        );
+        assert_eq!(get_skill["result"]["frontmatter"]["name"], "blackbox");
+        assert_eq!(get_skill["result"]["uri"], "skill://blackbox/SKILL.md");
+        assert!(get_skill["result"].get("contents").is_none());
 
         let (read_status, read_skill) = post_mcp(
             &[],
-            json!({"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"skill://blackbox"}}),
+            json!({
+                "jsonrpc":"2.0",
+                "id":3,
+                "method":"resources/read",
+                "params":{"uri":"skill://blackbox/SKILL.md"}
+            }),
         )
         .await;
         assert_eq!(read_status, StatusCode::OK);
         assert_eq!(
             read_skill["result"]["contents"][0]["uri"],
-            "skill://blackbox"
+            "skill://blackbox/SKILL.md"
         );
-        assert!(read_skill["result"]["contents"][0]["manifest"]["sha256"]
+        assert_eq!(
+            read_skill["result"]["contents"][0]["mimeType"],
+            "text/markdown"
+        );
+        assert!(read_skill["result"]["contents"][0]["text"]
             .as_str()
-            .is_some_and(|v| !v.is_empty()));
-        assert!(read_skill["result"]["contents"][0]["manifest"]["sizeBytes"]
-            .as_u64()
-            .is_some_and(|v| v > 0));
+            .is_some_and(|text| text.contains("# Softprobe Blackbox")));
+        assert!(read_skill["result"]["contents"][0]
+            .get("manifest")
+            .is_none());
     }
 
     #[tokio::test]
@@ -1434,10 +1472,18 @@ mod tests {
             .iter()
             .any(|v| v.as_str() == Some(MCP_PROTOCOL_LEGACY)));
         assert_eq!(discover["result"]["resultType"], "complete");
-        assert!(discover["result"]["capabilities"]["io.modelcontextprotocol/skills"].is_object());
+        assert_eq!(
+            discover["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/skills"]
+                ["listChanged"],
+            false
+        );
+        assert!(discover["result"]["capabilities"]
+            .get("io.modelcontextprotocol/skills")
+            .is_none());
         eprintln!(
             "server/discover ok versions={:?} skills_cap={}",
-            versions, discover["result"]["capabilities"]["io.modelcontextprotocol/skills"]
+            versions,
+            discover["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/skills"]
         );
 
         let (status, missing_meta) = post_mcp_tcp(
@@ -1524,11 +1570,14 @@ mod tests {
         )
         .await;
         assert_eq!(status, reqwest::StatusCode::OK);
+        assert_eq!(skills["result"]["resultType"], "complete");
+        assert_eq!(skills["result"]["ttlMs"], LIST_RESULT_TTL_MS);
+        assert_eq!(skills["result"]["cacheScope"], "public");
         let skill_names: Vec<&str> = skills["result"]["skills"]
             .as_array()
             .expect("skills")
             .iter()
-            .filter_map(|s| s["name"].as_str())
+            .filter_map(|s| s["frontmatter"]["name"].as_str())
             .collect();
         for required in ["blackbox", "ui-testing", "setup"] {
             assert!(
@@ -1544,25 +1593,27 @@ mod tests {
             &[
                 ("MCP-Protocol-Version", MCP_PROTOCOL_STATELESS),
                 ("Mcp-Method", "skills/get"),
-                ("Mcp-Name", "blackbox"),
             ],
             json!({
                 "jsonrpc":"2.0",
                 "id":7,
                 "method":"skills/get",
-                "params":{"name":"blackbox","_meta":stateless_meta()}
+                "params":{"uri":"skill://blackbox/SKILL.md","_meta":stateless_meta()}
             }),
         )
         .await;
         assert_eq!(status, reqwest::StatusCode::OK);
-        assert_eq!(get_skill["result"]["skill"]["name"], "blackbox");
-        assert!(get_skill["result"]["skill"]["manifest"]["sha256"]
-            .as_str()
-            .is_some_and(|v| !v.is_empty()));
-        eprintln!(
-            "skills/get blackbox ok sha256={}",
-            get_skill["result"]["skill"]["manifest"]["sha256"]
-        );
+        assert_eq!(get_skill["result"]["frontmatter"]["name"], "blackbox");
+        assert_eq!(get_skill["result"]["uri"], "skill://blackbox/SKILL.md");
+        let digest = get_skill["result"]["resources"]
+            .as_array()
+            .expect("resources")
+            .iter()
+            .find(|resource| resource["uri"] == "skill://blackbox/SKILL.md")
+            .and_then(|resource| resource["digest"].as_str())
+            .expect("SKILL.md digest");
+        assert!(digest.starts_with("sha256:"));
+        eprintln!("skills/get blackbox ok digest={digest}");
 
         let (status, read_skill) = post_mcp_tcp(
             &client,
@@ -1575,18 +1626,29 @@ mod tests {
                 "jsonrpc":"2.0",
                 "id":8,
                 "method":"resources/read",
-                "params":{"uri":"skill://ui-testing","_meta":stateless_meta()}
+                "params":{"uri":"skill://ui-testing/SKILL.md","_meta":stateless_meta()}
             }),
         )
         .await;
         assert_eq!(status, reqwest::StatusCode::OK);
         assert_eq!(
             read_skill["result"]["contents"][0]["uri"],
-            "skill://ui-testing"
+            "skill://ui-testing/SKILL.md"
         );
+        assert_eq!(
+            read_skill["result"]["contents"][0]["mimeType"],
+            "text/markdown"
+        );
+        let body = read_skill["result"]["contents"][0]["text"]
+            .as_str()
+            .expect("markdown body");
+        assert!(body.contains("# Softprobe UI Testing"));
+        assert!(read_skill["result"]["contents"][0]
+            .get("manifest")
+            .is_none());
         eprintln!(
-            "resources/read skill://ui-testing ok bytes={}",
-            read_skill["result"]["contents"][0]["manifest"]["sizeBytes"]
+            "resources/read skill://ui-testing/SKILL.md ok bytes={}",
+            body.len()
         );
     }
 }

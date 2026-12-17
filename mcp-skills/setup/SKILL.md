@@ -1,3 +1,8 @@
+---
+name: setup
+description: MCP-first onboarding for workspace and telemetry setup.
+---
+
 # setup skill
 
 Use this skill to onboard a project to Blackbox MCP quickly and safely.
