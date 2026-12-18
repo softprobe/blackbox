@@ -111,12 +111,11 @@ def test_event_proposals_bind_speaker_and_preserve_statement_evidence():
     text = ". ".join(item.quote for item in excerpts[:-1])
     accepted = proc.claims(dict(content=text, event_type="message.accepted"))
     assert [c.kind for c in accepted] == [
+        "statement",
         "competition",
-        "statement",
-        "statement",
-        "statement",
         "fundraiser",
     ]
+    assert accepted[0] == Claim(quote=text)
     assert not any(c.who or c.when for c in accepted)
     assert proc.claims(dict(content=text, event_type="message.generated")) == [
         Claim(quote=text)
@@ -147,7 +146,11 @@ def test_first_person_attribution_does_not_turn_an_object_into_the_actor():
     result = proc.claims(
         dict(content=". ".join(c.quote for c in events), event_type="message.accepted")
     )
-    assert [r.who for r in result] == ["", "Lisa"]
+    assert [(r.name, r.who) for r in result] == [
+        ("", ""),
+        ("Food Fair", ""),
+        ("Boston", "Lisa"),
+    ]
 
 
 def test_reported_third_party_attendance_preserves_person():
@@ -167,3 +170,62 @@ def test_reported_third_party_attendance_preserves_person():
     assert proc.claims(dict(content=claim.quote, event_type="message.accepted")) == [
         claim
     ]
+
+
+def test_search_retains_the_source_when_extraction_loses_context(tmp_path):
+    from thelake_memory.occurrences import Claim, Plan
+
+    from blackbox_memory.rdf_processor import Claims
+
+    proc = RDFProcessor()
+    text = "We went to Kyoto. My family loved the trip. I bought a fan yesterday."
+    purchase = Claim(
+        quote="I bought a fan yesterday.",
+        kind="acquisition",
+        name="fan",
+        when="yesterday",
+    )
+    proc.extract = lambda *_: Claims(
+        claims=[Claim(quote="My family loved the trip."), purchase]
+    )
+    event = dict(event_type="message.accepted", content=text)
+    assert proc.claims(event) == [Claim(quote=text), purchase]
+    store = Store(f"sqlite:///{tmp_path}/source.db", "scope")
+    try:
+        build = store.install(
+            load_ontology((EXAMPLES / "claims.yaml").read_text()),
+            profile="default",
+            pipeline="test",
+        )
+        store.append(
+            [
+                dict(
+                    **event,
+                    event_id="kyoto",
+                    user_id="u",
+                    session_id="s",
+                    task_id="",
+                    timestamp_ns=2 * 86400 * 10**9,
+                    attributes={},
+                    ref="",
+                    span_id="",
+                    trace_id="",
+                    signal="log",
+                )
+            ]
+        )
+        assert store.process_one(build, proc)
+        found = store.recall("u", query="Kyoto", plan=Plan(focus="user"))
+        assert [r["content"] for r in found["items"]] == ["[1970-01-03] User: " + text]
+        assert found["items"][0]["evidence"] == ["kyoto"]
+        assert not store.recall("u", query="Kyoto", as_of=1)["items"]
+        assert not store.recall("other", query="Kyoto")["items"]
+        result = store.recall(
+            "u",
+            plan=Plan(focus="user", mode="elapsed", kind="acquisition", name="fan"),
+            as_of=4 * 86400 * 10**9,
+        )
+        assert result["calculation"]["sources"] == ["kyoto"]
+        assert len(result["calculation"]["revisions"]) == 1
+    finally:
+        store.close()
