@@ -20,6 +20,7 @@ class Citation(BaseModel):
 
 class Timeline(BaseModel):
     citations: list[Citation]
+    interpretation: str = ""
 
 
 class Suggestion(BaseModel):
@@ -47,7 +48,16 @@ ORDER = (
     CITE
     + """Find all reports of the events needed for the chronology, including asides.
 Include context distinguishing the event, actors, occurrence time, plans and actual outcomes.
-Select the user's reports verbatim. Do not infer dates, calculate or answer the question."""
+Write a concise temporal interpretation that addresses the question using only the cited evidence.
+Anchor each relative phrase to its own report date. Distinguish when something happened from
+when it was reported. Resolve ordering and elapsed calendar time. For implicit times, give the
+best supported estimate and state the assumption. A recent occurrence can use the report date
+as an approximation, never as a confirmed date. When two sources disagree, preserve the conflict.
+For durations, give days and whole weeks with any remaining days, using the requested units.
+Mention constraints on time windows. Avoid counting repeated references to the same event twice.
+Keep all relevant names and quantities. Do not infer completion from a plan, invent missing
+events or accept a false premise. If a necessary event is missing, identify the gap.
+Use at most 120 words. Return an empty interpretation if the evidence is unrelated."""
 )
 
 
@@ -82,7 +92,14 @@ def calendar_notes(quote, reported, prefix):
             days = (int(count) if count.isdigit() else NUMBERS.index(count)) * (
                 7 if unit.startswith("week") else 1
             )
-        yield f"{term} = {reported - timedelta(days=days)}"
+        resolved = reported - timedelta(days=days)
+        suffix = quote[match.end() :].lower()
+        weekday = re.match(
+            r"[, ]+(?:on )?(?:a )?(" + "|".join(WEEKDAYS) + r")\b", suffix
+        )
+        if weekday and WEEKDAYS[resolved.weekday()] != weekday[1]:
+            continue
+        yield f"{term} = {resolved}"
 
 
 def report_interval(timestamps):
@@ -100,7 +117,7 @@ def report_interval(timestamps):
     return f"Reports are {gap}. Event dates may differ. "
 
 
-def derive(extract, plan, question, items):
+def derive(extract, plan, question, items, as_of):
     """Keep source text and inference separate, without creating persistent claims."""
     records = []
     remaining = 6000
@@ -117,8 +134,11 @@ def derive(extract, plan, question, items):
     if not records:
         return None
     advice = plan.intent == "recommendation"
+    request = dict(question=question, records=records)
+    if not advice and as_of is not None:
+        request["reference_date"] = str(day(as_of))
     proposed = extract(
-        json.dumps(dict(question=question, records=records), ensure_ascii=False),
+        json.dumps(request, ensure_ascii=False),
         Suggestion if advice else Timeline,
         ADVISE if advice else ORDER,
     )
@@ -152,4 +172,11 @@ def derive(extract, plan, question, items):
         lines.sort(key=lambda pair: pair[0])
         if plan.mode == "elapsed" and plan.name and plan.until:
             header = report_interval(timestamp for timestamp, _ in lines) + header
+        if proposed.interpretation.strip():
+            header = (
+                "Temporal interpretation (inferred): "
+                + proposed.interpretation.strip()
+                + "\n"
+                + header
+            )
     return "\n".join([header, *dict.fromkeys(line for _, line in lines)])

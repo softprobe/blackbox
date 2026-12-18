@@ -159,3 +159,32 @@ def test_elapsed_distinguishes_report_spacing_from_event_time():
     fresh = {"items": data["items"]}
     proc.enrich(fresh, plan, "When?")
     assert "apart" not in fresh["answer"]
+
+
+def test_timeline_interpretation_is_labeled_and_cannot_override_a_conflicting_weekday():
+    text = "We went sailing two weeks ago on a Saturday morning."
+    proc = RDFProcessor()
+    data = {"items": [source(text, "2024-04-14")]}
+    proc.extract = Mock(
+        return_value=Timeline(
+            citations=[Citation(index=0, quote=text)],
+            interpretation="The trip was around the end of March.",
+        )
+    )
+    proc.enrich(
+        data,
+        RecallPlan(intent="timeline", focus="user"),
+        "When did we sail?",
+        as_of=1713139200000000000,
+    )
+    assert "2024-04-15" in proc.extract.call_args.args[0]
+    assert "Temporal interpretation (inferred)" in data["answer"]
+    assert "around the end of March" in data["answer"]
+    assert "2024-03-31" not in data["answer"]
+    assert text in data["answer"]
+    proc.extract = Mock(
+        return_value=Timeline(citations=[], interpretation="The trip was in July.")
+    )
+    fresh = {"items": data["items"]}
+    proc.enrich(fresh, RecallPlan(intent="timeline", focus="user"), "When?")
+    assert "answer" not in fresh

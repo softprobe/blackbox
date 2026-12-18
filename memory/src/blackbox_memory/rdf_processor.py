@@ -131,7 +131,7 @@ class RDFProcessor:
             return RecallPlan(focus=plan.focus, intent=plan.intent)
         return plan
 
-    def enrich(self, data, plan, question, max_tokens=None):
+    def enrich(self, data, plan, question, max_tokens=None, *, as_of=None):
         if (
             not data["items"]
             or data.get("calculation")
@@ -145,7 +145,7 @@ class RDFProcessor:
             )
             if remaining <= 0:
                 return
-        context = derive(self.extract, plan, question, data["items"])
+        context = derive(self.extract, plan, question, data["items"], as_of)
         if context and (max_tokens is None or len(context.encode()) <= remaining):
             data["answer"] = context
 

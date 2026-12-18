@@ -202,7 +202,7 @@ def create_app(
         if plan is not None:
             try:
                 runtime.planners[req.profile].enrich(
-                    result, plan, req.query, req.max_tokens
+                    result, plan, req.query, req.max_tokens, as_of=req.as_of
                 )
             except Exception as exc:
                 raise HTTPException(503, "evidence selection unavailable") from exc
