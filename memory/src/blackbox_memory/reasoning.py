@@ -85,7 +85,22 @@ def calendar_notes(quote, reported, prefix):
         yield f"{term} = {reported - timedelta(days=days)}"
 
 
-def derive(extract, intent, question, items):
+def report_interval(timestamps):
+    dates = sorted({day(t) for t in timestamps})
+    if len(dates) != 2:
+        return ""
+    days = (dates[1] - dates[0]).days
+    weeks, extra = divmod(days, 7)
+    gap = f"{days} day{'s' if days != 1 else ''} apart"
+    if weeks:
+        duration = f"{weeks} week{'s' if weeks != 1 else ''}"
+        if extra:
+            duration += f" and {extra} day{'s' if extra != 1 else ''}"
+        gap += f" ({duration})"
+    return f"Reports are {gap}. Event dates may differ. "
+
+
+def derive(extract, plan, question, items):
     """Keep source text and inference separate, without creating persistent claims."""
     records = []
     remaining = 6000
@@ -101,7 +116,7 @@ def derive(extract, intent, question, items):
             break
     if not records:
         return None
-    advice = intent == "recommendation"
+    advice = plan.intent == "recommendation"
     proposed = extract(
         json.dumps(dict(question=question, records=records), ensure_ascii=False),
         Suggestion if advice else Timeline,
@@ -135,4 +150,6 @@ def derive(extract, intent, question, items):
     else:
         header = "User reports by date of message:"
         lines.sort(key=lambda pair: pair[0])
+        if plan.mode == "elapsed" and plan.name and plan.until:
+            header = report_interval(timestamp for timestamp, _ in lines) + header
     return "\n".join([header, *dict.fromkeys(line for _, line in lines)])

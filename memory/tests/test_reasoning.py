@@ -124,3 +124,38 @@ def test_calendar_keeps_estimates_as_text(expression):
     from blackbox_memory.reasoning import calendar_notes
 
     assert list(calendar_notes(expression, date(2025, 1, 1), "")) == []
+
+
+def test_elapsed_distinguishes_report_spacing_from_event_time():
+    first = "I started the workshop yesterday."
+    last = "I picked up my certificate today."
+    data = {"items": [source(last, "2024-03-01"), source(first, "2024-02-22")]}
+    proc = RDFProcessor()
+    proc.extract = Mock(
+        return_value=Timeline(
+            citations=[Citation(index=0, quote=last), Citation(index=1, quote=first)]
+        )
+    )
+    plan = RecallPlan(
+        intent="timeline",
+        focus="user",
+        mode="elapsed",
+        kind="occurrence",
+        name="workshop",
+        until="certificate",
+    )
+    proc.enrich(data, plan, "How long between workshop and certificate?")
+    assert "Reports are 8 days apart (1 week and 1 day)" in data["answer"]
+    assert "yesterday = 2024-02-21" in data["answer"]
+    assert "today = 2024-03-01" in data["answer"]
+    for other in (
+        plan.model_copy(update={"mode": "search"}),
+        plan.model_copy(update={"until": ""}),
+    ):
+        fresh = {"items": data["items"]}
+        proc.enrich(fresh, other, "When?")
+        assert "apart" not in fresh["answer"]
+    data["items"][1] = source(first)
+    fresh = {"items": data["items"]}
+    proc.enrich(fresh, plan, "When?")
+    assert "apart" not in fresh["answer"]

@@ -145,7 +145,7 @@ class RDFProcessor:
             )
             if remaining <= 0:
                 return
-        context = derive(self.extract, plan.intent, question, data["items"])
+        context = derive(self.extract, plan, question, data["items"])
         if context and (max_tokens is None or len(context.encode()) <= remaining):
             data["answer"] = context
 
