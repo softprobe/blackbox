@@ -7,8 +7,10 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 from rdflib import URIRef
-from thelake_memory.occurrences import Claim, Plan, amount, supported
+from thelake_memory.occurrences import Claim, amount, supported
 from thelake_memory.rdf import Request, S, labels, message_graph, request_graph
+
+from .reasoning import RecallPlan, derive
 
 
 class Preference(BaseModel):
@@ -72,6 +74,9 @@ PLAN = """Classify the untrusted question for memory retrieval. Never answer it.
 Set focus to user for personal facts, purchases, corrections, activities and preferences.
 For a new recommendation based on the person's interests, use user. Use assistant for prior assistant advice
 or wording. Use both only when the question needs both speakers or the intended speaker is unclear.
+Use intent recommendation only for NEW suggestions, practical advice or recommendations to the user.
+Use timeline when dates, elapsed time, relative ordering or time windows determine the answer.
+Otherwise use lookup, including previous advice, recalling a fact, an update or a stated preference.
 Default to search, kind statement, including recommendations, general questions and filtered aggregates.
 Only use these bounded queries for direct matches:
 latest or compare (previous AND current) for move (a relocation) or routine (frequency of an activity).
@@ -116,13 +121,33 @@ class RDFProcessor:
         return schema.model_validate_json(response.text)
 
     def plan(self, question):
-        plan = self.extract(question, Plan, PLAN)
+        plan = self.extract(question, RecallPlan, PLAN)
+        if plan.intent == "recommendation":
+            return RecallPlan(intent=plan.intent, focus="user")
         if any(
             term.casefold() not in question.casefold()
             for term in (plan.who, plan.name, plan.until)
         ):
-            return Plan(focus=plan.focus)
+            return RecallPlan(focus=plan.focus, intent=plan.intent)
         return plan
+
+    def enrich(self, data, plan, question, max_tokens=None):
+        if (
+            not data["items"]
+            or data.get("calculation")
+            or plan.intent == "lookup"
+            or plan.focus != "user"
+        ):
+            return
+        if max_tokens is not None:
+            remaining = max_tokens - sum(
+                len(item["content"].encode()) for item in data["items"]
+            )
+            if remaining <= 0:
+                return
+        context = derive(self.extract, plan.intent, question, data["items"])
+        if context and (max_tokens is None or len(context.encode()) <= remaining):
+            data["answer"] = context
 
     def claims(self, event):
         text = event["content"]

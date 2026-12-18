@@ -196,7 +196,17 @@ def create_app(
                 plan = runtime.planners[req.profile].plan(req.query)
             except Exception as exc:
                 raise HTTPException(503, "query planning unavailable") from exc
-        return store.recall(plan=plan, planned_build=planned_build, **req.model_dump())
+        result = store.recall(
+            plan=plan, planned_build=planned_build, **req.model_dump()
+        )
+        if plan is not None:
+            try:
+                runtime.planners[req.profile].enrich(
+                    result, plan, req.query, req.max_tokens
+                )
+            except Exception as exc:
+                raise HTTPException(503, "evidence selection unavailable") from exc
+        return result
 
     return app
 

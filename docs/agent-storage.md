@@ -325,6 +325,14 @@ Blackbox maps a question to a bounded typed query or ordinary search. The planne
 
 For SQLite and PostgreSQL, reuse the tables in the [query reference](agent-memory-queries.md). Store the canonical typed projection in `am_claim_revision.value`, reader text in `content` and source IDs in `am_support`. Use the same projection to build `am_graph`, `am_quad` and `am_term`. Its normalized names are scoped grouping keys, never global identity assertions. No extra Parquet reads are needed. A complete calculation over extracted events cannot prove capture completeness. Require evidence inspection for ambiguous names, conflicting amounts or unclear dates. This design covers bounded personal histories. Large histories require measuring the cost of loading the eligible projection.
 
+### Using dates and preferences at recall
+
+The Blackbox planner distinguishes a new recommendation from a request to recall a prior answer. A recommendation can use personal constraints, prior choices and interests expressed in the user's own words. The model selects verbatim support in the authorized page and proposes a suggestion. The gateway checks the quoted text against the cited user records. It labels the suggestion as an inference in the response and never stores it as an asserted preference. A matching quotation supports inspection, but cannot guarantee the suggestion is appropriate.
+
+For chronology questions, a typed calculation takes precedence. Otherwise Blackbox selects relevant user quotations and orders them by report time. It resolves relative day and week expressions against each source's UTC date, keeping approximate language and the original quotation. A report date alone does not prove when an event occurred. Both kinds of derived context use the existing response budget, leave the original items intact and depend only on the visible page. A missing or invalid citation cannot become an answer.
+
+An explicit `as_of` always excludes observations after that instant. If an application has only a calendar date, it can supply the last nanosecond of that UTC day. For comparisons, report this separately from the exact timestamp policy and keep the reader and judge fixed.
+
 ### Supported interpretation boundaries
 
 The shared example handles English text with explicit dates, today and yesterday, and daily, weekly, fortnightly or monthly recurrence. For an omitted year it chooses the most recent matching past calendar date. The gateway accepts the original user and generated messages as source material. Generated replies remain attributed excerpts. The user-side extractor proposes quotations and task-specific fields. Unclassified text can remain a plain quotation. Verbatim matching, speaker checks and SHACL reject structural errors. An extraction model can still misunderstand attribution or miss an event.

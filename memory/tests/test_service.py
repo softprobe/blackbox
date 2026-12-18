@@ -287,7 +287,7 @@ def test_baggage_and_server_authorization(config, monkeypatch):
 
 
 def test_event_recall_uses_same_accepted_sources_as_gateway(config):
-    from thelake_memory.occurrences import Claim, Plan
+    from thelake_memory.occurrences import Claim
 
     from blackbox_memory import rdf_processor
 
@@ -303,8 +303,8 @@ def test_event_recall_uses_same_accepted_sources_as_gateway(config):
         text = "I compete in squash."
 
         def extract(source, schema, instructions):
-            if schema is Plan:
-                return Plan(mode="count", kind="competition")
+            if schema is rdf_processor.RecallPlan:
+                return rdf_processor.RecallPlan(mode="count", kind="competition")
             return rdf_processor.Claims(
                 claims=[Claim(kind="competition", quote=text, name="squash")]
             )
@@ -328,8 +328,6 @@ def test_event_recall_uses_same_accepted_sources_as_gateway(config):
 
 
 def test_event_planner_waits_for_build_promotion(config):
-    from thelake_memory.occurrences import Plan
-
     from blackbox_memory import rdf_processor
 
     settings = yaml.safe_load(config.read_text())
@@ -351,7 +349,7 @@ def test_event_planner_waits_for_build_promotion(config):
 
         def plan(query):
             queries.append(query)
-            return Plan()
+            return rdf_processor.RecallPlan()
 
         rt.processors["default"].plan = plan
 
@@ -366,3 +364,65 @@ def test_event_planner_waits_for_build_promotion(config):
         assert queries == []
         rt.store.activate(rt.builds["default"])
         assert read().status_code == 200 and queries == ["my history"]
+
+
+def test_recommendations_respect_visibility_budget_and_leave_records_unchanged(config):
+    from blackbox_memory import rdf_processor
+    from blackbox_memory.reasoning import Citation, RecallPlan, Suggestion
+
+    settings = yaml.safe_load(config.read_text())
+    settings["profiles"]["default"] = dict(
+        ontology=str(Path(rdf_processor.__file__).with_name("events.yaml")),
+        processor="rdf",
+        version="events",
+    )
+    config.write_text(yaml.safe_dump(settings))
+    with gateway(config, lambda _: httpx.Response(200, json={})) as client:
+        rt = client.app.state.runtime
+        proc = rt.processors["default"]
+        text = "I like quiet rooms."
+
+        def extract(observation, schema, instructions):
+            if schema is RecallPlan:
+                return RecallPlan(intent="recommendation", focus="user")
+            if schema is Suggestion:
+                assert text in observation
+                return Suggestion(
+                    citations=[Citation(index=0, quote=text)],
+                    suggestion="Consider a courtyard room.",
+                )
+            return rdf_processor.Claims(claims=[])
+
+        proc.extract = extract
+        payload = message(text)
+        payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["timeUnixNano"] = (
+            "1000000000"
+        )
+        assert client.post("/v1/logs", headers=WRITE, json=payload).status_code == 200
+        assert rt.step("default")
+
+        def recall(**options):
+            body = {
+                "user_id": "u",
+                "query": "What kind of room should I choose?",
+                **options,
+            }
+            res = client.post("/v1/memory/recall", headers=READ, json=body)
+            assert res.status_code == 200
+            return res.json()
+
+        result = recall(as_of=1000000000)
+        assert (
+            "courtyard" in result["answer"] and "suggestion" in result["answer"].lower()
+        )
+        assert text in result["answer"]
+        (item,) = result["items"]
+        assert "courtyard" not in item["content"] and item["evidence"] == ["event1"]
+        assert "answer" not in recall(max_tokens=len(item["content"].encode()))
+        assert "answer" not in recall(as_of=999999999)
+        assert "answer" not in recall(user_id="other")
+        assert "answer" not in recall(known_at=0)
+        assert (
+            "courtyard"
+            not in client.get("/v1/records/event1?user_id=u", headers=READ).text
+        )
