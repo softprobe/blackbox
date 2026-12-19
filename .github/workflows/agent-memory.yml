@@ -34,3 +34,20 @@ jobs:
         run: |
           psql "${MEMORY_TEST_POSTGRES/+psycopg/}" -v ON_ERROR_STOP=1 -f memory/tests/storage/enable_vector.sql
           python -m pytest -q memory/tests
+
+  benchmarks:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: memory
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: |
+          uv venv --python 3.12
+          uv pip install -e '.[vertex]' -r benchmarks/requirements.txt
+          .venv/bin/ruff check benchmarks
+          .venv/bin/ruff format --check benchmarks
+          .venv/bin/python -m pytest -q benchmarks

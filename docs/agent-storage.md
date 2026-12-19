@@ -4,11 +4,9 @@
 
 **Broader design proposal.** An agent should be able to resume a conversation, recall knowledge across sessions and show its sources. Keep the original OpenTelemetry observations. Describe derived knowledge with [published ontologies](#ontologies-and-memory-algorithms). A team can then change its memory algorithm without changing instrumentation or rewriting history.
 
-The [storage design](#storage-and-retrieval) uses SQL for the knowledge graph, FAISS for semantic search and DuckLake for original evidence. The [query reference](agent-memory-queries.md) includes schemas and sample queries. The [benchmark plan](#benchmark-plan) separates the existing prototype from proposed ontology capabilities.
+The [storage design](#storage-and-retrieval) uses SQL for the knowledge graph, FAISS for semantic search and DuckLake for original evidence. The [query reference](agent-memory-queries.md) includes schemas and sample queries. The [benchmark plan](#benchmark-plan) describes how to measure the contribution of the ontology.
 
 Expose three reads, `history`, `recall` and `get`. Independent workers derive knowledge from committed observations. A reader groups observations into episodes when needed. Producers do not need to mark episode boundaries.
-
-**Historical prototype.** See [session queries](../README.md#query-your-sessions) and the [MCP tool reference](../mcp-skills/blackbox/references/mcp-tools.md) for the available Blackbox features. The separate [gateway](https://github.com/softprobe/blackbox/blob/f2615769e8a80195c2d49a66146d5a421d349bf7/memory/README.md) and [store](https://github.com/softprobe/thelake/blob/6376b284880583683686fb66efbeca440412ab25/packages/agent-memory/README.md) prototypes accept one value per actor, predicate and task. The prototypes use database vector search. Their YAML schema and `set` and `withdraw` commands are implementation details. The examples below specify the proposed design, including RDF and SHACL support that the prototype lacks.
 
 ## One request across two sessions
 
@@ -90,7 +88,7 @@ For delivery-aware applications, keep `message.generated`, `message.delivered` a
 
 [OTLP permits duplicates and specifies delivery per hop](https://opentelemetry.io/docs/specs/otlp/#duplicate-data). A collector acknowledgment cannot serve as a storage receipt. Keep standard OTLP responses. A durable client retains pending events until `get` confirms their stable IDs, matching payload digests and commit cursor. Both parties hash the same versioned canonical content, including actor, session, task, event kind and typed body. Exclude transport IDs that change on retry. A digest mismatch is a conflict, even if the event ID exists. Read that confirmation from the committed record, independently of asynchronous session summaries and semantic indexes. For atomic batch append, expected-revision checks or undo, use a transactional framework adapter that returns a commit cursor and exports the committed events with the same IDs. Avoid independent application writes to both paths.
 
-Durable ingestion must capture native event names and typed bodies before normalization. The [prototype log model](https://github.com/softprobe/thelake/blob/6376b284880583683686fb66efbeca440412ab25/src/models/log.rs#L11-L44) stores string bodies and lacks a native event name field. Preserve the original fields before projecting this model.
+Durable ingestion must capture native event names and typed bodies before normalization. The [log model](https://github.com/softprobe/thelake/blob/6376b284880583683686fb66efbeca440412ab25/src/models/log.rs#L11-L44) stores string bodies and lacks a native event name field. Preserve the original fields before projecting this model.
 
 For the proposed durable OTLP path, commit a manifest of memory-bearing traces and logs with their DuckLake evidence. Include stable IDs, logical locators and order within the commit. Project the feed in DuckLake commit order and then by ordinal within each commit. Serialize workspace position assignment and bind each locator to the accepted attempt. Projection retries preserve that position. Advance its cursor in the same transaction as the readable journal entries. Retain the feed for replay. A [best-effort span hook](https://github.com/softprobe/thelake/blob/6376b284880583683686fb66efbeca440412ab25/src/ingest/post_commit.rs#L1-L15) can wake a worker. Recovery needs the durable feed for both signals.
 
@@ -433,7 +431,7 @@ Framework adapters translate native lifecycle operations. An [OpenAI session](ht
 
 Freeze the existing RDF message release and compare the event profile against that build, Mem0, Graphiti and Hindsight. Use fresh isolated stores, identical histories, models, budgets and the original judge. Reuse the travel profile as a regression control. Pass the public question date as the event query clock. Keep ranked candidates, calculation evidence, rendered reader input and answers locally. Publish only numeric outcomes and an audit of disputed grades. Separate a missed extraction, missing candidate, clipped evidence, incorrect calculation and reader error. The six diagnosed questions motivated the design and cannot estimate held-out generalization.
 
-**Decision.** Which parts of the ontology improve correct, authorized recall and task completion enough to justify their cost? Compare the existing prototype first. Keep its results separate from future RDF builds. The [frozen prototype](https://github.com/softprobe/blackbox/tree/f2615769e8a80195c2d49a66146d5a421d349bf7/memory) used LangMem, a single value per predicate and scope, SQL revisions and exact vector search. Run it only with the [historical benchmark](https://github.com/softprobe/dev/tree/3f63cde7c39c653621faf6647afc6e287056ebd7/products/blackbox/memory-benchmark) in a separate environment.
+Use the [memory benchmark runner](../memory/benchmarks/README.md) to compare the working tree with the message RDF release and other providers. Its profile audit pairs the fixed event release, schema-only extraction, guided extraction and Hindsight by question ID.
 
 ### Compare memory systems
 

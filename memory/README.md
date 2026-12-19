@@ -6,6 +6,8 @@ Install `blackbox-memory` once for the gateway, [ontology](src/blackbox_memory/o
 
 Embedded Python callers upgrading from `thelake-memory` should use the [new imports](storage.md#upgrade-an-embedded-caller). Keep the same memory database and workspace. The HTTP and MCP interfaces are unchanged.
 
+The [memory benchmarks](benchmarks/README.md) compare this checkout with Mem0, Graphiti, Hindsight and the earlier message RDF release. Install their dependencies in a separate environment.
+
 ## Run the example
 
 You need Python 3.12+, [uv](https://docs.astral.sh/uv/) and the [Blackbox CLI](../README.md). Start a local instance with `blackbox up` in a separate terminal, or use your existing local instance on port 4318. From this directory run the following in one shell. The database lives under your home directory. Use fresh demo credentials.
@@ -99,7 +101,7 @@ Each configured name selects one [installed profile](src/blackbox_memory/runtime
 - Use `processor: attributes` with a v1 [scalar ontology](examples/travel.yaml) for explicit structured events. The [field mapping](examples/attributes.yaml) reads configured OTLP attributes directly. An explicit unset value withdraws the claim.
 - Omit profiles for source-only history and search. The gateway rejects unknown processor names at startup, including in serve-only mode.
 
-To migrate a custom parser or the [original prototype](https://github.com/softprobe/blackbox/tree/f2615769e8a80195c2d49a66146d5a421d349bf7/memory), translate the domain into a new ontology definition and choose the matching built-in processor. Use a fresh environment and follow the replay and activation instructions below. Compare results before switching. The old release is needed to operate an old parser during migration.
+To migrate a custom parser, translate the domain into a new ontology definition and choose the matching built-in processor. Use a fresh environment and follow the replay and activation instructions below. Compare results before switching. The old release is needed to operate an old parser during migration.
 
 Embedding providers remain independent. A trusted Python distribution may register `blackbox.memory_embeddings` entry points. The provider accepts its configured options and supplies `space` and `embed(text, *, query=False)`. Change the space whenever the embedding model, dimensions, input format, normalization or distance convention changes. See the [embedding provider test](tests/test_service.py).
 
