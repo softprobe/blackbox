@@ -85,3 +85,25 @@ def test_unavailable_model_operation_cannot_execute():
     ):
         proc.extract = lambda *_, p=plan: p
         assert proc.plan("What happened?").mode == "search"
+
+
+def test_personal_example_binds_schema_only_writer_and_planner(tmp_path, monkeypatch):
+    from blackbox_memory.runtime import Runtime
+
+    monkeypatch.setenv("BLACKBOX_MEMORY_DATABASE", f"sqlite:///{tmp_path}/example")
+    monkeypatch.setattr(
+        "blackbox_memory.runtime.embedder", lambda name: lambda **kw: None
+    )
+    for load in [True, False]:
+        runtime = Runtime(FINANCE.with_name("events.yaml"), load_processors=load)
+        try:
+            planner = runtime.planners["default"]
+            assert planner.contract and not planner.guided
+            assert (planner.model, planner.location) == ("gemini-3.8-flash", "global")
+            if load:
+                assert planner is runtime.processors["default"]
+            assert "guidelines" not in json.loads(
+                planner.contract.describe("test", guided=planner.guided)
+            )
+        finally:
+            runtime.close()

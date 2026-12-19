@@ -144,6 +144,8 @@ The [design and benchmark plan](https://github.com/softprobe/blackbox/blob/377b4
 
 Run `blackbox-memory examples/events.yaml` in the gateway environment described above. Use a fresh database or replay and promote the new profile. Processor version 3 retains the complete source turn for evidence search and extracts narrower typed events for calculations. Replay and promote version 3 to make previously omitted context searchable. Generated replies remain attributed to the assistant. A constrained query planner selects temporal, comparison and aggregate reads. For relative time queries use `as_of` in Unix nanoseconds to replay a question at a historical instant. Inspect the calculation and supporting revisions before relying on an answer. See the [event model](../docs/agent-storage.md#event-centric-memory) for semantics and limitations.
 
+The personal example uses Gemini 3.8 Flash in the global Vertex location for extraction and planning. The `guided: false` processor option sends the schema without the optional domain instructions and examples at write time. The planner and storage validation still use the full profile. The processor defaults to guided extraction when the option is omitted. A change to processor options creates a different build even when the ontology version stays the same. See the [500-question comparison](https://github.com/softprobe/dev/issues/692).
+
 For a question about chronology, a typed calculation takes precedence. Otherwise the event reader can return a dated list of relevant user quotations in `answer`. For new recommendations, `answer` can contain a labeled suggestion with verbatim user evidence. Inspect the matching `items`. Suggestions are transient inferences and never update the graph. Read the source quotations alongside an elapsed calculation. When only a report interval is shown, it measures the time between messages. The events themselves may have occurred on other days. A temporal interpretation is an inference alongside the supporting observations. Check its assumptions before acting on it. The reader honors the exact `as_of` cutoff, including for same-day observations. Changing the ontology or extraction instructions requires a new build and replay.
 
 ### Configure a new domain
@@ -162,6 +164,7 @@ For example, add the following entry under `profiles` in [events.yaml](examples/
     options:
       model: gemini-3.8-flash
       location: global
+      guided: true
 ```
 
 After the worker processes “I posted payment TX-101 for USD 23.75 to Arcade”, an embedded application can query the same store without a second model call. Here `actor` is the authenticated user, and `store` is the gateway's TheLake store.
