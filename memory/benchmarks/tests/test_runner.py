@@ -406,3 +406,20 @@ def test_broken_adapter_stops_the_batch_without_disclosing_inputs(
     broken.assert_called_once()
     assert "private credentials" not in capsys.readouterr().err
     assert (tmp_path / "travel/mem0-default.errors").read_text() == "AttributeError\n"
+
+
+def fail_in_worker(case, *, directory, **kwargs):
+    (directory / case["sample_id"]).touch()
+    raise AttributeError("private credentials")
+
+
+def test_parallel_setup_error_stops_submission(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    args = SimpleNamespace(
+        workers=2, output=tmp_path, system="mem0", suite="travel", hindsight_url=None
+    )
+    monkeypatch.setattr(runner, "run_history", fail_in_worker)
+    with pytest.raises(SystemExit, match="Stopped benchmark after AttributeError"):
+        runner.run(args, [{"sample_id": str(i)} for i in range(10)])
+    assert sorted(p.name for p in (tmp_path / "travel").glob("[0-9]")) == ["0", "1"]

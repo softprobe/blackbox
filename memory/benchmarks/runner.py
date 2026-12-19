@@ -1,7 +1,8 @@
 import json
 import sys
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from functools import partial
+from itertools import islice
 from time import perf_counter
 
 from .adapters import engine
@@ -76,6 +77,22 @@ def run_history(case, *, system, suite, url, directory):
     return None
 
 
+def parallel(evaluate, histories, workers):
+    remaining = iter(histories)
+    pending = set()
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        while True:
+            pending.update(
+                pool.submit(evaluate, case)
+                for case in islice(remaining, workers - len(pending))
+            )
+            if not pending:
+                return
+            finished, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for job in finished:
+                yield job.result()
+
+
 def run(args, histories):
     if args.system in (*PROFILES, "ontology"):
         verify_install(args.system)
@@ -88,12 +105,13 @@ def run(args, histories):
         url=args.hindsight_url,
         directory=directory,
     )
+    results = (
+        map(evaluate, histories)
+        if args.workers == 1
+        else parallel(evaluate, histories, args.workers)
+    )
     try:
-        if args.workers == 1:
-            failed = list(filter(None, map(evaluate, histories)))
-        else:
-            with ProcessPoolExecutor(max_workers=args.workers) as workers:
-                failed = list(filter(None, workers.map(evaluate, histories)))
+        failed = list(filter(None, results))
     except SETUP_ERRORS as exc:
         raise SystemExit(f"Stopped benchmark after {type(exc).__name__}") from None
     if failed:
