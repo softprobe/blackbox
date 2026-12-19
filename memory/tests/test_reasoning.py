@@ -39,6 +39,10 @@ def test_calendar_preserves_report_date_and_binds_relative_time_to_each_source()
     assert answer.index(earlier) < answer.index(recent)
     assert "2024-02-09" in answer and "2024-02-29" in answer
     assert "2024-03-01" in answer and "2024-02-23" in answer
+    records = json.loads(proc.extract.call_args.args[0])["records"]
+    assert records[0]["weekday"] == "friday"
+    assert records[0]["calendar"] == ["yesterday = 2024-02-29"]
+    assert records[1]["calendar"] == ["two weeks ago = 2024-02-09"]
     assert data["items"][0] == source(recent)
 
 
@@ -188,3 +192,50 @@ def test_timeline_interpretation_is_labeled_and_cannot_override_a_conflicting_we
     fresh = {"items": data["items"]}
     proc.enrich(fresh, RecallPlan(intent="timeline", focus="user"), "When?")
     assert "answer" not in fresh
+
+
+def test_synthesis_links_operands_and_preserves_budget_and_actor():
+    proc = RDFProcessor()
+    rows = [
+        source("I ordered 5 items."),
+        source("I returned 2 items."),
+        source("Other", generated=True),
+    ]
+    proc.extract = Mock(
+        return_value=Timeline(
+            citations=[
+                Citation(index=0, quote="I ordered 5 items."),
+                Citation(index=1, quote="I returned 2 items."),
+            ],
+            interpretation="5 minus 2 leaves 3.",
+        )
+    )
+    plan = RecallPlan(intent="synthesis", focus="user")
+    data = {"items": rows}
+    proc.enrich(data, plan, "How many items remain?")
+    assert "Synthesis (inferred)" in data["answer"] and "3" in data["answer"]
+    assert "Other" not in proc.extract.call_args.args[0]
+    limited = {"items": rows}
+    proc.enrich(limited, plan, "How many items remain?", max_tokens=100)
+    assert "answer" not in limited
+
+
+def test_assistant_recall_only_quotes_generated_records():
+    proc = RDFProcessor()
+    rows = [
+        source("Never cite my private notes."),
+        source("Previous answer. I suggested the express train.", generated=True),
+    ]
+    proc.extract = Mock(
+        return_value=Timeline(
+            citations=[Citation(index=1, quote="the express train")],
+            interpretation="unsupported",
+        )
+    )
+    data = {"items": rows}
+    plan = RecallPlan(focus="assistant")
+    proc.enrich(data, plan, "Which train did you suggest?")
+    assert "Assistant (generated)" in data["answer"]
+    assert "the express train" in data["answer"]
+    assert "unsupported" not in data["answer"]
+    assert "private notes" not in proc.extract.call_args.args[0]

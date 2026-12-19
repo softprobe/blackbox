@@ -283,6 +283,32 @@ Read observations by commit position, including late arrivals. Keep a checkpoint
 
 When a source is retracted, immediately exclude affected results from reads and caches, including historical and vector reads. Recompute dependent decisions from remaining eligible evidence in commit order. Mark unaffected results `stale` or return `not_ready` until repair finishes. Compare live processing with a rebuild using the same recorded extractions and resolver version. Replaying stored decisions must respect their evidence dependencies. Calling a model again creates a separate derivation.
 
+## Versioned ontology profiles
+
+One event stream can serve several domains. The outer Schema.org Claim always identifies who said what. Its subject matter can be any class declared by a trusted profile, including a class in a private namespace. A purchase, a delivery and a stated intention have different evidence requirements. The model receives the definitions before it sees a question. It never invents permanent classes, actor IDs, permissions or query code.
+
+### What belongs in a profile
+
+- An immutable name and version identify the RDF vocabulary, SHACL shapes, concepts, field mappings, extraction guidelines, positive and negative examples, and permitted queries. TheLake hashes the complete definition. Changing even a guideline requires a new version. Install the next build beside the active one, replay the journal, inspect rejections and promote only after catching up. Keep the earlier build for rollback.
+- Each concept maps a local key to an absolute RDF class, the participant predicate, and a label predicate or named resource. Additional fields map verbatim text to declared predicates. Optional capabilities cover dated actions, recurrence, amounts and distinct identifiers. Only trusted profile files define these mappings. TheLake validates the declaration before installation and the proposed values again before writing a graph.
+- The shared extractor always receives the allowed keys and field semantics. The guided form adds the relevant rules and contrasting examples. Candidate selection prioritizes matching guidance while retaining the full type list. The generic experimental control sees the same schema without the domain instructions or examples. Both use identical publication checks, planning and retrieval. With no matching concept, preserve the attributed message as searchable evidence.
+- Source and occurrence dates have distinct meanings. Never count a generated reply as a user event. Store exact quotations and reject unsupported names, dates and fields. Materialize only authorized triples, apply SHACL, and store the graph, evidence, query fields and build checkpoint transactionally. Repeated reports can support one event. Profile identity rules decide which reports can be combined. A conflict must remain visible.
+- At read time the planner chooses an allowed operation and terms from the question. TheLake resolves visibility, suppression, authorized actor, task and both time cutoffs first. It runs the chosen operator on the eligible projection before ranking or pagination. Bounded operations include distinct counts, totals, latest and previous states, and elapsed time. Vector and lexical search find supporting text. Read-time interpretations require source quotations and stay out of the graph.
+
+### Extend a business application
+
+The [finance example](../memory/examples/finance.yaml) models posted payments with a transaction ID, explicit currency, amount and counterparty. Two payments of equal value with distinct IDs contribute separately. A repeated posting with the same ID supplies more evidence. Currency conflicts and inconsistent amounts must not yield a precise total. Install the profile with the same gateway and Store APIs used by the [personal profile](../memory/src/blackbox_memory/events.yaml). Additional concepts using these operators need only profile data. New calculation semantics require a reviewed operator. Automatic schema induction and unrestricted model-generated queries are outside this implementation.
+
+### Profile extension limits
+
+A Claim profile supports up to 64 declared concepts and 16 additional string fields per concept. The compiler shows all concept names and the field mapping to the model. It selects at most eight sets of extraction instructions and examples by lexical overlap. The writer checks each field against its concept and evidence, assigns a different scoped IRI to each resource role and validates the resulting asserted graph against SHACL before inference. A typed extraction can still be semantically wrong even if its text and structure validate. Unclassified text remains available to search. Profile changes do not confer access to the journal.
+
+The [integration example](../memory/README.md#configure-a-new-domain) shows the two ways to query payments. A typed plan calculates the total of supported IDs. Graph matching finds postings by counterparty. A restricted total by counterparty requires an explicit filter operator. Currency conversion, credit and debit semantics, account-level permissions and a system of record for balances are separate application concerns.
+
+### Evaluation contract
+
+Run all 500 LongMemEval Oracle IDs with the previous fixed extractor, the generic schema control and the guided profile. Keep the earlier 404/500 result as a separate fixed target. Compare Hindsight on the same questions with its existing adapter. Preserve the exact Blackbox question clock, the standard 20-record and 6,000-character reader budget, and Gemini 3.8 Flash for the reader and MemEval judge. Keep the question, grading metadata, reference and relevance flags away from the writer. Never select the best answer across trials. Report paired gains and losses, incomplete attempts and the effect of evidence visibility. The personal corpus has informed development. Test an independently configured finance application as a separate extension check.
+
 ## Event-centric memory
 
 A message is evidence of what a speaker said. A described event can have a different date, subject, place and outcome. Keep the message in the journal and publish one named graph per supported [Schema.org Claim](https://schema.org/Claim). An actor's statement about a friend belongs to that actor's access scope. It does not change the friend's records. A generated reply stays attributed to software and can answer questions about prior advice. Only accepted user statements can contribute to calculations about the user.

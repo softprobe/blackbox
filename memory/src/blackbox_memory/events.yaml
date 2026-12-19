@@ -1,6 +1,6 @@
 specVersion: blackbox.ontology.v2
 name: event_claims
-version: "1"
+version: "2"
 root: https://schema.org/Claim
 vocabulary: |
   @prefix s: <https://schema.org/> .
@@ -23,3 +23,73 @@ shapes: |
   [] a sh:NodeShape ; sh:targetClass s:MonetaryAmount ;
      sh:property [ sh:path s:currency ; sh:minCount 1 ; sh:maxCount 1 ] ;
      sh:property [ sh:path [ sh:alternativePath (s:value s:minValue) ] ; sh:datatype xsd:decimal ; sh:minCount 1 ; sh:maxCount 1 ] .
+concepts:
+  move:
+    type: https://schema.org/MoveAction
+    role: https://schema.org/agent
+    label: https://schema.org/toLocation
+    target: https://schema.org/Place
+    time: instant
+    queries: [latest, compare]
+    guidance: Actual relocation. Name the destination alone. Use the subject's explicit name when someone else moved. Exclude trips.
+    examples:
+      - {text: "Lee moved to Dublin.", accept: true}
+      - {text: "I may visit Dublin.", accept: false}
+  routine:
+    type: https://schema.org/Event
+    role: https://schema.org/attendee
+    periodic: true
+    strip_prefix: [play, playing]
+    strip_suffix: [sessions, session]
+    queries: [latest, compare]
+    guidance: Established repeated activity with explicit frequency. Name the activity noun without frequency. Include the frequency and any change in the quote.
+    examples:
+      - {text: "I attend pottery sessions every other week.", accept: true}
+      - {text: "I attended pottery once.", accept: false}
+  competition:
+    type: https://schema.org/SportsEvent
+    role: https://schema.org/competitor
+    label: https://schema.org/sport
+    require: [compete, competed, competes, competing, competition, competitions, competitive, competitively, tournament, tournaments]
+    exclude: [watched, watching, viewed, spectator, cheered, attended]
+    strip_prefix: [play, playing]
+    strip_suffix: [competitive, competitively]
+    aliases: {running: run, swimming: swim, cycling: cycle, rowing: row}
+    queries: [count]
+    guidance: Name the sport or activity alone, excluding the competitive modifier. One entry per sport with direct evidence of competing. Count distinct sports, not matches.
+    examples:
+      - {text: "I competed in rowing.", accept: true}
+      - {text: "I watched a rowing competition.", accept: false}
+  fundraiser:
+    type: https://schema.org/Event
+    role: https://schema.org/attendee
+    currency: '$'
+    require: [raised, help raise, helped raise, managed to raise, collected]
+    exclude: [goal, aiming to, plan to]
+    strip_prefix: [the, a, an, local]
+    queries: [total]
+    guidance: Funds already raised for charity. Use the exact beneficiary as name. Include one amount and one event per quote. Preserve lower bounds. Exclude pledges and donations made.
+    examples:
+      - {text: "Our group raised $200 for the food bank.", accept: true}
+      - {text: "Our goal is $200.", accept: false}
+  acquisition:
+    type: https://schema.org/ReceiveAction
+    role: https://schema.org/agent
+    label: https://schema.org/object
+    target: https://schema.org/Thing
+    time: instant
+    require: [got, bought, purchased, received, acquired, picked up, was given]
+    queries: [elapsed]
+    guidance: Item obtained or purchased. Name the item noun alone. Do not infer ownership from receiving something. Include the actual date expression in the quote.
+    examples:
+      - {text: "I received my tent yesterday.", accept: true}
+      - {text: "I will buy a tent.", accept: false}
+  occurrence:
+    type: https://schema.org/Event
+    role: https://schema.org/attendee
+    strip_prefix: [the, a, an]
+    queries: [elapsed]
+    guidance: Attendance at an actual named event. Use its complete name. Include date expressions and the attendee in a single quote.
+    examples:
+      - {text: "I met a vendor at the Craft Fair yesterday.", accept: true}
+      - {text: "I am planning to go to the fair.", accept: false}

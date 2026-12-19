@@ -2,7 +2,7 @@
 
 Send OTLP logs or spans to a workspace gateway. Read a conversation as soon as the gateway commits it. In the background, [LangMem](https://github.com/langchain-ai/langmem) can turn an explicit statement into a typed claim, revise it on correction, or withdraw it. Each revision links to the event and the original trace or span IDs when supplied.
 
-This optional service runs alongside Blackbox. The [TheLake package](https://github.com/softprobe/thelake/tree/01be448107aa55e5eb1779219ad6706f5dbd6f56/packages/agent-memory) owns journal ordering, graph revisions, evidence, checkpoints and exact vector search. Use a dedicated serving database. Existing Blackbox binaries and capture paths continue to work independently.
+This optional service runs alongside Blackbox. The [TheLake package](https://github.com/softprobe/thelake/tree/284becd75410f14865d905daaaf43b6c4b60a996/packages/agent-memory) owns journal ordering, graph revisions, evidence, checkpoints and exact vector search. Use a dedicated serving database. Existing Blackbox binaries and capture paths continue to work independently.
 
 ## Run the example
 
@@ -142,6 +142,37 @@ The [design and benchmark plan](https://github.com/softprobe/blackbox/blob/377b4
 
 ### Event-centric recall
 
-Run `blackbox-memory examples/events.yaml` in the gateway environment described above. Use a fresh database or replay and promote the new profile. Processor version 2 retains the complete source turn for evidence search and extracts narrower typed events for calculations. Replay and promote version 2 to make previously omitted context searchable. Generated replies remain attributed to the assistant. A constrained query planner selects temporal, comparison and aggregate reads. For relative time queries use `as_of` in Unix nanoseconds to replay a question at a historical instant. Inspect the calculation and supporting revisions before relying on an answer. See the [event model](../docs/agent-storage.md#event-centric-memory) for semantics and limitations.
+Run `blackbox-memory examples/events.yaml` in the gateway environment described above. Use a fresh database or replay and promote the new profile. Processor version 3 retains the complete source turn for evidence search and extracts narrower typed events for calculations. Replay and promote version 3 to make previously omitted context searchable. Generated replies remain attributed to the assistant. A constrained query planner selects temporal, comparison and aggregate reads. For relative time queries use `as_of` in Unix nanoseconds to replay a question at a historical instant. Inspect the calculation and supporting revisions before relying on an answer. See the [event model](../docs/agent-storage.md#event-centric-memory) for semantics and limitations.
 
-For a question about chronology, a typed calculation takes precedence. Otherwise the event reader can return a dated list of relevant user quotations in `answer`. For new recommendations, `answer` can contain a labeled suggestion with verbatim user evidence. Inspect the matching `items`. Suggestions are transient inferences and never update the graph. Read the source quotations alongside an elapsed calculation. When only a report interval is shown, it measures the time between messages. The events themselves may have occurred on other days. A temporal interpretation is an inference alongside the supporting observations. Check its assumptions before acting on it. The reader honors the exact `as_of` cutoff, including for same-day observations. These read-time changes need no replay.
+For a question about chronology, a typed calculation takes precedence. Otherwise the event reader can return a dated list of relevant user quotations in `answer`. For new recommendations, `answer` can contain a labeled suggestion with verbatim user evidence. Inspect the matching `items`. Suggestions are transient inferences and never update the graph. Read the source quotations alongside an elapsed calculation. When only a report interval is shown, it measures the time between messages. The events themselves may have occurred on other days. A temporal interpretation is an inference alongside the supporting observations. Check its assumptions before acting on it. The reader honors the exact `as_of` cutoff, including for same-day observations. Changing the ontology or extraction instructions requires a new build and replay.
+
+### Configure a new domain
+
+The [personal ontology](src/blackbox_memory/events.yaml) and [finance ontology](examples/finance.yaml) share one Claim processor. Set the gateway profile's `ontology` path to the desired definition, use processor `rdf` and increment the processor version. The planner and writer use that profile on startup, including in separate processes. Queries can select the configured profile by name. Use distinct read and ingest tokens and bind the actor in your trusted application.
+
+Use a stable class IRI, role and label predicate for each concept. Add inclusion rules, counterexamples and supported queries. The runtime derives the response schema from these declarations. An unclassified turn remains searchable. Adding a concept or changing an example requires a new ontology version. Replay into an isolated build and compare before activating. See the [profile design](../docs/agent-storage.md#versioned-ontology-profiles).
+
+For example, add the following entry under `profiles` in [events.yaml](examples/events.yaml). The gateway resolves ontology paths relative to the configuration file. The two profiles share a workspace journal. Use separate workspaces when applications must not share the underlying source data.
+
+```yaml
+  payments:
+    ontology: finance.yaml
+    processor: rdf
+    version: "3"
+    options:
+      model: gemini-3.8-flash
+      location: global
+```
+
+After the worker processes “I posted payment TX-101 for USD 23.75 to Arcade”, an embedded application can query the same store without a second model call. Here `actor` is the authenticated user, and `store` is the gateway's TheLake store.
+
+```python
+from thelake_memory.occurrences import Plan
+
+reader = store.reader(actor)
+result = reader.recall(actor, profile="payments", plan=Plan(kind="payment", mode="total"))
+calculation = result.get("calculation")
+ids = reader.match(actor, profile="payments", predicate="urn:finance:counterparty", literal="Arcade")
+```
+
+The total covers all eligible reported postings for that subject. The match returns the revisions that mention Arcade. It does not filter the total. Inspect the calculation's source IDs and currency before displaying it. A missing calculation means the evidence is insufficient. This example supports positive USD amounts with up to two decimal places and single-token TX- identifiers. It illustrates reported activity and cannot establish account balances, authorization or settlement. The separate travel and message adapters keep their existing contracts. A previous Claim definition without concepts can still supply searchable statements. Replay into the new definition to enable typed operations.

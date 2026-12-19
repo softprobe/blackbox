@@ -1,0 +1,40 @@
+specVersion: blackbox.ontology.v2
+name: finance_payments
+version: "1"
+root: https://schema.org/Claim
+vocabulary: |
+  @prefix f: <urn:finance:> .
+  @prefix s: <https://schema.org/> .
+  @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+  f:PostedPayment rdfs:subClassOf s:PayAction .
+shapes: |
+  @prefix f: <urn:finance:> .
+  @prefix s: <https://schema.org/> .
+  @prefix sh: <http://www.w3.org/ns/shacl#> .
+  [] a sh:NodeShape ; sh:targetClass s:Claim ;
+     sh:property [ sh:path s:author ; sh:nodeKind sh:IRI ; sh:minCount 1 ; sh:maxCount 1 ] ;
+     sh:property [ sh:path s:text ; sh:minLength 1 ; sh:minCount 1 ] .
+  [] a sh:NodeShape ; sh:targetClass f:PostedPayment ;
+     sh:property [ sh:path s:identifier ; sh:minCount 1 ; sh:maxCount 1 ] ;
+     sh:property [ sh:path s:agent ; sh:class s:Person ; sh:minCount 1 ] .
+concepts:
+  payment:
+    type: urn:finance:PostedPayment
+    role: https://schema.org/agent
+    label: https://schema.org/identifier
+    time: instant
+    fields: {counterparty: 'urn:finance:counterparty'}
+    identity: name
+    identifier_prefix: TX-
+    currency: USD
+    queries: [count, total, elapsed]
+    require: [posted, settled]
+    exclude: [pending, proposed, cancelled, reversed, failed, declined, expected, scheduled]
+    guidance: >-
+      Only posted USD payments. Copy the exact TX- transaction ID as name and the payee as counterparty.
+      Include the ID, one amount prefixed by USD and the posting status in a single quotation.
+      Repeated references to the same transaction share the same identifier. Never classify a quote,
+      estimate or unpaid invoice as a payment. Total and count cover all reported posted USD payments.
+    examples:
+      - {text: "I posted payment TX-101 for USD 23.75 to Arcade.", accept: true}
+      - {text: "Payment TX-102 for USD 35 is pending.", accept: false}

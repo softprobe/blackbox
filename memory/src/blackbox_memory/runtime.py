@@ -144,7 +144,8 @@ class Runtime:
                     and ontology["root"] == "https://schema.org/Claim"
                 )
                 if load_processors or planner:
-                    proc = processor(spec.processor)(**spec.options)
+                    bound = {"ontology": ontology} if spec.processor == "rdf" else {}
+                    proc = processor(spec.processor)(**bound, **spec.options)
                     if load_processors:
                         self.processors[name] = proc
                     if planner:
