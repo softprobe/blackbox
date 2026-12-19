@@ -1,12 +1,12 @@
 # Agent storage in Blackbox
 
-**Implementation status.** The [optional gateway](../memory/README.md) implements OTLP/HTTP ingestion, the three reads, Python and MCP clients, and independent builds. Use [event-centric claims](../memory/examples/events.yaml) for dated evidence and calculations, [RDF travel](../memory/examples/rdf.yaml) for typed requests and [RDF messages](../memory/examples/messages.yaml) for role-attributed evidence. The [TheLake package](https://github.com/softprobe/thelake/tree/01be448107aa55e5eb1779219ad6706f5dbd6f56/packages/agent-memory) describes supported entailments, graph queries, permissions and index recovery. The [original LangMem processor](../memory/examples/langmem.yaml) remains available. Only traffic sent through the gateway enters its journal.
+**Implementation status.** The [optional gateway](../memory/README.md) implements OTLP/HTTP ingestion, the three reads, Python and MCP clients, and independent builds. Use [event-centric claims](../memory/examples/events.yaml) for dated evidence and calculations, [RDF travel](../memory/examples/rdf.yaml) for typed requests and [RDF messages](../memory/examples/messages.yaml) for role-attributed evidence. The [TheLake package](https://github.com/softprobe/thelake/tree/284becd75410f14865d905daaaf43b6c4b60a996/packages/agent-memory) describes supported entailments, graph queries, permissions and index recovery. Only traffic sent through the gateway enters its journal.
 
 **Broader design proposal.** An agent should be able to resume a conversation, recall knowledge across sessions and show its sources. Keep the original OpenTelemetry observations. Describe derived knowledge with [published ontologies](#ontologies-and-memory-algorithms). A team can then change its memory algorithm without changing instrumentation or rewriting history.
 
 The [storage design](#storage-and-retrieval) uses SQL for the knowledge graph, FAISS for semantic search and DuckLake for original evidence. The [query reference](agent-memory-queries.md) includes schemas and sample queries. The [benchmark plan](#benchmark-plan) separates the existing prototype from proposed ontology capabilities.
 
-Expose three reads, `history`, `recall` and `get`. Independent workers derive knowledge from committed observations. A reader or plugin groups observations into episodes when needed. Producers do not need to mark episode boundaries.
+Expose three reads, `history`, `recall` and `get`. Independent workers derive knowledge from committed observations. A reader groups observations into episodes when needed. Producers do not need to mark episode boundaries.
 
 **Current behavior.** See [session queries](../README.md#query-your-sessions) and the [MCP tool reference](../mcp-skills/blackbox/references/mcp-tools.md) for the available Blackbox features. The separate [gateway](https://github.com/softprobe/blackbox/blob/f2615769e8a80195c2d49a66146d5a421d349bf7/memory/README.md) and [store](https://github.com/softprobe/thelake/blob/6376b284880583683686fb66efbeca440412ab25/packages/agent-memory/README.md) prototypes accept one value per actor, predicate and task. The prototypes use database vector search. Their YAML schema and `set` and `withdraw` commands are implementation details. The examples below specify the proposed design, including RDF and SHACL support that the prototype lacks.
 
@@ -42,7 +42,7 @@ Agent framework, application, tool or external event source
 
 - **TheLake** stores original records, stable references and versioned derived data. Keep the local SQLite catalog and filesystem warehouse, and the PostgreSQL catalog and object storage deployment.
 - **Blackbox** authenticates the workspace, normalizes supported conventions, serves the read API and lets Explorer follow references in either direction. A local installation and a hosted deployment share the same contracts.
-- **Plugins** choose how to group observations, resolve identities, extract claims and rank results. An external provider can handle all four tasks. Blackbox and TheLake retain control of authorization and publication.
+- **Memory workers** use the selected ontology to constrain extraction. Blackbox calls the model directly for text. Structured OTLP fields can be mapped without a model. TheLake checks scope and evidence before publication and resolves queries against the active build.
 - **The application** owns actor selection, tool execution, scheduled work and confirmation of effects. A search result or model response alone cannot establish that a booking succeeded.
 
 ## Ingest once
@@ -277,7 +277,7 @@ Keep independent derivations separate. A conclusion requiring two sources loses 
 | TheLake writer | Authorized, validated results and expected checkpoint | Immutable revisions, provenance and a new checkpoint in one transaction |
 | Indexer and retriever | Committed revisions and authorized query scope | Rebuildable search structures and ranked, source-linked results |
 
-The source-only profile reads messages directly. For semantic recall, a provider can implement extraction, resolution and retrieval together. Keep inference outside ingestion and storage transactions. An adapter may use operations such as `set` internally. The shared contract describes evidence and interpretations, so a new provider can preserve multiple values without learning a Blackbox mutation language.
+The source-only profile reads messages directly. The RDF worker compiles the installed profile into model instructions and a response schema. Run inference outside the ingestion and publication transactions. Only the built-in attribute mapper accepts explicit scalar updates from structured telemetry. A custom parser cannot supply arbitrary mutations or change the query contract. An embedding provider may supply vectors independently of extraction.
 
 Read observations by commit position, including late arrivals. Keep a checkpoint per workspace, build and input stream. Deduplicate retries by input and output identity and compare the expected checkpoint at publication. Publish an external search generation only after it is complete, by committing its reference with the checkpoint. Crashes leave the prior generation readable subject to current access and retention rules.
 
@@ -286,6 +286,10 @@ When a source is retracted, immediately exclude affected results from reads and 
 ## Versioned ontology profiles
 
 One event stream can serve several domains. The outer Schema.org Claim always identifies who said what. Its subject matter can be any class declared by a trusted profile, including a class in a private namespace. A purchase, a delivery and a stated intention have different evidence requirements. The model receives the definitions before it sees a question. It never invents permanent classes, actor IDs, permissions or query code.
+
+### How applications extend memory
+
+Declare new concepts, predicates, examples and query capabilities in a versioned profile. The gateway uses the same definition to extract claims and plan queries. Registering arbitrary Python parsers would allow a writer to produce claims that the reader cannot interpret. Additional resolution semantics require an explicit, tested change to the shared implementation. Parser entry points are no longer loaded. For migration, replay the original journal into a new RDF build and check its evidence before activation. The earlier build keeps its original meaning.
 
 ### What belongs in a profile
 
@@ -430,7 +434,7 @@ Framework adapters translate native lifecycle operations. An [OpenAI session](ht
 
 Freeze the existing RDF message release and compare the event profile against that build, Mem0, Graphiti and Hindsight. Use fresh isolated stores, identical histories, models, budgets and the original judge. Reuse the travel profile as a regression control. Pass the public question date as the event query clock. Keep ranked candidates, calculation evidence, rendered reader input and answers locally. Publish only numeric outcomes and an audit of disputed grades. Separate a missed extraction, missing candidate, clipped evidence, incorrect calculation and reader error. The six diagnosed questions motivated the design and cannot estimate held-out generalization.
 
-**Decision.** Which parts of the ontology improve correct, authorized recall and task completion enough to justify their cost? Compare the existing prototype first. Keep its results separate from future RDF builds. The prototype uses LangMem, a single value per predicate and scope, SQL revisions and exact vector search.
+**Decision.** Which parts of the ontology improve correct, authorized recall and task completion enough to justify their cost? Compare the existing prototype first. Keep its results separate from future RDF builds. The [frozen prototype](https://github.com/softprobe/blackbox/tree/f2615769e8a80195c2d49a66146d5a421d349bf7/memory) used LangMem, a single value per predicate and scope, SQL revisions and exact vector search. Run it only with the [historical benchmark](https://github.com/softprobe/dev/tree/3f63cde7c39c653621faf6647afc6e287056ebd7/products/blackbox/memory-benchmark) in a separate environment.
 
 ### Compare memory systems
 
@@ -469,7 +473,7 @@ Report paired question results, macro scores, latency percentiles, indexing lag,
 2. **Source retrieval.** Ship the three reads with the simple profile and equivalent MCP results. Replay the two-trip example with a second traveler. Check scope, exact source references, page stability, token limits, late events and stale indexes on SQLite and both [PostgreSQL workspace configurations](../README.md#verification).
 3. **Ontology and validation.** Parse the TriG dataset and validate the named graph with the Turtle shapes. Reject a missing departure, a second airport on one flight and a non-airport. Separately reject a valid graph for an unauthorized actor. Follow invalid output with a valid request from another traveler and verify that processing continues. Accept two independent valid requests. Exercise every row in [the travel cases](#decide-which-claims-apply).
 4. **Evidence and replay.** Retract the correction before processing, after publication and before rebuilding. Require identical visible answers and sources for all three schedules, including when another source survives. Verify a withdrawal preserves history. The original inference must still identify the exact revision used, subject to access and retention.
-5. **Independent changes.** Hold extraction and resolution fixed while changing the vocabulary version, then hold the vocabulary fixed while switching processors. Compare each build with source-only recall. Interrupt publication and retry. Require stable prior revisions, no duplicate claims and unchanged producers.
+5. **Independent changes.** Hold extraction and resolution fixed while changing the vocabulary version, then hold the vocabulary fixed while changing extraction guidance. Compare each build with source-only recall. Interrupt publication and retry. Require stable prior revisions, no duplicate claims and unchanged producers.
 6. **Enterprise search.** Run the [query examples](agent-memory-queries.md) on SQLite and PostgreSQL. Test overlapping grants, a revoked team membership during retrieval, cross-workspace ID collisions and a hidden correction. Verify that a historical cursor cannot bypass current authorization.
 7. **Storage and recovery.** Count Parquet reads for ordinary recall and require zero. Expand a cited nested event across midnight before and after compaction. Interrupt index publication, restore a matching snapshot, then test reconstruction from retained text after losing both index and backup. Measure recovery time and re-embedding cost.
 8. **Filtered recall.** Compare both FAISS methods with a transient exact baseline. Include sparse grants, label reuse after revocation, direct map restoration and historical queries after a rebuild. Verify a superseded revision remains readable, a revoked one disappears and expired payloads preserve authorized references.

@@ -1,4 +1,4 @@
-"""Opt in with BLACKBOX_BIN. Vertex processing and retrieval are separately opt-in."""
+"""Opt in with BLACKBOX_BIN. Enable Vertex embeddings separately."""
 
 import math
 import os
@@ -24,7 +24,6 @@ pytestmark = pytest.mark.skipif(
 READ = {"Authorization": "Bearer synthetic-reader"}
 INGEST = {"Authorization": "Bearer synthetic-writer"}
 USER = "synthetic-traveler"
-LANGMEM = os.getenv("BLACKBOX_LIVE_LANGMEM") == "1"
 EMBEDDINGS = os.getenv("BLACKBOX_LIVE_EMBEDDINGS") == "1"
 
 
@@ -109,26 +108,14 @@ def serving(root, args, ports, filename, env):
                 child.wait()
 
 
-def configuration(root, upstream, langmem, embeddings, database):
-    ontology = root / "travel.yaml"
-    ontology.write_text("""
-name: travel
-version: '1'
-entities:
-  Person: {key: [id], properties: {id: string}}
-  Airport: {key: [iata], properties: {iata: string}}
-relations:
-  departure_airport:
-    from: Person
-    to: Airport
-    description: Usual departure airport, uppercase IATA code
-""")
-    profile = {
-        "ontology": str(ontology),
-        "version": "1",
-        "processor": "langmem" if langmem else "attributes",
-        "options": {} if langmem else {"fields": {"departure_airport": "sp.airport"}},
-    }
+EXAMPLES = Path(__file__).parents[1] / "examples"
+
+
+def configuration(root, upstream, embeddings, database):
+    profile = yaml.safe_load((EXAMPLES / "attributes.yaml").read_text())["profiles"][
+        "default"
+    ]
+    profile["ontology"] = str(EXAMPLES / profile["ontology"])
     config = {
         "workspace": uuid4().hex,
         "database": database or f"sqlite:///{root / 'memory.db'}",
@@ -142,7 +129,7 @@ relations:
     return path
 
 
-def submit(client, session, event_id, text, airport, langmem):
+def submit(client, session, event_id, text, *, attributes=None):
     attrs = {
         "session.id": session,
         "user.id": USER,
@@ -150,8 +137,7 @@ def submit(client, session, event_id, text, airport, langmem):
         "sp.event.type": "message.accepted",
         "sp.event.content": text,
     }
-    if not langmem:
-        attrs["sp.airport"] = airport
+    attrs.update(attributes or {})
     now = time.time_ns()
     span = {
         "traceId": uuid4().hex,
@@ -222,21 +208,13 @@ def upstream_source(ui, session, span):
     return source["attributes"]
 
 
-@pytest.mark.parametrize(
-    ("langmem", "embeddings"),
-    [pytest.param(False, False, id="attributes")]
-    + (
-        [pytest.param(LANGMEM, EMBEDDINGS, id="vertex")]
-        if LANGMEM or EMBEDDINGS
-        else []
-    ),
-)
+@pytest.mark.parametrize("embeddings", [False, True] if EMBEDDINGS else [False])
 @pytest.mark.parametrize(
     "engine",
     ["sqlite"] + (["postgres"] if os.environ.get("MEMORY_TEST_POSTGRES") else []),
 )
 def test_memory_restart_correction_withdrawal(
-    tmp_path, monkeypatch, langmem, embeddings, engine
+    tmp_path, monkeypatch, embeddings, engine
 ):
     database = os.environ["MEMORY_TEST_POSTGRES"] if engine == "postgres" else None
 
@@ -244,10 +222,14 @@ def test_memory_restart_correction_withdrawal(
     monkeypatch.setenv("BLACKBOX_MEMORY_READ_TOKEN", "synthetic-reader")
     monkeypatch.setenv("BLACKBOX_MEMORY_INGEST_TOKEN", "synthetic-writer")
     with blackbox(tmp_path) as (ui, upstream):
-        config = configuration(tmp_path, upstream, langmem, embeddings, database)
+        config = configuration(tmp_path, upstream, embeddings, database)
         with gateway(config) as client:
             first, _ = submit(
-                client, "visit-1", "one", "I usually fly from SEA.", "SEA", langmem
+                client,
+                "visit-1",
+                "one",
+                "I usually fly from SEA.",
+                attributes={"sp.airport": "SEA"},
             )
             (initial,) = recall(client, first)
             assert initial["value"] == "SEA"
@@ -260,7 +242,9 @@ def test_memory_restart_correction_withdrawal(
                 assert sdk.get("one", USER)["content"] == "I usually fly from SEA."
                 assert sdk.history("visit-1", USER)["items"][0]["id"] == "one"
             text = "Change my usual departure airport to PDX."
-            second, span = submit(client, "visit-2", "two", text, "PDX", langmem)
+            second, span = submit(
+                client, "visit-2", "two", text, attributes={"sp.airport": "PDX"}
+            )
             (corrected,) = recall(client, second)
             assert corrected["value"] == "PDX"
             assert corrected["id"] != initial["id"]
@@ -274,8 +258,7 @@ def test_memory_restart_correction_withdrawal(
                 "visit-2",
                 "three",
                 "Forget my departure airport. I no longer have a preference.",
-                None,
-                langmem,
+                attributes={"sp.airport": None},
             )
             assert recall(client, third) == []
             # Withdrawal changes current recall. The earlier correction remains inspectable.
@@ -297,52 +280,3 @@ def test_memory_restart_correction_withdrawal(
             original = upstream_source(ui, "visit-2", span)
             assert original["sp.event.id"] == source["event_id"]
             assert original["sp.event.content"] == text
-
-
-@pytest.mark.skipif(not LANGMEM, reason="requires live Vertex extraction")
-@pytest.mark.parametrize(
-    "engine",
-    ["sqlite"] + (["postgres"] if os.environ.get("MEMORY_TEST_POSTGRES") else []),
-)
-def test_live_rdf_alternative_after_restart(tmp_path, monkeypatch, engine):
-    monkeypatch.setenv("BLACKBOX_MEMORY_READ_TOKEN", "synthetic-reader")
-    monkeypatch.setenv("BLACKBOX_MEMORY_INGEST_TOKEN", "synthetic-writer")
-    monkeypatch.delenv("BLACKBOX_UPSTREAM_TOKEN", raising=False)
-    with blackbox(tmp_path) as (ui, upstream):
-        examples = Path(__file__).parents[1] / "examples"
-        config = yaml.safe_load((examples / "rdf.yaml").read_text())
-        config["workspace"] = uuid4().hex
-        config["upstream"] = upstream
-        config["database"] = (
-            os.environ["MEMORY_TEST_POSTGRES"]
-            if engine == "postgres"
-            else f"sqlite:///{tmp_path / 'rdf.db'}"
-        )
-        config["profiles"]["default"]["ontology"] = str(examples / "requests.yaml")
-        path = tmp_path / "config.yaml"
-        path.write_text(yaml.safe_dump(config))
-        with gateway(path) as client:
-            pos, _ = submit(
-                client, "first", "one", "I prefer flights from SEA.", "SEA", True
-            )
-            assert [r["value"] for r in recall(client, pos)] == ["SEA"]
-        with gateway(path) as client:
-            pos, span = submit(
-                client,
-                "second",
-                "two",
-                "PDX also works for departures. Keep SEA as an option.",
-                "PDX",
-                True,
-            )
-            items = recall(client, pos)
-            assert {r["value"] for r in items} == {"SEA", "PDX"}
-            hit = next(r for r in items if r["value"] == "PDX")
-            with Client(str(client.base_url), "synthetic-reader") as sdk:
-                data = sdk.get(hit["id"], USER, ["graph", "evidence"])
-            assert data["graph_iri"] == hit["graph_iri"]
-            assert "departureAirport" in data["graph"] and "PDX" in data["graph"]
-            assert (
-                data["sources"][0]["event_id"]
-                == upstream_source(ui, "second", span)["sp.event.id"]
-            )

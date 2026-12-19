@@ -195,25 +195,47 @@ def test_without_ontology(config):
         assert got["profile"] == "simple" and got["items"][0]["id"] == "event1"
 
 
-def test_external_processor_and_embedding_entry_points(config, tmp_path, monkeypatch):
+@pytest.mark.parametrize("writer", [True, False])
+def test_unknown_parser_is_rejected_before_loading_plugins(config, monkeypatch, writer):
+    from blackbox_memory.runtime import Runtime
+
+    settings = yaml.safe_load(config.read_text())
+    settings["profiles"]["default"]["processor"] = "custom_parser"
+    config.write_text(yaml.safe_dump(settings))
+    monkeypatch.setattr(
+        "blackbox_memory.runtime.entry_points",
+        lambda **kw: pytest.fail("parser discovery"),
+    )
+    with pytest.raises(ValueError, match="processor"):
+        Runtime(config, load_processors=writer)
+
+
+@pytest.mark.parametrize(
+    "processor,ontology", [("rdf", "office.yaml"), ("attributes", "events.yaml")]
+)
+def test_processors_require_matching_ontology(config, processor, ontology):
+    from blackbox_memory import rdf_processor
+    from blackbox_memory.runtime import Runtime
+
+    settings = yaml.safe_load(config.read_text())
+    if ontology == "events.yaml":
+        ontology = str(Path(rdf_processor.__file__).with_name(ontology))
+    settings["profiles"]["default"].update(processor=processor, ontology=ontology)
+    config.write_text(yaml.safe_dump(settings))
+    with pytest.raises(ValueError, match="incompatible"):
+        Runtime(config, load_processors=False)
+
+
+def test_external_embedding_entry_point(config, tmp_path, monkeypatch):
     # Discover real Python distribution entry points without publishing a wheel.
     metadata = tmp_path / "seating-1.0.dist-info"
     metadata.mkdir()
     (metadata / "METADATA").write_text("Name: seating\nVersion: 1.0\n")
     (metadata / "entry_points.txt").write_text("""
-[blackbox.memory_processors]
-desk_moves = seating:Move
 [blackbox.memory_embeddings]
 tiny = seating:Vector
 """)
     (tmp_path / "seating.py").write_text("""
-class Move:
-    def __init__(self,prefix):
-        self.prefix=prefix
-    def process(self,event,existing,ontology):
-        event['user_id']='other'
-        return [{'op':'set','predicate':'desk','value':self.prefix+event['content']}]
-
 class Vector:
     space='demo_v1'
     def embed(self,text,*,query=False):
@@ -221,21 +243,14 @@ class Vector:
 """)
     monkeypatch.syspath_prepend(str(tmp_path))
     settings = yaml.safe_load(config.read_text())
-    settings["profiles"]["external"] = {
-        "ontology": "office.yaml",
-        "version": "1.0",
-        "processor": "desk_moves",
-        "options": {"prefix": "floor2-"},
-    }
     settings["embeddings"] = {"provider": "tiny"}
     config.write_text(yaml.safe_dump(settings))
     with gateway(config, lambda req: httpx.Response(200, json={})) as client:
         client.post("/v1/logs", headers=WRITE, json=message()).raise_for_status()
         runtime = client.app.state.runtime
-        for profile in ("default", "external"):
-            assert runtime.step(profile)
-            assert runtime.index(profile)
-            assert not runtime.index(profile)
+        assert runtime.step("default")
+        assert runtime.index("default")
+        assert not runtime.index("default")
 
         def lookup(profile, user="u"):
             return (
@@ -248,8 +263,7 @@ class Vector:
                 .json()["items"]
             )
 
-        assert lookup("external")[0]["value"] == "floor2-A4"
-        assert lookup("external", "other") == []
+        assert lookup("default", "other") == []
         assert lookup("default")[0]["value"] == "A4"
         assert lookup("default")[0]["distance"] == pytest.approx(0.0)
         assert lookup("simple")[0]["id"] == "event1"

@@ -24,9 +24,6 @@ mcp = ["mcp>=1.26,<2"]
 vertex = [
   "google-auth>=2,<3",
   "google-genai==3.11.0",
-  "langchain-google-genai==4.6.0",
-  "langmem==0.0.30",
-  "orjson==3.13.0",
 ]
 test = ["pytest>=8"]
 

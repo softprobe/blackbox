@@ -1,6 +1,6 @@
 # Agent memory for Blackbox
 
-Send OTLP logs or spans to a workspace gateway. Read a conversation as soon as the gateway commits it. In the background, [LangMem](https://github.com/langchain-ai/langmem) can turn an explicit statement into a typed claim, revise it on correction, or withdraw it. Each revision links to the event and the original trace or span IDs when supplied.
+Send OTLP logs or spans to a workspace gateway. Read a conversation as soon as the gateway commits it. A background worker calls Gemini directly with the installed ontology to extract source-backed claims. Structured OTLP attributes can also be mapped without a model. Each revision links to the event and the original trace or span IDs when supplied.
 
 This optional service runs alongside Blackbox. The [TheLake package](https://github.com/softprobe/thelake/tree/284becd75410f14865d905daaaf43b6c4b60a996/packages/agent-memory) owns journal ordering, graph revisions, evidence, checkpoints and exact vector search. Use a dedicated serving database. Existing Blackbox binaries and capture paths continue to work independently.
 
@@ -29,13 +29,13 @@ Change my usual departure airport to PDX. ['PDX']
 Forget my departure airport. I no longer have a preference. []
 ```
 
-### Use LangMem to infer the changes
+### Extract travel preferences directly from text
 
-Stop that demo gateway with `kill "$gateway"`. Configure Google Application Default Credentials for Vertex AI. The [sample profile](examples/langmem.yaml) uses Gemini 4 Hydrogen and the optional Gemini embedding model. Set the project, model and location in the YAML to ones available to your account. The API calls can incur charges. Use a Python build with SQLite extension loading enabled for local vector search.
+Stop the demo gateway with `kill "$gateway"`. Configure Google Application Default Credentials for Vertex AI. The [RDF travel profile](examples/rdf.yaml) uses Gemini to extract a departure preference from each accepted user message. These calls incur charges.
 
 ```sh
-export BLACKBOX_MEMORY_DATABASE="sqlite:///$HOME/.blackbox/agent-demo/langmem.db"
-blackbox-memory examples/langmem.yaml &
+export BLACKBOX_MEMORY_DATABASE="sqlite:///$HOME/.blackbox/agent-demo/rdf.db"
+blackbox-memory examples/rdf.yaml &
 gateway=$!
 ```
 
@@ -89,23 +89,15 @@ Use `blackbox-memory-mcp` as a stdio command with `BLACKBOX_MEMORY_URL` and `BLA
 - `commit` is the journal position and `indexed_through` is the graph checkpoint. Supply `min_commit` for read-after-write consistency. HTTP 503 with `not_ready` means retry later. Missing embeddings keep structured results with null distance and a stale indicator. An unavailable query embedding provider returns 503. Try structured recall or the simple profile.
 - A preference withdrawal changes current recall and preserves history. A `source.retracted` event immediately hides an existing source in the same actor and task scope and its directly supported revisions. The original Blackbox data remains subject to its own retention policy.
 
-## Plug in a processor
+## Choose a memory profile
 
-[The ontology](examples/travel.yaml) declares a single actor type, string entity keys, scalar properties expressed as predicates, and one value per actor, predicate and task scope. [The profile](examples/langmem.yaml) selects an algorithm independently. The built-in `langmem` processor creates typed schemas, calls `create_memory_manager` with existing claims in the same scope, and converts the result to validated updates or withdrawals. Only accepted user messages reach this processor. The `attributes` processor maps declared fields on configured event types. An explicit unset value withdraws a claim.
+- Use `processor: rdf` for text. The [personal](examples/events.yaml) and [payment](examples/finance.yaml) examples share an extractor and planner. Extend the installed vocabulary and validation rules to describe a new domain.
+- Use `processor: attributes` with a v1 [scalar ontology](examples/travel.yaml) for explicit structured events. The [field mapping](examples/attributes.yaml) reads configured OTLP attributes directly. An explicit unset value withdraws the claim.
+- Omit profiles for source-only history and search. The gateway rejects unknown processor names at startup, including in serve-only mode.
 
-Register trusted Python packages through distribution entry points. A class accepts the profile's `options` as keyword arguments. See [the executable plugin test](tests/test_service.py) for a complete example.
+To migrate a custom parser or the [original prototype](https://github.com/softprobe/blackbox/tree/f2615769e8a80195c2d49a66146d5a421d349bf7/memory), translate the domain into a new ontology definition and choose the matching built-in processor. Use a fresh environment and follow the replay and activation instructions below. Compare results before switching. The old release is needed to operate an old parser during migration.
 
-```toml
-[project.entry-points."blackbox.memory_processors"]
-desk_moves = "seating:Move"
-
-[project.entry-points."blackbox.memory_embeddings"]
-tiny = "seating:Vector"
-```
-
-- `process(event, existing, ontology)` receives copies and returns a list of operations. Return `[]` to leave knowledge unchanged. Valid operations include `{"op":"set","predicate":"desk","value":"B2"}` and `{"op":"withdraw","predicate":"desk"}`. The store binds subject, scope, revision, cursor and source. Invalid output leaves the checkpoint unchanged.
-- An embedding plugin provides a stable `space` identifier and `embed(text, *, query=False)`. Change the space when the model, dimensions, input format, normalization or distance convention changes.
-- Only install trusted plugins. They execute in the worker process. They receive no store handle through the protocol. Process isolation and sandboxing are outside this package.
+Embedding providers remain independent. A trusted Python distribution may register `blackbox.memory_embeddings` entry points. The provider accepts its configured options and supplies `space` and `embed(text, *, query=False)`. Change the space whenever the embedding model, dimensions, input format, normalization or distance convention changes. See the [embedding provider test](tests/test_service.py).
 
 ## Operate and verify
 
@@ -116,11 +108,11 @@ Treat each ontology version as immutable. Increment the processor version whenev
 ```sh
 uv pip install '.[test,vertex,mcp,postgres]'
 python -m pytest -q tests
-BLACKBOX_BIN="$(command -v blackbox)" BLACKBOX_LIVE_LANGMEM=1 BLACKBOX_LIVE_EMBEDDINGS=1 \
-  python -m pytest -q tests/test_live.py
+BLACKBOX_BIN="$(command -v blackbox)" BLACKBOX_LIVE_EMBEDDINGS=1 \
+  python -m pytest -q tests/test_live.py tests/live_rdf.py
 ```
 
-The live test starts real processes on ephemeral ports, restarts the gateway between visits, checks vector search, applies a withdrawal and verifies the old source against the Blackbox session API. Set `MEMORY_TEST_POSTGRES` to a disposable pgvector database to repeat on PostgreSQL. The default tests use synthetic data without cloud calls.
+The live command makes billable Vertex calls. Omit `tests/live_rdf.py` and unset `BLACKBOX_LIVE_EMBEDDINGS` to exercise only the offline attribute path. The live suite starts real processes on ephemeral ports, restarts the gateway between visits, checks vector search, applies a withdrawal and verifies the old source against the Blackbox session API. Set `MEMORY_TEST_POSTGRES` to a disposable pgvector database to repeat on PostgreSQL. The default tests use synthetic data without cloud calls.
 
 The original v1 processor covers a single-valued actor graph and one producing source per revision. General multi-source truth maintenance, arbitrary validity intervals, inference-time usage links, distributed replay from existing DuckLake files and Explorer graph navigation remain open in the [design](../docs/agent-storage.md).
 

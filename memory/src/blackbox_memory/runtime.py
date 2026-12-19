@@ -6,7 +6,7 @@ import threading
 from functools import partial
 from importlib.metadata import entry_points
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
@@ -23,7 +23,7 @@ class Spec(BaseModel):
 
 class Profile(Spec):
     ontology: str
-    processor: str
+    processor: Literal["rdf", "attributes"]
     version: str = Field(min_length=1)
 
 
@@ -82,33 +82,15 @@ class Attributes:
         return result
 
 
-def extension(group, name):
-    matches = list(entry_points(group=f"blackbox.memory_{group}", name=name))
-    if len(matches) != 1:
-        raise ValueError(f"missing or ambiguous {group} plugin {name}")
-    return matches[0].load()
-
-
-def processor(name):
-    if name == "rdf":
-        from .rdf_processor import RDFProcessor
-
-        return RDFProcessor
-    if name == "attributes":
-        return Attributes
-    if name == "langmem":
-        from .langmem_processor import LangMemProcessor
-
-        return LangMemProcessor
-    return extension("processors", name)
-
-
 def embedder(name):
     if name == "vertex":
         from .embeddings import VertexEmbeddings
 
         return VertexEmbeddings
-    return extension("embeddings", name)
+    matches = list(entry_points(group="blackbox.memory_embeddings", name=name))
+    if len(matches) != 1:
+        raise ValueError(f"missing or ambiguous embeddings plugin {name}")
+    return matches[0].load()
 
 
 class Runtime:
@@ -129,9 +111,7 @@ class Runtime:
             for name, spec in self.settings.profiles.items():
                 ontology = load_ontology((path.parent / spec.ontology).read_text())
                 rdf = ontology["specVersion"] == "blackbox.ontology.v2"
-                if (spec.processor == "rdf" and not rdf) or (
-                    rdf and spec.processor in {"attributes", "langmem"}
-                ):
+                if rdf != (spec.processor == "rdf"):
                     raise ValueError(
                         "processor and ontology have incompatible contracts"
                     )
@@ -139,13 +119,14 @@ class Runtime:
                     fields = spec.options.get("fields")
                     if not fields or set(fields) - ontology["relations"].keys():
                         raise ValueError("fields must reference ontology predicates")
-                planner = (
-                    spec.processor == "rdf"
-                    and ontology["root"] == "https://schema.org/Claim"
-                )
+                planner = rdf and ontology["root"] == "https://schema.org/Claim"
                 if load_processors or planner:
-                    bound = {"ontology": ontology} if spec.processor == "rdf" else {}
-                    proc = processor(spec.processor)(**bound, **spec.options)
+                    if rdf:
+                        from .rdf_processor import RDFProcessor
+
+                        proc = RDFProcessor(ontology=ontology, **spec.options)
+                    else:
+                        proc = Attributes(**spec.options)
                     if load_processors:
                         self.processors[name] = proc
                     if planner:
