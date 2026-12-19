@@ -97,3 +97,31 @@ python -m benchmarks profiles --data "$data" --control benchmarks/runs/control \
 ```
 
 The audit also accepts the published profile pair for read-only reporting. It checks all 500 IDs, labels, verdicts, rendered context, evidence visibility, build IDs and reported timestamps where recorded. It writes `paired.csv` and `scores.json` without source or answer text. The fixed control predates build and timestamp tracing. The comparison between generic and guided holds retrieval and the schema constant. Differences from the fixed control also include attribution, synthesis and calendar changes.
+
+## LongMemEval-S with source evidence
+
+Use `longmemeval-s` to read all 500 cleaned S histories with distractors. The runner uses the generic events profile, the gateway's 8,192-token context, and a cutoff at the end of each supplied UTC day to match the published day-level histories. Applications should continue to pass the precise timestamp. Compare the archived Hindsight retrieval with the same question IDs, token cap, AMB prompt and judge. The archive supplies formatted evidence only. Both sides generate fresh answers with Gemini 3.8 Flash and grade with Gemini 2.5 Flash-Lite. This comparison is separate from Oracle.
+
+Use the pinned AMB modules directly. Copy only the required modules into an isolated directory to avoid importing other datasets and providers. The following setup assumes the benchmark environment above. All inputs are public. The two run commands use paid Vertex requests. Plan for roughly 247,000 messages before caching.
+
+```sh
+work=$(mktemp -d)
+git clone --filter=blob:none --no-checkout https://github.com/hindsightai/agent-memory-benchmark.git "$work/amb"
+rev=4f6681686cead89f6daf3a604a58e23e9210d5fe
+git -C "$work/amb" archive "$rev:src/memory_bench" \
+  models.py judge.py utils.py dataset/base.py dataset/_cache.py dataset/longmemeval.py \
+  llm/__init__.py llm/base.py llm/gemini.py llm/groq.py llm/openai.py \
+  memory/base.py modes/base.py modes/rag.py > "$work/amb.tar"
+mkdir -p "$work/src/memory_bench"
+tar -xf "$work/amb.tar" -C "$work/src/memory_bench"
+export PYTHONPATH="$work/src"
+uv pip install rich==15.0.0
+curl -fL https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/98d7416c24c778c2fee6e6f3006e7a073259d48f/longmemeval_s_cleaned.json -o "$work/s.json"
+curl -fL https://agentmemorybenchmark.ai/run/outputs/longmemeval/hindsight/rag/s.json.gz -o "$work/hindsight-s.json.gz"
+for system in events hindsight; do
+  python -m benchmarks run longmemeval-s "$system" --data "$work/s.json" --output "$work/results" --workers 4
+done
+python -m benchmarks report longmemeval-s --data "$work/s.json" --output "$work/results"
+```
+
+Both files are hash-checked. Supply the Hindsight file alongside the dataset with the name above. A changed upstream artifact fails the check. A failed extraction leaves its rejected graph out of the context and is counted in the case trace. A failed provider request or incomplete grade leaves the case incomplete. Reuse the output directory to resume with the same code and inputs. The replay cannot establish live Hindsight ingestion or retrieval latency.

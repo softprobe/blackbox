@@ -4,7 +4,7 @@ from functools import partial
 from importlib import metadata
 from pathlib import Path
 
-from ..models import EMBED, FLASH, FLASH_SUITE, MODEL, REGION
+from ..models import EMBED, FLASH, FLASH_SUITE, MODEL, REGION, S_SUITE
 
 PROFILES = ("events", "generic", "guided")
 
@@ -78,7 +78,9 @@ def open_store(turns, suite, root, *, arm, as_of):
         from blackbox_memory.runtime import InferenceError, InstalledProfile
         from blackbox_memory.storage import Store
 
-    model, location = (FLASH, "global") if suite == FLASH_SUITE else (MODEL, REGION)
+    model, location = (
+        (FLASH, "global") if suite in (FLASH_SUITE, S_SUITE) else (MODEL, REGION)
+    )
     exact = suite == "travel"
     schema = "messages.yaml" if messages_only else "events.yaml"
     path = Path(rdf_processor.__file__).with_name("requests.yaml" if exact else schema)
@@ -107,6 +109,8 @@ def open_store(turns, suite, root, *, arm, as_of):
             guided = arm == "guided"
             if not exact:
                 pipeline += "/guided" if guided else "/generic"
+            if suite == S_SUITE:
+                pipeline += "/4"
             profile = InstalledProfile(
                 store,
                 "default",
@@ -126,7 +130,8 @@ def open_store(turns, suite, root, *, arm, as_of):
         cursor = store.append(observations(turns))
         while step():
             pass
-        if store.rejections(build):
+        rejected = store.rejections(build)
+        if rejected and suite != S_SUITE:
             raise ValueError("RDF ingestion rejected a graph")
         while embeddings and (
             pending := store.missing_vectors(build, embeddings.space, limit=20)
@@ -154,6 +159,12 @@ def open_store(turns, suite, root, *, arm, as_of):
                     pipeline=pipeline,
                     reported=[row["valid_from"] for row in data["items"]],
                 )
+                if suite == S_SUITE:
+                    recall.trace.update(
+                        context=data["context"],
+                        sources=data["context_sources"],
+                        rejected=len(rejected),
+                    )
                 return event_records(data, elapsed=plan.mode == "elapsed")
             if exact and data.get("withdrawal"):
                 return [data["answer"]]

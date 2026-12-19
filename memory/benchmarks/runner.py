@@ -1,14 +1,17 @@
 import json
 import sys
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from contextlib import nullcontext
+from datetime import timedelta
 from functools import partial
 from itertools import islice
 from time import perf_counter
 
-from .adapters import engine
+from . import amb
+from .adapters import engine, hindsight
 from .adapters.blackbox import PROFILES, verify_install
 from .datasets import date_time, messages
-from .models import FLASH_SUITE, vertex
+from .models import FLASH_SUITE, S_SUITE, vertex
 from .results import load_result, prepare
 from .scoring import answer, grade, render
 
@@ -19,25 +22,41 @@ def run_case(case, system, suite, url):
     turns = messages(case)
     timings = []
     predictions = {}
-    client = vertex("global") if suite == FLASH_SUITE else vertex()
+    client = vertex("global") if suite in (FLASH_SUITE, S_SUITE) else vertex()
     start = perf_counter()
-    as_of = int(date_time(case["question_date"]).timestamp()) * 10**9
-    with client, engine(system, turns, suite, url, as_of=as_of) as recall:
+    stamp = date_time(case["question_date"])
+    as_of = int(stamp.timestamp()) * 10**9
+    if suite == S_SUITE:
+        next_day = stamp.replace(hour=0, minute=0) + timedelta(days=1)
+        as_of = int(next_day.timestamp()) * 10**9 - 1
+    replay = suite == S_SUITE and system == "hindsight"
+    source = (
+        nullcontext(None) if replay else engine(system, turns, suite, url, as_of=as_of)
+    )
+    with client, source as recall:
         write = perf_counter() - start
         for qa in case["qa"]:
             query = qa["question"]
             start = perf_counter()
-            records = recall(query, qa.get("task", ""))
+            if replay:
+                context = case["replay"]
+                records = []
+                trace = {"archive": hindsight.ARCHIVE_SHA}
+            else:
+                records = recall(query, qa.get("task", ""))
+                trace = getattr(recall, "trace", None)
+                context = trace.pop("context") if suite == S_SUITE else render(records)
             elapsed = perf_counter() - start
-            context = render(records)
             timings.append(
                 {
-                    "read_s": elapsed,
-                    "records": len(records[:20]),
+                    "read_s": None if replay else elapsed,
+                    "records": context.count("## Memory ")
+                    if replay
+                    else len(records[:20]),
                     "chars": len(context),
                     "context": context,
                     "ranked": records,
-                    "trace": getattr(recall, "trace", None),
+                    "trace": trace,
                 }
             )
             predictions[query] = answer(
@@ -50,7 +69,7 @@ def run_case(case, system, suite, url):
         "system": system,
         "suite": suite,
         "case": case["sample_id"],
-        "write_s": write,
+        "write_s": None if replay else write,
         "turns": len(turns),
         "rows": rows,
     }
@@ -94,6 +113,8 @@ def parallel(evaluate, histories, workers):
 
 
 def run(args, histories):
+    if args.suite == S_SUITE:
+        amb.verify()
     if args.system in (*PROFILES, "ontology"):
         verify_install(args.system)
     directory = args.output / args.suite
@@ -105,6 +126,10 @@ def run(args, histories):
         url=args.hindsight_url,
         directory=directory,
     )
+    if args.suite == S_SUITE and args.system == "hindsight":
+        histories = hindsight.replay(
+            histories, args.data.with_name("hindsight-s.json.gz")
+        )
     results = (
         map(evaluate, histories)
         if args.workers == 1

@@ -5,8 +5,9 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from .models import FLASH_SUITE
+from .models import FLASH_SUITE, S_SUITE
 
+CLEANED_S = "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
 ORACLE = "821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c"
 
 
@@ -125,6 +126,13 @@ def cases(suite, path=None, count=2, *, complete=False):
     from agents_memory.benchmarks.longmemeval import _normalize
 
     raw = path.read_bytes()
+    if suite == S_SUITE:
+        if hashlib.sha256(raw).hexdigest() != CLEANED_S:
+            raise ValueError("Expected the pinned cleaned LongMemEval-S file")
+        return [
+            dict(_normalize(row), question_date=row["question_date"])
+            for row in json.loads(raw)
+        ]
     if hashlib.sha256(raw).hexdigest() != ORACLE:
         raise ValueError("Expected the pinned LongMemEval oracle file")
     data = json.loads(raw)

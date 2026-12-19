@@ -8,7 +8,7 @@ from . import profiles, results, runner
 from .adapters import FLASH_SYSTEMS, SYSTEMS
 from .adapters.blackbox import PROFILES
 from .datasets import cases
-from .models import FLASH_SUITE
+from .models import FLASH_SUITE, S_SUITE
 
 
 def main(argv=None):
@@ -22,10 +22,15 @@ def main(argv=None):
     for command in (run, report, audit):
         command.add_argument("--output", type=Path, required=True)
         command.add_argument(
-            "--data", type=Path, required=command is audit, help="Pinned Oracle JSON"
+            "--data",
+            type=Path,
+            required=command is audit,
+            help="Pinned LongMemEval JSON",
         )
     for command in (run, report):
-        command.add_argument("suite", choices=("travel", "oracle", FLASH_SUITE))
+        command.add_argument(
+            "suite", choices=("travel", "oracle", FLASH_SUITE, S_SUITE)
+        )
         command.add_argument(
             "--per-category",
             type=int,
@@ -49,20 +54,25 @@ def main(argv=None):
         print(json.dumps(profiles.export(args), indent=2))
         return
 
-    flash = args.suite == FLASH_SUITE
+    replay = args.suite == S_SUITE
+    flash = args.suite in (FLASH_SUITE, S_SUITE)
     if args.suite != "travel" and not args.data:
-        parser.error("--data is required for Oracle")
-    if args.all and not flash:
+        parser.error("--data is required for LongMemEval")
+    if args.all and args.suite != FLASH_SUITE:
         parser.error("--all applies only to oracle-flash")
     if args.per_category is not None and (
         args.suite != "oracle" or args.per_category < 1
     ):
         parser.error("--per-category requires oracle and a positive count")
     supported = (*PROFILES, "hindsight") if flash else SYSTEMS
+    if replay:
+        supported = FLASH_SYSTEMS
     if args.command == "run":
+        if replay and args.hindsight_url:
+            parser.error("LongMemEval-S uses an archived retrieval")
         if args.workers < 1:
             parser.error("Use at least one worker")
-        if args.system == "hindsight" and not args.hindsight_url:
+        if args.system == "hindsight" and not replay and not args.hindsight_url:
             parser.error("Supply a disposable --hindsight-url")
         if not flash:
             supported = (*supported, "ontology")

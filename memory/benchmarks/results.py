@@ -141,7 +141,10 @@ def report(
         all_rows = [r for r in records if r["system"] == name]
         scored = [r for r in all_rows if "correct" in r]
         paired_rows = [r for r in scored if r["id"] in paired]
-        writes = {r["history"]: r["write_s"] for r in paired_rows}
+        writes = {
+            r["history"]: r["write_s"] for r in paired_rows if r["write_s"] is not None
+        }
+        reads = [r["read_s"] for r in paired_rows if r["read_s"] is not None]
         summary[name] = {
             "scored": len(scored),
             "failed": len(all_rows) - len(scored),
@@ -150,9 +153,7 @@ def report(
             "paired_correct": sum(r["correct"] for r in paired_rows),
             "paired_f1": mean(r["f1"] for r in paired_rows) if paired_rows else None,
             "paired_median_write_s": median(writes.values()) if writes else None,
-            "paired_median_read_s": median(r["read_s"] for r in paired_rows)
-            if paired_rows
-            else None,
+            "paired_median_read_s": median(reads) if reads else None,
             "paired_empty": sum(r["records"] == 0 for r in paired_rows),
             "paired_mean_chars": mean(r["chars"] for r in paired_rows)
             if paired_rows
