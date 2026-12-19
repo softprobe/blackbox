@@ -1,0 +1,31 @@
+specVersion: blackbox.ontology.v2
+name: travel
+version: "2"
+root: https://schema.org/WantAction
+vocabulary: |
+  @prefix s: <https://schema.org/> .
+  @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+  @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+  s:WantAction rdfs:subClassOf s:ReactAction .
+  s:ReactAction rdfs:subClassOf s:AssessAction .
+  s:AssessAction rdfs:subClassOf s:Action .
+  s:Airport rdfs:subClassOf s:CivicStructure .
+  s:CivicStructure rdfs:subClassOf s:Place .
+  <urn:iata:SEA> a s:Airport ; s:iataCode "SEA" ;
+      skos:prefLabel "Seattle-Tacoma International Airport" ; skos:altLabel "Sea-Tac" .
+  <urn:iata:PDX> a s:Airport ; s:iataCode "PDX" ;
+      skos:prefLabel "Portland International Airport" .
+shapes: |
+  @prefix s: <https://schema.org/> .
+  @prefix sh: <http://www.w3.org/ns/shacl#> .
+  [] a sh:NodeShape ;
+     sh:targetClass s:WantAction ;
+     sh:property [ sh:path s:agent ; sh:class s:Person ;
+         sh:minCount 1 ; sh:maxCount 1 ] ;
+     sh:property [ sh:path s:object ; sh:class s:Flight ;
+         sh:minCount 1 ; sh:maxCount 1 ;
+         sh:node [ sh:property [ sh:path s:departureAirport ; sh:class s:Airport ;
+             sh:minCount 1 ; sh:maxCount 1 ] ] ] .
+  [] a sh:NodeShape ; sh:targetClass s:Airport ;
+     sh:property [ sh:path s:iataCode ; sh:pattern "^[A-Z]{3}$" ;
+         sh:minCount 1 ; sh:maxCount 1 ] .

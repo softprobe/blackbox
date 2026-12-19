@@ -17,6 +17,8 @@ It’s the flight recorder for your business. It keeps a record of what customer
 
 See the [Blackbox documentation](https://docs.softprobe.ai/en/blackbox/) for setup and investigation workflows. [Choose an instrumentation method](https://docs.softprobe.ai/en/blackbox/instrumentation/) for OpenTelemetry language SDKs, automatic instrumentation, OBI, browser capture, or AI frameworks.
 
+For conversational agents, the [optional agent memory gateway](memory/README.md) derives source-linked knowledge from OTLP events. Try its Python client or MCP tools to resume a conversation, recall a preference and inspect its evidence.
+
 ## Observability from first principles
 
 **Capture the whole session. Query on demand.** Blackbox keeps the full record in low-cost object storage. Looking up a session by ID and time range keeps the read focused as your archive grows.
@@ -124,3 +126,7 @@ Download either artifact from the workflow run, or use `gh run download <run-id>
 ### Rehearse a native release
 
 For a candidate branch, run `gh workflow run release.yml --ref feat/rc`. The [native release workflow](https://github.com/softprobe/blackbox/actions/workflows/release.yml) builds the Linux and macOS archives on arm64 and amd64. Each job unpacks its archive with a fresh home, checks Explorer and MCP, and queries an ingested OTLP span after restarting the server. The Linux jobs run the archive in a network namespace with loopback only. Download the checksum and archive for each platform from the rehearsal run. Pushing a version tag starts the release publication job after the platform checks pass. A tag such as `v0.1.0-rc.1` publishes an explicitly versioned GitHub prerelease for candidate verification.
+
+## Design proposals
+
+[Agent storage in Blackbox](docs/agent-storage.md) describes how agents could resume conversations, recall preferences and trace them to OpenTelemetry evidence. The proposal uses published ontologies, SHACL validation and independently versioned memory algorithms.

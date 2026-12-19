@@ -1,0 +1,5 @@
+.venv/
+runs/
+longmemeval*.json
+*.log
+.venv-ontology/
