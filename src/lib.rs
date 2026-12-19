@@ -8,6 +8,7 @@ pub mod crypto;
 pub mod domain;
 pub mod extensions;
 pub mod gateway;
+pub mod legacy;
 pub mod mcp;
 pub mod mcp_jsonrpc;
 pub mod mocker;

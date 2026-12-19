@@ -721,7 +721,12 @@ async fn unified_otlp_intercept_middleware(
             .unwrap_or("")
             .to_ascii_lowercase();
         if ct.contains("protobuf") {
-            return Ok(next.run(req).await);
+            let resp = next.run(req).await;
+            return Ok(if resp.status().is_success() {
+                crate::otlp_bridge::otlp_logs_protobuf_ok_response()
+            } else {
+                resp
+            });
         }
         let (parts, req_body) = req.into_parts();
         let body = axum::body::to_bytes(req_body, max_body)
