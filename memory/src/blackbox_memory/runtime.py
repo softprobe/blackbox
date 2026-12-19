@@ -3,7 +3,6 @@
 import logging
 import os
 import threading
-from functools import partial
 from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any, Literal
@@ -12,6 +11,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 from thelake_memory import Conflict, Store, load_ontology
 from thelake_memory.ontology import Loader, digest
+from thelake_memory.rdf import S, rdf_profile
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +93,100 @@ def embedder(name):
     return matches[0].load()
 
 
+class InferenceError(RuntimeError):
+    """A model call failed before or after the storage read."""
+
+
+class InstalledProfile:
+    """One build and the operations bound to its ontology."""
+
+    def __init__(
+        self,
+        store,
+        name,
+        ontology,
+        *,
+        pipeline,
+        options,
+        embeddings=None,
+        load_processors=True,
+    ):
+        self.store = store
+        self.name = name
+        self.embeddings = embeddings
+        plans = ontology.get("root") == str(S.Claim)
+        processor = None
+        if not rdf_profile(ontology):
+            fields = options.get("fields")
+            if not fields or set(fields) - ontology["relations"].keys():
+                raise ValueError("fields must reference ontology predicates")
+            if load_processors:
+                processor = Attributes(**options)
+        elif load_processors or plans:
+            from .rdf_processor import RDFProcessor
+
+            processor = RDFProcessor(ontology=ontology, **options)
+        self.writer = processor if load_processors else None
+        self.planner = processor if plans else None
+        self.build = store.install(ontology, profile=name, pipeline=pipeline)
+
+    def step(self):
+        return self.store.process_one(self.build, self.writer)
+
+    def index(self):
+        model = self.embeddings
+        todo = self.store.missing_vectors(self.build, model.space, limit=1)
+        if not todo:
+            return self.store.publish_index(self.build, model.space)
+        row = todo[0]
+        self.store.embed(self.build, row.id, model.space, model.embed(row.content))
+        return True
+
+    def recall(
+        self,
+        *,
+        query="",
+        vector=None,
+        space=None,
+        as_of=None,
+        max_tokens=None,
+        **filters,
+    ):
+        model = self.embeddings
+        has_query = bool(query.strip())
+        if has_query and model and vector is None and space is None:
+            try:
+                vector = model.embed(query, query=True)
+            except Exception as exc:
+                raise InferenceError("query embedding unavailable") from exc
+            space = model.space
+        plan = None
+        planned_build = None
+        if has_query and self.planner and self.store.is_active(self.build):
+            planned_build = self.build
+            try:
+                plan = self.planner.plan(query)
+            except Exception as exc:
+                raise InferenceError("query planning unavailable") from exc
+        result = self.store.recall(
+            **filters,
+            profile=self.name,
+            query=query,
+            vector=vector,
+            space=space,
+            max_tokens=max_tokens,
+            as_of=as_of,
+            plan=plan,
+            planned_build=planned_build,
+        )
+        if plan is not None:
+            try:
+                self.planner.enrich(result, plan, query, max_tokens, as_of=as_of)
+            except Exception as exc:
+                raise InferenceError("evidence selection unavailable") from exc
+        return result, plan
+
+
 class Runtime:
     def __init__(self, path: Path, *, load_processors=True):
         self.settings = Settings.read(path)
@@ -100,57 +194,28 @@ class Runtime:
         self.store = Store(database, self.settings.workspace)
         self.stop = threading.Event()
         self.threads = []
-        self.builds = {}
-        self.processors = {}
-        self.planners = {}
+        self.profiles: dict[str, InstalledProfile] = {}
         try:
             vector = self.settings.embeddings
-            self.embeddings = (
-                embedder(vector.provider)(**vector.options) if vector else None
-            )
+            embeddings = embedder(vector.provider)(**vector.options) if vector else None
             for name, spec in self.settings.profiles.items():
                 ontology = load_ontology((path.parent / spec.ontology).read_text())
-                rdf = ontology["specVersion"] == "blackbox.ontology.v2"
-                if rdf != (spec.processor == "rdf"):
+                if rdf_profile(ontology) != (spec.processor == "rdf"):
                     raise ValueError(
                         "processor and ontology have incompatible contracts"
                     )
-                if spec.processor == "attributes":
-                    fields = spec.options.get("fields")
-                    if not fields or set(fields) - ontology["relations"].keys():
-                        raise ValueError("fields must reference ontology predicates")
-                planner = rdf and ontology["root"] == "https://schema.org/Claim"
-                if load_processors or planner:
-                    if rdf:
-                        from .rdf_processor import RDFProcessor
-
-                        proc = RDFProcessor(ontology=ontology, **spec.options)
-                    else:
-                        proc = Attributes(**spec.options)
-                    if load_processors:
-                        self.processors[name] = proc
-                    if planner:
-                        self.planners[name] = proc
-                pipeline = f"{spec.processor}@{spec.version}/{digest(spec.options)}"
-                self.builds[name] = self.store.install(
-                    ontology, profile=name, pipeline=pipeline
+                self.profiles[name] = InstalledProfile(
+                    self.store,
+                    name,
+                    ontology,
+                    pipeline=f"{spec.processor}@{spec.version}/{digest(spec.options)}",
+                    options=spec.options,
+                    embeddings=embeddings,
+                    load_processors=load_processors,
                 )
         except Exception:
             self.store.close()
             raise
-
-    def step(self, name):
-        return self.store.process_one(self.builds[name], self.processors[name])
-
-    def index(self, name):
-        model = self.embeddings
-        build = self.builds[name]
-        todo = self.store.missing_vectors(build, model.space, limit=1)
-        if not todo:
-            return self.store.publish_index(build, model.space)
-        row = todo[0]
-        self.store.embed(build, row.id, model.space, model.embed(row.content))
-        return True
 
     def _worker(self, work, label):
         delay = 0.25
@@ -159,7 +224,7 @@ class Runtime:
                 progress = work()
             except Conflict:
                 self.stop.wait(0.1)
-            except Exception as exc:  # noqa: BLE001 - isolate exceptions from third-party processors
+            except Exception as exc:  # noqa: BLE001 - keep the worker alive during provider outages
                 # A provider failure leaves the event pending. Do not log user data.
                 logger.error("%s failed (%s), retrying", label, type(exc).__name__)
                 self.stop.wait(delay)
@@ -170,11 +235,16 @@ class Runtime:
                     self.stop.wait(delay)
 
     def start(self):
-        for name in self.builds:
-            for work in [self.step, self.index] if self.embeddings else [self.step]:
+        for profile in self.profiles.values():
+            if profile.writer is None:
+                continue
+            jobs = [profile.step]
+            if profile.embeddings:
+                jobs.append(profile.index)
+            for work in jobs:
                 thread = threading.Thread(
                     target=self._worker,
-                    args=(partial(work, name), f"{name}/{work.__name__}"),
+                    args=(work, f"{profile.name}/{work.__name__}"),
                     daemon=True,
                 )
                 self.threads.append(thread)

@@ -19,7 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from thelake_memory import Conflict, Invalid, NotReady
 
 from .otlp import accepted, decode_batch
-from .runtime import Runtime
+from .runtime import InferenceError, Runtime
 
 
 class Recall(BaseModel):
@@ -167,45 +167,18 @@ def create_app(
 
     @app.post("/v1/memory/recall", dependencies=[authorized(read)])
     def recall(req: Recall):
-        model = runtime.embeddings
-        if not runtime.builds and req.profile == "default":
-            req.profile = "simple"
-        if req.profile != "simple" and req.profile not in runtime.builds:
+        filters = req.model_dump(exclude={"profile"})
+        if req.profile == "simple" or (
+            req.profile == "default" and not runtime.profiles
+        ):
+            return store.recall(profile="simple", **filters)
+        profile = runtime.profiles.get(req.profile)
+        if profile is None:
             raise HTTPException(404, "unknown profile")
-        if (
-            req.profile != "simple"
-            and model
-            and req.query.strip()
-            and req.vector is None
-            and req.space is None
-        ):
-            try:
-                req.vector = model.embed(req.query, query=True)
-            except Exception as exc:
-                raise HTTPException(503, "query embedding unavailable") from exc
-            req.space = model.space
-        plan = None
-        planned_build = None
-        if (
-            req.profile in runtime.planners
-            and req.query.strip()
-            and store.is_active(runtime.builds[req.profile])
-        ):
-            planned_build = runtime.builds[req.profile]
-            try:
-                plan = runtime.planners[req.profile].plan(req.query)
-            except Exception as exc:
-                raise HTTPException(503, "query planning unavailable") from exc
-        result = store.recall(
-            plan=plan, planned_build=planned_build, **req.model_dump()
-        )
-        if plan is not None:
-            try:
-                runtime.planners[req.profile].enrich(
-                    result, plan, req.query, req.max_tokens, as_of=req.as_of
-                )
-            except Exception as exc:
-                raise HTTPException(503, "evidence selection unavailable") from exc
+        try:
+            result, _ = profile.recall(**filters)
+        except InferenceError as exc:
+            raise HTTPException(503, str(exc)) from exc
         return result
 
     return app
@@ -231,7 +204,7 @@ def main():
     runtime = Runtime(args.config, load_processors=args.mode == "worker")
     try:
         if args.mode == "activate":
-            runtime.store.activate(runtime.builds[args.profile])
+            runtime.store.activate(runtime.profiles[args.profile].build)
         else:
             runtime.start()
             try:

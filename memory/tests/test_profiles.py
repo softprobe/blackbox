@@ -97,11 +97,12 @@ def test_personal_example_binds_schema_only_writer_and_planner(tmp_path, monkeyp
     for load in [True, False]:
         runtime = Runtime(FINANCE.with_name("events.yaml"), load_processors=load)
         try:
-            planner = runtime.planners["default"]
+            profile = runtime.profiles["default"]
+            planner = profile.planner
             assert planner.contract and not planner.guided
             assert (planner.model, planner.location) == ("gemini-3.8-flash", "global")
             if load:
-                assert planner is runtime.processors["default"]
+                assert planner is profile.writer
             assert "guidelines" not in json.loads(
                 planner.contract.describe("test", guided=planner.guided)
             )

@@ -132,7 +132,7 @@ def test_only_verified_acceptance(config):
         assert (
             client.post("/v1/memory/recall", headers=READ, json=args).status_code == 503
         )
-        assert client.app.state.runtime.step("default")
+        assert client.app.state.runtime.profiles["default"].step()
         item = client.post("/v1/memory/recall", headers=READ, json=args).json()[
             "items"
         ][0]
@@ -146,7 +146,7 @@ def test_only_verified_acceptance(config):
             and got["derivation"]["version"] == "1"
         )
     with gateway(config, accept) as client:
-        assert not client.app.state.runtime.step("default")
+        assert not client.app.state.runtime.profiles["default"].step()
         assert client.post("/v1/memory/recall", headers=READ, json=args).json()[
             "items"
         ] == [item]
@@ -247,10 +247,10 @@ class Vector:
     config.write_text(yaml.safe_dump(settings))
     with gateway(config, lambda req: httpx.Response(200, json={})) as client:
         client.post("/v1/logs", headers=WRITE, json=message()).raise_for_status()
-        runtime = client.app.state.runtime
-        assert runtime.step("default")
-        assert runtime.index("default")
-        assert not runtime.index("default")
+        default = client.app.state.runtime.profiles["default"]
+        assert default.step()
+        assert default.index()
+        assert not default.index()
 
         def lookup(profile, user="u"):
             return (
@@ -312,8 +312,7 @@ def test_event_recall_uses_same_accepted_sources_as_gateway(config):
     )
     config.write_text(yaml.safe_dump(settings))
     with gateway(config, lambda _: httpx.Response(200, json={})) as client:
-        rt = client.app.state.runtime
-        proc = rt.processors["default"]
+        profile = client.app.state.runtime.profiles["default"]
         text = "I compete in squash."
 
         def extract(source, schema, instructions):
@@ -323,12 +322,12 @@ def test_event_recall_uses_same_accepted_sources_as_gateway(config):
                 claims=[Claim(kind="competition", quote=text, name="squash")]
             )
 
-        proc.extract = extract
+        profile.writer.extract = extract
         assert (
             client.post("/v1/logs", headers=WRITE, json=message(text)).status_code
             == 200
         )
-        assert rt.step("default")
+        assert profile.step()
         body = {"user_id": "u", "query": "How many competitive sports?"}
         data = client.post("/v1/memory/recall", headers=READ, json=body).json()
         assert data["calculation"]["sources"] == ["event1"]
@@ -359,13 +358,14 @@ def test_event_planner_waits_for_build_promotion(config):
     configure("events.yaml")
     with gateway(config, lambda _: httpx.Response(200, json={})) as client:
         rt = client.app.state.runtime
+        profile = rt.profiles["default"]
         queries = []
 
         def plan(query):
             queries.append(query)
             return rdf_processor.RecallPlan()
 
-        rt.processors["default"].plan = plan
+        profile.writer.plan = plan
 
         def read():
             return client.post(
@@ -376,7 +376,7 @@ def test_event_planner_waits_for_build_promotion(config):
 
         assert read().status_code == 200
         assert queries == []
-        rt.store.activate(rt.builds["default"])
+        rt.store.activate(profile.build)
         assert read().status_code == 200 and queries == ["my history"]
 
 
@@ -392,8 +392,7 @@ def test_recommendations_respect_visibility_budget_and_leave_records_unchanged(c
     )
     config.write_text(yaml.safe_dump(settings))
     with gateway(config, lambda _: httpx.Response(200, json={})) as client:
-        rt = client.app.state.runtime
-        proc = rt.processors["default"]
+        profile = client.app.state.runtime.profiles["default"]
         text = "I like quiet rooms."
 
         def extract(observation, schema, instructions):
@@ -407,13 +406,13 @@ def test_recommendations_respect_visibility_budget_and_leave_records_unchanged(c
                 )
             return rdf_processor.Claims(claims=[])
 
-        proc.extract = extract
+        profile.writer.extract = extract
         payload = message(text)
         payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["timeUnixNano"] = (
             "1000000000"
         )
         assert client.post("/v1/logs", headers=WRITE, json=payload).status_code == 200
-        assert rt.step("default")
+        assert profile.step()
 
         def recall(**options):
             body = {
@@ -440,3 +439,40 @@ def test_recommendations_respect_visibility_budget_and_leave_records_unchanged(c
             "courtyard"
             not in client.get("/v1/records/event1?user_id=u", headers=READ).text
         )
+
+
+def test_recall_keeps_the_selected_profile_and_provider_errors_local(
+    config, monkeypatch
+):
+    from blackbox_memory import rdf_processor
+
+    settings = yaml.safe_load(config.read_text())
+    settings["profiles"]["personal"] = {
+        "processor": "rdf",
+        "version": "1",
+        "ontology": str(Path(rdf_processor.__file__).with_name("events.yaml")),
+    }
+    config.write_text(yaml.safe_dump(settings))
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("private provider detail")
+
+    monkeypatch.setattr(rdf_processor.RDFProcessor, "plan", unavailable)
+    with gateway(config, lambda _: httpx.Response(200, json={})) as client:
+        client.post("/v1/logs", headers=WRITE, json=message()).raise_for_status()
+        assert client.app.state.runtime.profiles["default"].step()
+
+        def read(profile, query="A4"):
+            return client.post(
+                "/v1/memory/recall",
+                headers=READ,
+                json={"user_id": "u", "profile": profile, "query": query},
+            )
+
+        assert read("default").json()["items"][0]["value"] == "A4"
+        assert read("simple").json()["items"][0]["id"] == "event1"
+        assert read("absent").status_code == 404
+        response = read("personal")
+        assert response.status_code == 503
+        assert response.json() == {"detail": "query planning unavailable"}
+        assert read("personal", " ").status_code == 200

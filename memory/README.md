@@ -91,6 +91,8 @@ Use `blackbox-memory-mcp` as a stdio command with `BLACKBOX_MEMORY_URL` and `BLA
 
 ## Choose a memory profile
 
+Each configured name selects one [installed profile](src/blackbox_memory/runtime.py). Its writer processes accepted events for that build. For a question, the [gateway](src/blackbox_memory/service.py) selects the profile and calls its `recall` method. The profile prepares the query, reads authorized evidence from TheLake and uses that evidence for the answer. The current benchmark calls the same method. Source-only searches read the journal directly.
+
 - Use `processor: rdf` for text. The [personal](examples/events.yaml) and [payment](examples/finance.yaml) examples share an extractor and planner. Extend the installed vocabulary and validation rules to describe a new domain.
 - Use `processor: attributes` with a v1 [scalar ontology](examples/travel.yaml) for explicit structured events. The [field mapping](examples/attributes.yaml) reads configured OTLP attributes directly. An explicit unset value withdraws the claim.
 - Omit profiles for source-only history and search. The gateway rejects unknown processor names at startup, including in serve-only mode.
