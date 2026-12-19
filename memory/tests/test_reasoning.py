@@ -239,3 +239,64 @@ def test_assistant_recall_only_quotes_generated_records():
     assert "the express train" in data["answer"]
     assert "unsupported" not in data["answer"]
     assert "private notes" not in proc.extract.call_args.args[0]
+
+
+def test_calendar_interval_uses_literal_event_endpoints_across_concepts():
+    from blackbox_memory.reasoning import Chronology, DatedCitation
+
+    a = source("The shipment left two weeks ago.", "2024-03-14")
+    b = source("Delivery occurred yesterday.", "2024-03-09")
+    data = {"items": [a, b]}
+    proc = RDFProcessor()
+
+    def extract(text, schema, instruction):
+        assert schema is Chronology
+        return Chronology(
+            citations=[
+                DatedCitation(
+                    index=1, quote="Delivery occurred yesterday.", when="yesterday"
+                ),
+                DatedCitation(
+                    index=0,
+                    quote="The shipment left two weeks ago.",
+                    when="two weeks ago",
+                ),
+            ]
+        )
+
+    proc.extract = extract
+    proc.enrich(
+        data, RecallPlan(intent="timeline", focus="user"), "How long in transit?"
+    )
+    assert (
+        "item 1 on 2024-02-29 to item 2 on 2024-03-08, 8 days (1 week and 1 day)"
+        in data["answer"]
+    )
+    assert all("interval" not in r["content"] for r in data["items"])
+
+
+def test_interval_to_question_time_requires_a_verified_exact_date():
+    from blackbox_memory.reasoning import Chronology, DatedCitation
+
+    proc = RDFProcessor()
+
+    def read(text, phrase="yesterday", cutoff=1710028800000000000):
+        proc.extract = Mock(
+            return_value=Chronology(
+                to_reference=True,
+                citations=[DatedCitation(index=0, quote="yesterday", when=phrase)],
+            )
+        )
+        data = {"items": [source(text, "2024-03-01")]}
+        proc.enrich(
+            data,
+            RecallPlan(intent="timeline", focus="user"),
+            "How long ago?",
+            as_of=cutoff,
+        )
+        return data["answer"]
+
+    assert "question date on 2024-03-10, 10 days" in read("I finished yesterday")
+    assert "Calendar interval" not in read("I finished yesterday", phrase="today")
+    assert "Calendar interval" not in read("I finished yesterday", cutoff=None)
+    assert "Calendar interval" not in read("I finished yesterday on Friday")

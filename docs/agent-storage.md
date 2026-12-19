@@ -342,6 +342,10 @@ Use [MoveAction](https://schema.org/MoveAction) with a destination, [Schedule](h
 
 ### Retrieval and computation
 
+For a planned Claim query the gateway also returns a reader-ready `context`. Start with up to 20 ranked records, including a calculation or a clearly identified inference when available. Limit that prefix to 6,000 characters. Follow evidence IDs to the corresponding conversations and include each session once, in first-hit order. Use the same authorized snapshot for both stages. An event must have a visible claim in this build. Scope the conversation by actor, workspace, exact task and session, order its messages chronologically and identify generated text. A session cannot prove delivery. Stop at 8,192 cl100k_base tokens including headings, dates and any prefix. This is an input budget, not a claim about the provider’s billing tokenizer. Structured reads and requests with explicit type or byte restrictions retain their existing filtered page.
+
+The date resolver is shared by RDF publication and read-time calendar hints. Ground exact day and week offsets and previous weekdays in the source UTC day. An approximation, a contradictory weekday or an unsupported date must not supply a precise operand. Persist supported typed dates through the declared time property. The query processor can also link exact date phrases to quoted endpoints when the events have different types or only a statement exists. Compute differences in calendar days and whole weeks with remainder from those verified dates. Label them as derived, distinct from the spacing between messages. Never persist an inferred interpretation as an observed occurrence.
+
 Blackbox maps a question to a bounded typed query or ordinary search. The planner sees only the question. It cannot supply SQL, identity, permissions, evidence, amounts, result values or dates for arithmetic. The memory store evaluates the query over the authorized projection before vector ranking, the page limit and the reader's character budget. Restrict the eligible set by workspace, actor, task, active build, source suppression, journal cutoff and observation cutoff. Never persist an aggregate as an independent assertion. Its support is the contributing revisions for that read.
 
 | Intent | Inputs | Resolution |
@@ -458,6 +462,8 @@ Start with a reproducible, category-balanced LongMemEval oracle sample and a sep
 Use the same evidence and recorded extractions when varying only retrieval. When varying extraction, measure the complete write and read path. Freeze schemas and prompts before test queries. Keep a held-out domain to catch vocabulary overfitting. Give each competitor the same source roles, dates, permissions and applicable task metadata. Record any lack of native support.
 
 ### Score and report
+
+LongMemEval-S uses the cleaned 500 histories with distractors. Freeze all IDs and keep the question and labels out of ingestion. Compare Blackbox and the archived Hindsight retrieval on the same 8,192-token limit, AMB prompts, Gemini 3.8 Flash reader and Gemini 2.5 Flash-Lite judge. Use the full supplied day for the date-only comparison. Report the exact Blackbox clock separately and reuse identical prompts. Report all rejections, paired outcomes and per-category scores. This evaluates answers on the given retrieval, not relative provider throughput. Keep historical Oracle scores separate.
 
 Use a fresh store per history. Keep the answer model, question, evidence cutoff, context budget and judge fixed. Record system-specific extraction and embedding settings. Deliver evidence chronologically without passing answers, evidence labels or future turns to the memory system. Separate missing answers from failed calls and publish denominators. Never treat an adapter error as a correct abstention.
 

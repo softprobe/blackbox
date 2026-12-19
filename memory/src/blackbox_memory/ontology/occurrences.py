@@ -2,7 +2,7 @@
 
 import json
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal as Choice
 
@@ -11,6 +11,7 @@ from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.namespace import RDF
 
 from ..errors import Invalid
+from .dates import cited_date
 from .definitions import Closed
 from .rdf import TIME, Interpretation, S, speaker
 
@@ -63,27 +64,6 @@ def allowed(plan, concept):
 
 def day(ns):
     return datetime.fromtimestamp(ns // 10**9, UTC).date()
-
-
-def resolve_date(phrase, reference):
-    """A coarse or missing date must not acquire invented precision."""
-    text = phrase.strip().casefold()
-    if text in ("today", "yesterday"):
-        return reference - timedelta(days=int(text == "yesterday"))
-    text = re.sub(r"(?<=\d)(st|nd|rd|th)\b", "", text).replace(",", "")
-    for fmt in ("%Y-%m-%d", "%B %d %Y", "%b %d %Y", "%B %d", "%b %d"):
-        try:
-            explicit = "%Y" in fmt
-            result = datetime.strptime(
-                text if explicit else f"{text} {reference.year}",
-                fmt if explicit else fmt + " %Y",
-            ).date()
-            if not explicit and result > reference:
-                result = result.replace(year=result.year - 1)
-            return result
-        except ValueError:
-            continue
-    return None
 
 
 def cadence(quote):
@@ -226,7 +206,7 @@ def interpret(job, claim):
         relative = re.findall(r"\b(today|yesterday)\b", claim.quote, re.I)
         if len(relative) == 1:
             phrase = relative[0]
-    occurred = resolve_date(phrase, source_day)
+    occurred = cited_date(ev["content"], claim.quote, phrase, source_day)
     if occurred and occurred > source_day:
         raise Invalid("future occurrence")
     graph = Graph()

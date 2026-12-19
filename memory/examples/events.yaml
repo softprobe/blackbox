@@ -4,7 +4,7 @@ profiles:
   default:
     ontology: claims.yaml
     processor: rdf
-    version: "3"
+    version: "4"
     options:
       model: gemini-3.8-flash
       location: global

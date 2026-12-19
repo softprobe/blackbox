@@ -12,7 +12,7 @@ from rdflib.namespace import RDF, XSD
 from ..errors import Invalid
 from ..ontology.definitions import digest
 from ..ontology.rdf import PROV, TIME, S, iri, materialize, rdf_profile, validate_batch
-from .schema import claims, graphs, nodes, quads, rejected, support, terms
+from .schema import claims, events, graphs, nodes, quads, rejected, support, terms
 
 
 def encode_term(node):
@@ -128,6 +128,7 @@ def applicable(db, workspace, build, actor, task, cutoff, as_of=None):
         sa.select(
             claims,
             support.c.event_id,
+            events.c.session,
             g.iri,
             g.exclusive,
             g.excluded,
@@ -136,7 +137,11 @@ def applicable(db, workspace, build, actor, task, cutoff, as_of=None):
         )
         .join_from(claims, graphs)
         .join_from(claims, support)
+        .join_from(support, events)
         .where(
+            events.c.actor == actor,
+            events.c.task == c.task,
+            ~events.c.hidden,
             c.workspace == workspace,
             c.build == build,
             c.actor == actor,

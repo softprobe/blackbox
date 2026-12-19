@@ -20,6 +20,7 @@ dependencies = [
   "rdflib==7.6.0",
   "SQLAlchemy>=2.0.44,<2.1",
   "sqlite-vec==0.1.9",
+  "tiktoken==0.14.0",
   "uvicorn>=0.30,<1",
 ]
 

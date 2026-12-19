@@ -187,6 +187,10 @@ class InstalledProfile:
                 self.planner.enrich(result, plan, query, max_tokens, as_of=as_of)
             except Exception as exc:
                 raise InferenceError("evidence selection unavailable") from exc
+        if "source_turns" in result:
+            from .context import reader_context
+
+            reader_context(result)
         return result, plan
 
 

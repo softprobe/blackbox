@@ -4,7 +4,7 @@ import math
 
 import google.auth
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 
 
 class VertexEmbeddings:
@@ -40,6 +40,42 @@ class VertexEmbeddings:
         self.space = f"vertex:{model}:{dimensions}:retrieval-text-v1:l2"
 
     def embed(self, text: str, *, query: bool = False) -> list[float]:
+        return self._embed(text, query=query, depth=0)
+
+    def _embed(self, text, *, query, depth):
+        try:
+            values = self._request(text, query)
+        except errors.ClientError as exc:
+            # Vertex accepts one text per call. Never enable implicit truncation.
+            reason = str(exc).lower()
+            if (
+                query
+                or depth >= 6
+                or len(text) < 2
+                or exc.code != 400
+                or "token" not in reason
+                or not any(
+                    word in reason for word in ("limit", "maximum", "exceed", "long")
+                )
+            ):
+                raise
+            mid = len(text) // 2
+            split = text.find(" ", mid, min(mid + 200, len(text) - 1))
+            if split < 0:
+                split = mid
+            left = self._embed(text[:split], query=False, depth=depth + 1)
+            right = self._embed(text[split:], query=False, depth=depth + 1)
+            values = [
+                a * split + b * (len(text) - split)
+                for a, b in zip(left, right, strict=True)
+            ]
+        # Reduced-dimensional Gemini vectors and combined chunks need normalization.
+        norm = math.hypot(*values)
+        if not math.isfinite(norm) or not norm:
+            raise ValueError("Invalid Vertex embedding norm")
+        return [value / norm for value in values]
+
+    def _request(self, text, query):
         response = self.client.models.embed_content(
             model=self.model,
             contents=text,
@@ -54,8 +90,4 @@ class VertexEmbeddings:
         values = response.embeddings[0].values
         if not values or len(values) != self.dimensions:
             raise ValueError("Unexpected Vertex embedding dimensions")
-        # Reduced-dimensional Gemini vectors may have non-unit length.
-        norm = math.hypot(*values)
-        if not math.isfinite(norm) or not norm:
-            raise ValueError("Invalid Vertex embedding norm")
-        return [value / norm for value in values]
+        return values

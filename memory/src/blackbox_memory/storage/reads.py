@@ -6,6 +6,7 @@ import re
 import sqlalchemy as sa
 from sqlalchemy import select
 
+from ..context import conversations
 from ..errors import Invalid, NotReady
 from ..ontology.definitions import digest
 from ..ontology.rdf import S, rdf_profile
@@ -496,6 +497,13 @@ class Reads:
                     (r for r in rows if r["score"]), key=lambda r: -r["score"]
                 )
             page = budget(rows, max_tokens, limit)
+            if (
+                plan is not None
+                and planned_build is not None
+                and max_tokens is None
+                and types is None
+            ):
+                extra["source_turns"] = conversations(groups, page)
             if exact and page and len(page) == len(rows):
                 extra["answer"] = " ".join(sorted(r["value"] for r in page))
             return {

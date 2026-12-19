@@ -311,3 +311,64 @@ def test_endpoint_labels_cannot_share_a_generic_occurrence(store, build):
     for a, b in [("Spring Festival", "Autumn Festival"), ("Festival", "Festival")]:
         plan = Plan(mode="elapsed", kind="occurrence", name=a, until=b)
         assert "calculation" not in store.recall("a", plan=plan)
+
+
+def test_anchored_offsets_publish_event_dates_and_compute_with_a_weekday(store, build):
+    add(
+        store,
+        build,
+        1,
+        Claim(
+            kind="occurrence",
+            name="Summit",
+            quote="I attended Summit two weeks ago",
+            when="two weeks ago",
+        ),
+        day="2024-03-14",
+    )
+    add(
+        store,
+        build,
+        2,
+        Claim(
+            kind="occurrence",
+            name="Fair",
+            quote="I went to Fair last Friday",
+            when="last Friday",
+        ),
+        day="2024-03-11",
+    )
+    result = ask(
+        store, "elapsed", "occurrence", name="Summit", until="Fair", unit="weeks"
+    )
+    assert "2024-02-29" in result["text"] and "2024-03-08" in result["text"]
+    assert "1 week" in result["text"] and "1 day" in result["text"]
+    assert result["sources"] == ["e1", "e2"]
+    graph = store.get(result["revisions"][0], "a", include=["graph"])
+    assert "2024-02-29" in str(graph["graph"])
+
+
+@pytest.mark.parametrize(
+    "text,phrase",
+    [
+        ("about two weeks ago", "two weeks ago"),
+        ("1.5 weeks ago", "5 weeks ago"),
+        ("two weeks ago on a Monday", "two weeks ago"),
+        ("two weeks ago or two weeks ago", "two weeks ago"),
+    ],
+)
+def test_ambiguous_occurrence_has_no_exact_date(store, build, text, phrase):
+    add(
+        store,
+        build,
+        1,
+        Claim(
+            kind="occurrence", name="Fair", quote="I went to Fair " + text, when=phrase
+        ),
+        day="2024-03-14",
+    )
+    result = store.recall(
+        "a", plan=Plan(mode="elapsed", kind="occurrence", name="Fair")
+    )
+    assert "calculation" not in result
+    assert result["items"]

@@ -70,3 +70,29 @@ def test_live_vertex_retrieval():
         assert len(vector) == 768
         assert math.hypot(*vector) == pytest.approx(1.0)
     assert math.sumprod(query, match) > math.sumprod(query, unrelated)
+
+
+def test_oversized_document_retains_both_halves_without_splitting_queries(client):
+    from google.genai.errors import ClientError
+
+    err = ClientError(400, {"error": {"message": "Input exceeds maximum token limit"}})
+    provider = VertexEmbeddings(dimensions=2)
+    send = client.return_value.models.embed_content
+    send.side_effect = [
+        err,
+        types.EmbedContentResponse(embeddings=[types.ContentEmbedding(values=[1, 0])]),
+        types.EmbedContentResponse(embeddings=[types.ContentEmbedding(values=[0, 1])]),
+        err,
+        ClientError(400, {"error": {"message": "wrong model"}}),
+    ]
+    assert provider.embed("abc def") == pytest.approx([0.6, 0.8])
+    assert [c.kwargs["contents"] for c in send.call_args_list] == [
+        "abc def",
+        "abc",
+        " def",
+    ]
+    with pytest.raises(ClientError):
+        provider.embed("abc def", query=True)
+    with pytest.raises(ClientError):
+        provider.embed("abc def")
+    assert send.call_count == 5
