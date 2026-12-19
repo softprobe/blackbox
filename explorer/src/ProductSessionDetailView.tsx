@@ -22,6 +22,7 @@ import {
 } from "./productSessionMap";
 import { RichPayloadView } from "./RichPayloadView";
 import { buildSessionTestPrompt, type SessionTestPlatform } from "./sessionTestPrompt";
+import { filterSessionSpansForObservation } from "./spUnifiedTrace";
 import {
   SESSION_VIEW_MODES,
   allEvidenceCandidates,
@@ -481,13 +482,25 @@ export function ProductSessionDetailView({
   // Trajectory / Trace always default to the full tree. "Relevant" is an
   // explicit opt-in toggle (do not auto-enable when a Finding appears).
 
-  const coalescedSession = useMemo(
-    () => coalesceHttpBodySpans(session.spans),
+  const sessionFilter = useMemo(
+    () => filterSessionSpansForObservation(session.spans, false),
     [session.spans],
   );
-  const coalescedProp = useMemo(
-    () => coalesceHttpBodySpans(spans),
+  const propFilter = useMemo(
+    () =>
+      filterSessionSpansForObservation(
+        spans as readonly (SpanSummary & Partial<SpanDetail>)[],
+        false,
+      ),
     [spans],
+  );
+  const coalescedSession = useMemo(
+    () => coalesceHttpBodySpans(sessionFilter.isolatedSpans),
+    [sessionFilter.isolatedSpans],
+  );
+  const coalescedProp = useMemo(
+    () => coalesceHttpBodySpans(propFilter.isolatedSpans),
+    [propFilter.isolatedSpans],
   );
   const normalizedSession = useMemo(
     () => ({ ...session, spans: coalescedSession.spans }),

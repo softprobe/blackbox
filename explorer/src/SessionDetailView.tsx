@@ -41,6 +41,7 @@ import {
   effectiveSpanType,
   normalizeSpanPayload,
 } from "./spanSemantics";
+import { filterSessionSpansForObservation } from "./spUnifiedTrace";
 import "./detail/WebReplayPane.css";
 
 type Props = {
@@ -148,7 +149,11 @@ export function SessionDetailView({
     document.addEventListener("mouseup", onUp);
     document.body.style.cursor = "col-resize";
   };
-  const coalesced = useMemo(() => coalesceHttpBodySpans(spans), [spans]);
+  const { isolatedSpans } = useMemo(
+    () => filterSessionSpansForObservation(spans, false),
+    [spans],
+  );
+  const coalesced = useMemo(() => coalesceHttpBodySpans(isolatedSpans), [isolatedSpans]);
   const effectiveSpans = coalesced.spans;
   const details = coalesced.details;
   const sessionPromptDeltas = useMemo(
