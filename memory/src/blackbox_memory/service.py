@@ -16,8 +16,8 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
-from thelake_memory import Conflict, Invalid, NotReady
 
+from .errors import Conflict, Invalid, NotReady
 from .otlp import accepted, decode_batch
 from .runtime import InferenceError, Runtime
 

@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from thelake_memory import Store, load_ontology
-
+from blackbox_memory.ontology import load_ontology
 from blackbox_memory.rdf_processor import Preference, RDFProcessor
+from blackbox_memory.storage import Store
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
 
@@ -87,8 +87,7 @@ def test_provider_invalid_output_advances_and_network_errors_retry(tmp_path):
 
 
 def test_event_proposals_bind_speaker_and_preserve_statement_evidence():
-    from thelake_memory.occurrences import Claim
-
+    from blackbox_memory.ontology import Claim
     from blackbox_memory.rdf_processor import Claims
 
     proc = RDFProcessor()
@@ -123,8 +122,7 @@ def test_event_proposals_bind_speaker_and_preserve_statement_evidence():
 
 
 def test_first_person_attribution_does_not_turn_an_object_into_the_actor():
-    from thelake_memory.occurrences import Claim
-
+    from blackbox_memory.ontology import Claim
     from blackbox_memory.rdf_processor import Claims
 
     proc = RDFProcessor()
@@ -154,8 +152,7 @@ def test_first_person_attribution_does_not_turn_an_object_into_the_actor():
 
 
 def test_reported_third_party_attendance_preserves_person():
-    from thelake_memory.occurrences import Claim
-
+    from blackbox_memory.ontology import Claim
     from blackbox_memory.rdf_processor import Claims
 
     proc = RDFProcessor()
@@ -173,8 +170,7 @@ def test_reported_third_party_attendance_preserves_person():
 
 
 def test_search_retains_the_source_when_extraction_loses_context(tmp_path):
-    from thelake_memory.occurrences import Claim, Plan
-
+    from blackbox_memory.ontology import Claim, Plan
     from blackbox_memory.rdf_processor import Claims
 
     proc = RDFProcessor()

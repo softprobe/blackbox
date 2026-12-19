@@ -6,7 +6,9 @@ from datetime import timedelta
 from typing import Literal
 
 from pydantic import BaseModel
-from thelake_memory.occurrences import Plan, day
+
+from .ontology import Plan
+from .ontology.occurrences import day
 
 
 class RecallPlan(Plan):

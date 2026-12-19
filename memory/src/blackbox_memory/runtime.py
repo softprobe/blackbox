@@ -9,9 +9,12 @@ from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
-from thelake_memory import Conflict, Store, load_ontology
-from thelake_memory.ontology import Loader, digest
-from thelake_memory.rdf import S, rdf_profile
+
+from .errors import Conflict
+from .ontology import load_ontology
+from .ontology.definitions import Loader, digest
+from .ontology.rdf import S, rdf_profile
+from .storage import Store
 
 logger = logging.getLogger(__name__)
 

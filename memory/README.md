@@ -2,11 +2,13 @@
 
 Send OTLP logs or spans to a workspace gateway. Read a conversation as soon as the gateway commits it. A background worker calls Gemini directly with the installed ontology to extract source-backed claims. Structured OTLP attributes can also be mapped without a model. Each revision links to the event and the original trace or span IDs when supplied.
 
-This optional service runs alongside Blackbox. The [TheLake package](https://github.com/softprobe/thelake/tree/284becd75410f14865d905daaaf43b6c4b60a996/packages/agent-memory) owns journal ordering, graph revisions, evidence, checkpoints and exact vector search. Use a dedicated serving database. Existing Blackbox binaries and capture paths continue to work independently.
+Install `blackbox-memory` once for the gateway, [ontology](src/blackbox_memory/ontology) and [memory store](storage.md). The gateway forwards telemetry to Blackbox for capture in TheLake. It commits memory events to a separate SQLite or PostgreSQL database after Blackbox accepts the batch. The memory store reads that database directly.
+
+Embedded Python callers upgrading from `thelake-memory` should use the [new imports](storage.md#upgrade-an-embedded-caller). Keep the same memory database and workspace. The HTTP and MCP interfaces are unchanged.
 
 ## Run the example
 
-You need Git, Python 3.12+, [uv](https://docs.astral.sh/uv/) and the [Blackbox CLI](../README.md). Start a local instance with `blackbox up` in a separate terminal, or use your existing local instance on port 4318. From this directory run the following in one shell. The database lives under your home directory. Use fresh demo credentials.
+You need Python 3.12+, [uv](https://docs.astral.sh/uv/) and the [Blackbox CLI](../README.md). Start a local instance with `blackbox up` in a separate terminal, or use your existing local instance on port 4318. From this directory run the following in one shell. The database lives under your home directory. Use fresh demo credentials.
 
 ```sh
 uv venv --python 3.12
@@ -91,7 +93,7 @@ Use `blackbox-memory-mcp` as a stdio command with `BLACKBOX_MEMORY_URL` and `BLA
 
 ## Choose a memory profile
 
-Each configured name selects one [installed profile](src/blackbox_memory/runtime.py). Its writer processes accepted events for that build. For a question, the [gateway](src/blackbox_memory/service.py) selects the profile and calls its `recall` method. The profile prepares the query, reads authorized evidence from TheLake and uses that evidence for the answer. The current benchmark calls the same method. Source-only searches read the journal directly.
+Each configured name selects one [installed profile](src/blackbox_memory/runtime.py). Its writer processes accepted events for that build. For a question, the [gateway](src/blackbox_memory/service.py) selects the profile and calls its `recall` method. The profile prepares the query, reads authorized evidence from the memory store and uses that evidence for the answer. The current benchmark calls the same method. Source-only searches read the journal directly.
 
 - Use `processor: rdf` for text. The [personal](examples/events.yaml) and [payment](examples/finance.yaml) examples share an extractor and planner. Extend the installed vocabulary and validation rules to describe a new domain.
 - Use `processor: attributes` with a v1 [scalar ontology](examples/travel.yaml) for explicit structured events. The [field mapping](examples/attributes.yaml) reads configured OTLP attributes directly. An explicit unset value withdraws the claim.
@@ -129,8 +131,8 @@ Use the database and credentials from the gateway setup above. Start `blackbox-m
 - The request processor resolves unique SKOS labels and explicit IATA codes. It proposes separate [WantAction](https://schema.org/WantAction) graphs. One desired [Flight](https://schema.org/Flight) has one [Airport](https://schema.org/Airport). Several supported requests can coexist. A replacement changes only its task scope. Independent confirmations contribute distinct source IDs.
 - Use `recall` with `task_id` for the applicable set and `known_at` for a journal cutoff. Inspect `items` and `evidence`. A complete exact result includes `answer`. An explicit withdrawal returns empty items and identifies its source in `withdrawal`. An empty search alone does not establish a withdrawal.
 - The [Message](https://schema.org/Message) profile retains role, date and the original text. It selects verbatim mentions with types such as Person or Organization. Mentions with the same name remain separate until identity is established. The profile never promotes a generated answer into a user's preference. Confirmed history still requires a delivery receipt.
-- Request `include=graph` on `get` to retrieve the revision as TriG. TheLake assigns the graph name and evidence links. Use `runtime.store.rejections(build)` to inspect rejected inputs. Network errors retry without advancing the cursor.
-- The HTTP service retains two workspace credentials for trusted applications. It does not authenticate end users. Bind actor selection at the application boundary. TheLake's `reader(principal, delegate=...)` enforces current actor-level grants when embedding the store in an authenticated application.
+- Request `include=graph` on `get` to retrieve the revision as TriG. The memory store assigns the graph name and evidence links. Use `runtime.store.rejections(build)` to inspect rejected inputs. Network errors retry without advancing the cursor.
+- The HTTP service retains two workspace credentials for trusted applications. It does not authenticate end users. Bind actor selection at the application boundary. The memory store’s `reader(principal, delegate=...)` enforces current actor-level grants when embedding the store in an authenticated application.
 
 The [design and benchmark plan](https://github.com/softprobe/blackbox/blob/377b482ebec35718594f427a8c098734b79a29c1/docs/agent-storage.md#benchmark-plan) includes broader proposals. These two profiles do not implement arbitrary customer graph mappings, multi-premise reasoning or automatic replay from existing DuckLake files.
 
@@ -161,10 +163,10 @@ For example, add the following entry under `profiles` in [events.yaml](examples/
       guided: true
 ```
 
-After the worker processes “I posted payment TX-101 for USD 23.75 to Arcade”, an embedded application can query the same store without a second model call. Here `actor` is the authenticated user, and `store` is the gateway's TheLake store.
+After the worker processes “I posted payment TX-101 for USD 23.75 to Arcade”, an embedded application can query the same store without a second model call. Here `actor` is the authenticated user, and `store` is the gateway's memory store.
 
 ```python
-from thelake_memory.occurrences import Plan
+from blackbox_memory.ontology import Plan
 
 reader = store.reader(actor)
 result = reader.recall(actor, profile="payments", plan=Plan(kind="payment", mode="total"))

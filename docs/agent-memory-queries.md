@@ -1,6 +1,6 @@
 # Memory tables and queries
 
-This reference describes the [Blackbox agent storage proposal](agent-storage.md#storage-and-retrieval). It specifies TheLake's proposed SQL tables and query methods. The examples use the same traveler, task and evidence as the [RDF example](agent-storage.md#use-an-existing-vocabulary).
+This reference describes the [Blackbox agent storage proposal](agent-storage.md#storage-and-retrieval). It describes proposed SQL tables and queries for Blackbox memory. See the [memory store reference](../memory/storage.md) for the implemented tables and Python API. The examples use the same traveler, task and evidence as the [RDF example](agent-storage.md#use-an-existing-vocabulary).
 
 | Question | Method | Read path |
 | --- | --- | --- |

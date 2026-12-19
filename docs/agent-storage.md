@@ -1,6 +1,6 @@
 # Agent storage in Blackbox
 
-**Implementation status.** The [optional gateway](../memory/README.md) implements OTLP/HTTP ingestion, the three reads, Python and MCP clients, and independent builds. Use [event-centric claims](../memory/examples/events.yaml) for dated evidence and calculations, [RDF travel](../memory/examples/rdf.yaml) for typed requests and [RDF messages](../memory/examples/messages.yaml) for role-attributed evidence. The [TheLake package](https://github.com/softprobe/thelake/tree/284becd75410f14865d905daaaf43b6c4b60a996/packages/agent-memory) describes supported entailments, graph queries, permissions and index recovery. Only traffic sent through the gateway enters its journal.
+**Implementation status.** The [optional gateway](../memory/README.md) implements OTLP/HTTP ingestion, the three reads, Python and MCP clients, and independent builds. Use [event-centric claims](../memory/examples/events.yaml) for dated evidence and calculations, [RDF travel](../memory/examples/rdf.yaml) for typed requests and [RDF messages](../memory/examples/messages.yaml) for role-attributed evidence. The [memory store](../memory/storage.md) describes supported entailments, graph queries, permissions and index recovery. Only traffic sent through the gateway enters its journal.
 
 **Broader design proposal.** An agent should be able to resume a conversation, recall knowledge across sessions and show its sources. Keep the original OpenTelemetry observations. Describe derived knowledge with [published ontologies](#ontologies-and-memory-algorithms). A team can then change its memory algorithm without changing instrumentation or rewriting history.
 
@@ -8,7 +8,7 @@ The [storage design](#storage-and-retrieval) uses SQL for the knowledge graph, F
 
 Expose three reads, `history`, `recall` and `get`. Independent workers derive knowledge from committed observations. A reader groups observations into episodes when needed. Producers do not need to mark episode boundaries.
 
-**Current behavior.** See [session queries](../README.md#query-your-sessions) and the [MCP tool reference](../mcp-skills/blackbox/references/mcp-tools.md) for the available Blackbox features. The separate [gateway](https://github.com/softprobe/blackbox/blob/f2615769e8a80195c2d49a66146d5a421d349bf7/memory/README.md) and [store](https://github.com/softprobe/thelake/blob/6376b284880583683686fb66efbeca440412ab25/packages/agent-memory/README.md) prototypes accept one value per actor, predicate and task. The prototypes use database vector search. Their YAML schema and `set` and `withdraw` commands are implementation details. The examples below specify the proposed design, including RDF and SHACL support that the prototype lacks.
+**Historical prototype.** See [session queries](../README.md#query-your-sessions) and the [MCP tool reference](../mcp-skills/blackbox/references/mcp-tools.md) for the available Blackbox features. The separate [gateway](https://github.com/softprobe/blackbox/blob/f2615769e8a80195c2d49a66146d5a421d349bf7/memory/README.md) and [store](https://github.com/softprobe/thelake/blob/6376b284880583683686fb66efbeca440412ab25/packages/agent-memory/README.md) prototypes accept one value per actor, predicate and task. The prototypes use database vector search. Their YAML schema and `set` and `withdraw` commands are implementation details. The examples below specify the proposed design, including RDF and SHACL support that the prototype lacks.
 
 ## One request across two sessions
 
@@ -24,25 +24,24 @@ The trace graph records execution. A semantic graph represents one interpretatio
 
 ## Ownership and data flow
 
+The optional gateway accepts OTLP and forwards it to Blackbox. After the upstream confirms the batch, the gateway appends normalized memory events to its own journal. A retry can reach Blackbox twice. A stable event ID keeps a matching retry from creating another memory event.
+
 ```text
-Agent framework, application, tool or external event source
-                    │ OTLP
-                    ▼
-         Blackbox ingestion and workspace routing
-                    │
-                    ▼
-         TheLake evidence ──────────────► history / get
-                    │ committed changes              ▲
-                    ▼                                │
-         Memory workers ──► claims, indexes and evidence links
-                                    │
-                                    ▼
-                              recall / get
+Agent or application
+    │ OTLP
+    ▼
+Blackbox memory gateway ───► Blackbox capture ───► TheLake traces and logs
+    │ after acceptance
+    ▼
+Memory journal ──────────────────────────────────► history / get
+    │ committed observations
+    ▼
+Profile worker ───► claims, evidence and indexes ─► recall / get
 ```
 
-- **TheLake** stores original records, stable references and versioned derived data. Keep the local SQLite catalog and filesystem warehouse, and the PostgreSQL catalog and object storage deployment.
-- **Blackbox** authenticates the workspace, normalizes supported conventions, serves the read API and lets Explorer follow references in either direction. A local installation and a hosted deployment share the same contracts.
-- **Memory workers** use the selected ontology to constrain extraction. Blackbox calls the model directly for text. Structured OTLP fields can be mapped without a model. TheLake checks scope and evidence before publication and resolves queries against the active build.
+- **TheLake** stores the original telemetry in DuckLake. Session, trace and span identifiers let applications find the original evidence.
+- **Blackbox memory** owns the journal, ontology and derived data. The [ontology](../memory/src/blackbox_memory/ontology) defines claims, validation and calculations. The [store](../memory/src/blackbox_memory/storage) checks scope, persists revisions, and reads eligible evidence from its own database. Neither operation requires access to TheLake’s catalog.
+- **Memory workers** use the installed profile to constrain extraction. Blackbox calls the model directly for text. The attribute mapper reads structured OTLP fields without a model.
 - **The application** owns actor selection, tool execution, scheduled work and confirmation of effects. A search result or model response alone cannot establish that a booking succeeded.
 
 ## Ingest once
@@ -197,7 +196,7 @@ ex:e2 a prov:Entity .
 ex:run-8 a prov:Activity ; prov:used ex:e2 .
 ```
 
-The graph describes **what** was requested. The application supplies **where it applies**. Blackbox binds the authenticated workspace and checks the actor and task from the authorized observation. TheLake stores that scope with the revision. In this case `e2` carries `sp.task.id=trip-42`. The restriction travels with every result and export. A graph alone cannot authorize a read or turn a trip request into a default. The writer assigns revision and source references and rejects attempts by a model to change scope.
+The graph describes **what** was requested. The application supplies **where it applies**. Blackbox binds the authenticated workspace and checks the actor and task from the authorized observation. The memory store records that scope with the revision. In this case `e2` carries `sp.task.id=trip-42`. The restriction travels with every result and export. A graph alone cannot authorize a read or turn a trip request into a default. The writer assigns revision and source references and rejects attempts by a model to change scope.
 
 ### Validate a request
 
@@ -274,7 +273,7 @@ Keep independent derivations separate. A conclusion requiring two sources loses 
 | --- | --- | --- |
 | Extractor | Authorized observations and pinned vocabulary | Candidate RDF graphs and source references |
 | Resolver | Valid candidates, messages and relevant existing revisions | Supported conclusions and decisions about their applicability |
-| TheLake writer | Authorized, validated results and expected checkpoint | Immutable revisions, provenance and a new checkpoint in one transaction |
+| Memory writer | Authorized, validated results and expected checkpoint | Immutable revisions, provenance and a new checkpoint in one transaction |
 | Indexer and retriever | Committed revisions and authorized query scope | Rebuildable search structures and ranked, source-linked results |
 
 The source-only profile reads messages directly. The RDF worker compiles the installed profile into model instructions and a response schema. Run inference outside the ingestion and publication transactions. Only the built-in attribute mapper accepts explicit scalar updates from structured telemetry. A custom parser cannot supply arbitrary mutations or change the query contract. An embedding provider may supply vectors independently of extraction.
@@ -293,11 +292,11 @@ Declare new concepts, predicates, examples and query capabilities in a versioned
 
 ### What belongs in a profile
 
-- An immutable name and version identify the RDF vocabulary, SHACL shapes, concepts, field mappings, extraction guidelines, positive and negative examples, and permitted queries. TheLake hashes the complete definition. Changing even a guideline requires a new version. Install the next build beside the active one, replay the journal, inspect rejections and promote only after catching up. Keep the earlier build for rollback.
-- Each concept maps a local key to an absolute RDF class, the participant predicate, and a label predicate or named resource. Additional fields map verbatim text to declared predicates. Optional capabilities cover dated actions, recurrence, amounts and distinct identifiers. Only trusted profile files define these mappings. TheLake validates the declaration before installation and the proposed values again before writing a graph.
+- An immutable name and version identify the RDF vocabulary, SHACL shapes, concepts, field mappings, extraction guidelines, positive and negative examples, and permitted queries. The memory store hashes the complete definition. Changing even a guideline requires a new version. Install the next build beside the active one, replay the journal, inspect rejections and promote only after catching up. Keep the earlier build for rollback.
+- Each concept maps a local key to an absolute RDF class, the participant predicate, and a label predicate or named resource. Additional fields map verbatim text to declared predicates. Optional capabilities cover dated actions, recurrence, amounts and distinct identifiers. Only trusted profile files define these mappings. Blackbox validates the declaration before installation and the proposed values again before writing a graph.
 - The shared extractor always receives the allowed keys and field semantics. The guided form adds the relevant rules and contrasting examples. Candidate selection prioritizes matching guidance while retaining the full type list. The generic experimental control sees the same schema without the domain instructions or examples. Both use identical publication checks, planning and retrieval. With no matching concept, preserve the attributed message as searchable evidence.
 - Source and occurrence dates have distinct meanings. Never count a generated reply as a user event. Store exact quotations and reject unsupported names, dates and fields. Materialize only authorized triples, apply SHACL, and store the graph, evidence, query fields and build checkpoint transactionally. Repeated reports can support one event. Profile identity rules decide which reports can be combined. A conflict must remain visible.
-- At read time the planner chooses an allowed operation and terms from the question. TheLake resolves visibility, suppression, authorized actor, task and both time cutoffs first. It runs the chosen operator on the eligible projection before ranking or pagination. Bounded operations include distinct counts, totals, latest and previous states, and elapsed time. Vector and lexical search find supporting text. Read-time interpretations require source quotations and stay out of the graph.
+- At read time the planner chooses an allowed operation and terms from the question. The memory store resolves visibility, suppression, authorized actor, task and both time cutoffs first. It runs the chosen operator on the eligible projection before ranking or pagination. Bounded operations include distinct counts, totals, latest and previous states, and elapsed time. Vector and lexical search find supporting text. Read-time interpretations require source quotations and stay out of the graph.
 
 ### Extend a business application
 
@@ -322,7 +321,7 @@ A message is evidence of what a speaker said. A described event can have a diffe
 ### From evidence to events
 
 1. Extract before seeing the question. Preserve the entire accepted turn as attributed evidence for search, including related clauses, questions, prices, and corrections. A statement records what the user said. Only independently supported event excerpts can supply operands for calculations. When an event excerpt covers the entire turn, its text already provides the searchable source. Select exact spans in a single source. Distinguish completed activities and established routines from suggestions and future plans. Preserve other statements as attributed evidence. A span match checks provenance. It cannot establish the truth of a model interpretation.
-2. TheLake binds workspace, actor, task, speaker and source. It checks the constrained proposal, constructs the graph, validates local SHACL shapes and publishes its query fields, quads, evidence and commit position together. Multiple claims from one message have separate revision IDs. Retracting a source removes all its contributions, including earlier views. Replay uses the unchanged journal.
+2. The memory store binds workspace, actor, task, speaker and source. It checks the constrained proposal, constructs the graph, validates local SHACL shapes and publishes its query fields, quads, evidence and commit position together. Multiple claims from one message have separate revision IDs. Retracting a source removes all its contributions, including earlier views. Replay uses the unchanged journal.
 3. Keep source time, journal position and occurrence date separate. Resolve today and yesterday against the source's UTC calendar date, never the server's current day. Leave missing occurrence dates unknown. Use report order by source time and then journal position for successive observed states. Avoid inferring the exact day a schedule changed from the day it was reported.
 
 For example the first report describes a weekly activity. A later report establishes a two-week interval. The graph below shows the latter assertion with shortened instance identifiers.
@@ -345,7 +344,7 @@ Use [MoveAction](https://schema.org/MoveAction) with a destination, [Schedule](h
 
 ### Retrieval and computation
 
-Blackbox maps a question to a bounded typed query or ordinary search. The planner sees only the question. It cannot supply SQL, identity, permissions, evidence, amounts, result values or dates for arithmetic. TheLake evaluates the query over the authorized projection before vector ranking, the page limit and the reader's character budget. Restrict the eligible set by workspace, actor, task, active build, source suppression, journal cutoff and observation cutoff. Never persist an aggregate as an independent assertion. Its support is the contributing revisions for that read.
+Blackbox maps a question to a bounded typed query or ordinary search. The planner sees only the question. It cannot supply SQL, identity, permissions, evidence, amounts, result values or dates for arithmetic. The memory store evaluates the query over the authorized projection before vector ranking, the page limit and the reader's character budget. Restrict the eligible set by workspace, actor, task, active build, source suppression, journal cutoff and observation cutoff. Never persist an aggregate as an independent assertion. Its support is the contributing revisions for that read.
 
 | Intent | Inputs | Resolution |
 | --- | --- | --- |
@@ -375,7 +374,7 @@ A calculation includes supporting event and revision IDs. Pagination affects the
 
 ## Storage and retrieval
 
-TheLake stores the answer and its RDF graph in application tables in SQLite locally or PostgreSQL in hosted deployments. A memory can outlive the session that produced it. Both a ten-year-old preference and today's trip exception need indexed access. See the [table schemas and runnable queries](agent-memory-queries.md) for the two trips.
+Blackbox stores claims, RDF graphs and supporting evidence in a dedicated SQLite or PostgreSQL database. It calculates answers at read time. A memory can outlive the session that produced it. Both a ten-year-old preference and today's trip exception need indexed access. See the [table schemas and runnable queries](agent-memory-queries.md) for the two trips.
 
 | Store | Durable data | When a reader uses it |
 | --- | --- | --- |

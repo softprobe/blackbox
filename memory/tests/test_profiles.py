@@ -2,11 +2,11 @@ import json
 from pathlib import Path
 
 import pytest
-from thelake_memory import Store, load_ontology
-from thelake_memory.occurrences import Plan
 
+from blackbox_memory.ontology import Plan, load_ontology
 from blackbox_memory.rdf_processor import RDFProcessor
 from blackbox_memory.reasoning import RecallPlan
+from blackbox_memory.storage import Store
 
 FINANCE = Path(__file__).parents[1] / "examples/finance.yaml"
 

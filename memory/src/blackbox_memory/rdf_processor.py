@@ -1,4 +1,4 @@
-"""Extract typed, scoped evidence. Only TheLake assigns identity and source links."""
+"""Extract typed, scoped evidence. The memory store assigns identity and source links."""
 
 import json
 import re
@@ -8,10 +8,10 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 from rdflib import URIRef
-from thelake_memory import load_ontology
-from thelake_memory.occurrences import Claim, allowed, supported
-from thelake_memory.rdf import Request, S, labels, message_graph, request_graph
 
+from .ontology import Claim, load_ontology
+from .ontology.occurrences import allowed, supported
+from .ontology.rdf import Request, S, labels, message_graph, request_graph
 from .profiles import EXTRACT, PLAN, Contract
 from .reasoning import RecallPlan, derive
 

@@ -301,9 +301,8 @@ def test_baggage_and_server_authorization(config, monkeypatch):
 
 
 def test_event_recall_uses_same_accepted_sources_as_gateway(config):
-    from thelake_memory.occurrences import Claim
-
     from blackbox_memory import rdf_processor
+    from blackbox_memory.ontology import Claim
 
     settings = yaml.safe_load(config.read_text())
     schema = Path(rdf_processor.__file__).with_name("events.yaml")
