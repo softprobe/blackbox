@@ -16,6 +16,11 @@ import {
   skillNameFromDetail,
 } from "./productSessionMap";
 import {
+  formatDomainInputPayload,
+  formatDomainOutputPayload,
+  normalizeSpanPayloads,
+} from "./payloadNormalizer";
+import {
   computePromptDelta,
   computeSessionPromptDeltas,
   effectiveSpanType,
@@ -421,9 +426,23 @@ export function foldRoundActs(
     }
 
     const normalized = normalizeSpanPayload(act, detail);
+    const canonicalPayloads = normalizeSpanPayloads(detail);
+    const canonicalIn =
+      (canonicalPayloads.http.requestBody.status === "present"
+        ? canonicalPayloads.http.requestBody.value
+        : null) ??
+      formatDomainInputPayload(canonicalPayloads) ??
+      "";
+    const canonicalOut =
+      (canonicalPayloads.http.responseBody.status === "present"
+        ? canonicalPayloads.http.responseBody.value
+        : null) ??
+      formatDomainOutputPayload(canonicalPayloads) ??
+      "";
     const out =
       attrText(detail, "sp.output") ||
       formatCanonicalMessages(normalized.outputMessages) ||
+      canonicalOut ||
       normalized.errorText ||
       "";
     tools.push({
@@ -436,6 +455,7 @@ export function foldRoundActs(
       input:
         attrText(detail, "sp.input") ||
         formatCanonicalMessages(normalized.inputMessages) ||
+        canonicalIn ||
         undefined,
       output: out || undefined,
       errorText: normalized.errorText ?? undefined,
@@ -943,9 +963,25 @@ export function nodeDetailContent(
     return { input: turnIn, output: turnOut };
   }
 
+  const canonicalPayloads = d ? normalizeSpanPayloads(d) : null;
+  const canonicalFallbackInput = canonicalPayloads
+    ? (canonicalPayloads.http.requestBody.status === "present"
+        ? canonicalPayloads.http.requestBody.value
+        : null) ??
+      formatDomainInputPayload(canonicalPayloads) ??
+      ""
+    : "";
+  const canonicalFallbackOutput = canonicalPayloads
+    ? (canonicalPayloads.http.responseBody.status === "present"
+        ? canonicalPayloads.http.responseBody.value
+        : null) ??
+      formatDomainOutputPayload(canonicalPayloads) ??
+      ""
+    : "";
+
   return {
-    input: fromAttr("sp.input") || node.input || "",
-    output: fromAttr("sp.output") || node.output || "",
+    input: fromAttr("sp.input") || canonicalFallbackInput || node.input || "",
+    output: fromAttr("sp.output") || canonicalFallbackOutput || node.output || "",
   };
 }
 

@@ -2,6 +2,7 @@ import { useId, useMemo, useRef, useState } from "react";
 import type { TraceViewerMode } from "./api";
 import { parseSpanNodeId, spanNodeId } from "./e2eForest";
 import { E2eTraceGraph } from "./E2eTraceGraph";
+import { describePayloadFieldStatus } from "./payloadNormalizer";
 import { RichPayloadView } from "./RichPayloadView";
 import {
   buildWaterfallRows,
@@ -391,7 +392,14 @@ export function TraceViewer({
                     </div>
                     <div className="code">
                       <RichPayloadView
-                        content={activeSpan.httpRequestBody || "No request body captured."}
+                        content={
+                          activeSpan.httpRequestBody !== null
+                            ? activeSpan.httpRequestBody
+                            : describePayloadFieldStatus(
+                                activeSpan.payloads.http.requestBody,
+                                "Request body",
+                              ) ?? "No request body captured."
+                        }
                       />
                     </div>
                   </div>
@@ -404,7 +412,14 @@ export function TraceViewer({
                     </div>
                     <div className="code">
                       <RichPayloadView
-                        content={activeSpan.httpResponseBody || "No response body captured."}
+                        content={
+                          activeSpan.httpResponseBody !== null
+                            ? activeSpan.httpResponseBody
+                            : describePayloadFieldStatus(
+                                activeSpan.payloads.http.responseBody,
+                                "Response body",
+                              ) ?? "No response body captured."
+                        }
                       />
                     </div>
                   </div>

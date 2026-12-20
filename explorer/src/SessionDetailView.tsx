@@ -35,6 +35,7 @@ import { ReplayPane } from "./detail/ReplayPane";
 import { WebReplayPane } from "./detail/WebReplayPane";
 import { Sline } from "./detail/Sline";
 import { buildSegments, CopyOnClick, roundOfSpan, ScoreButtons, type TraceSeg } from "./detail/shared";
+import { sanitizeObservationSpanDetail } from "./payloadNormalizer";
 import {
   coalesceHttpBodySpans,
   computeSessionPromptDeltas,
@@ -153,7 +154,10 @@ export function SessionDetailView({
     () => filterSessionSpansForObservation(spans, false),
     [spans],
   );
-  const coalesced = useMemo(() => coalesceHttpBodySpans(isolatedSpans), [isolatedSpans]);
+  const coalesced = useMemo(
+    () => coalesceHttpBodySpans(isolatedSpans.map(sanitizeObservationSpanDetail)),
+    [isolatedSpans],
+  );
   const effectiveSpans = coalesced.spans;
   const details = coalesced.details;
   const sessionPromptDeltas = useMemo(

@@ -1,6 +1,6 @@
 //! Unified in-process OTLP `/v1/traces`, `/v1/logs`, and `/v1/metrics` bridge.
 
-use crate::auth::IngestWorkspace;
+use crate::auth::{IngestWorkspace, RecordingIngestWorkspace};
 use crate::legacy::otlp_logs_compat::{agent_flat_logs_response, convert_agent_flat_logs_json};
 pub use crate::legacy::otlp_trace_b64_compat::{
     decode_servlet_request_body_for_replay, unwrap_mocker_body_for_display,
@@ -39,17 +39,23 @@ use softprobe_runtime::api::ingest::IngestResponse;
 use softprobe_runtime::api::AppState;
 use softprobe_runtime::authn::WorkspaceAuth;
 use softprobe_runtime::models::Log as LogData;
-use softprobe_runtime::promotion::{parse_promotion_manifest, PromotionManifest, TelemetryTable};
+use softprobe_runtime::payload_policy::IngestProvenance;
+use softprobe_runtime::promotion::{
+    parse_promotion_manifest, promotion_manifest_hash, PromotionManifest, TelemetryTable,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 use uuid::Uuid;
 
-static PROMOTED_WORKSPACES_IN_PROCESS: LazyLock<Mutex<HashSet<(usize, String, String)>>> =
+type WorkspacePromotionCacheKey = (usize, String, String, String);
+type SharedScopePromotionCacheKey = (usize, String, String);
+
+static PROMOTED_WORKSPACES_IN_PROCESS: LazyLock<Mutex<HashSet<WorkspacePromotionCacheKey>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
-static PROMOTED_SHARED_SCOPES_IN_PROCESS: LazyLock<Mutex<HashSet<(usize, String)>>> =
+static PROMOTED_SHARED_SCOPES_IN_PROCESS: LazyLock<Mutex<HashSet<SharedScopePromotionCacheKey>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
 static PROMOTION_INFLIGHT_LOCK: LazyLock<tokio::sync::Mutex<()>> =
@@ -80,9 +86,10 @@ pub(crate) fn otlp_logs_protobuf_ok_response() -> Response {
 /// Cache-guarded promotion runner that is strictly fail-closed (`SB-P0-03`):
 /// if `apply_fn` returns `Err`, NEITHER the workspace key NOR the shared-scope key
 /// is inserted into the in-process promotion caches, so retries always re-attempt promotion.
+/// Both cache keys include `manifest_hash` (§5.3.3, G2) so manifest updates refresh immediately.
 async fn run_cached_promotion<F, Fut>(
-    cache_key: (usize, String, String),
-    shared_key: (usize, String),
+    cache_key: (usize, String, String, String),
+    shared_key: (usize, String, String),
     is_shared: bool,
     apply_fn: F,
 ) -> Result<()>
@@ -136,53 +143,150 @@ pub async fn ensure_workspace_mocker_promotion(
     thelake: &AppState,
     workspace_auth: &WorkspaceAuth,
 ) -> Result<()> {
+    ensure_workspace_mocker_promotion_with_yaml(
+        thelake,
+        workspace_auth,
+        EMBEDDED_SOFTPROBE_PROMOTION_YAML,
+    )
+    .await
+}
+
+pub async fn ensure_workspace_mocker_promotion_with_yaml(
+    thelake: &AppState,
+    workspace_auth: &WorkspaceAuth,
+    manifest_yaml: &str,
+) -> Result<()> {
     let thelake_ptr = std::sync::Arc::as_ptr(&thelake.workspaces) as usize;
     let ducklake_cfg = &thelake.workspaces.config().ducklake;
-    let metadata_schema = ducklake_cfg.effective_metadata_schema().to_string();
+    let metadata_schema = ducklake_cfg.metadata_schema.clone();
     let is_shared = ducklake_cfg.workspace_scope_mode
         == softprobe_runtime::workspace_scope::WorkspaceScopeMode::Shared;
+    let manifest_hash = promotion_manifest_hash(manifest_yaml);
     let cache_key = (
         thelake_ptr,
         metadata_schema.clone(),
         workspace_auth.workspace_id.clone(),
+        manifest_hash.clone(),
     );
-    let shared_key = (thelake_ptr, metadata_schema);
+    let shared_key = (thelake_ptr, metadata_schema, manifest_hash);
 
-    run_cached_promotion(cache_key, shared_key, is_shared, |shared_already_promoted| async move {
-        let ws = thelake.workspace_for_auth(workspace_auth).await?;
-        if !shared_already_promoted {
-            let parsed = parse_promotion_manifest(EMBEDDED_SOFTPROBE_PROMOTION_YAML)
-                .map_err(|e| anyhow!("parse embedded softprobe-promotion.yaml: {e}"))?;
-            if let PromotionManifest::TelemetryColumns(spec) = parsed {
-                let tables: Vec<String> = spec
-                    .target
-                    .tables
-                    .iter()
-                    .map(|t| match t {
-                        TelemetryTable::Traces => "traces".to_string(),
-                        TelemetryTable::Logs => "logs".to_string(),
-                    })
-                    .collect();
-                ws.admin()
-                    .apply_and_record_telemetry_promotion(
-                        EMBEDDED_SOFTPROBE_PROMOTION_YAML,
-                        &spec,
-                        &tables,
-                    )
-                    .await?;
+    run_cached_promotion(
+        cache_key,
+        shared_key,
+        is_shared,
+        |shared_already_promoted| async move {
+            let ws = thelake.workspace_for_auth(workspace_auth).await?;
+            if !shared_already_promoted {
+                let parsed = parse_promotion_manifest(manifest_yaml)
+                    .map_err(|e| anyhow!("parse softprobe-promotion manifest: {e}"))?;
+                if let PromotionManifest::TelemetryColumns(spec) = parsed {
+                    let tables: Vec<String> = spec
+                        .target
+                        .tables
+                        .iter()
+                        .map(|t| match t {
+                            TelemetryTable::Traces => "traces".to_string(),
+                            TelemetryTable::Logs => "logs".to_string(),
+                        })
+                        .collect();
+                    ws.admin()
+                        .apply_and_record_telemetry_promotion(manifest_yaml, &spec, &tables)
+                        .await?;
+                }
             }
-        }
-        Ok(())
-    })
+            Ok(())
+        },
+    )
     .await
 }
 
-/// Handle `POST /v1/traces` (Protobuf or JSON): normalize mocker spans and ingest into `thelake`.
+fn is_forbidden_observation_attr_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.starts_with("sp.rec.") || lower.starts_with("sp.internal.")
+}
+
+fn find_forbidden_observation_attr(request: &ExportTraceServiceRequest) -> Option<String> {
+    for rs in &request.resource_spans {
+        if let Some(res) = rs.resource.as_ref() {
+            for kv in &res.attributes {
+                if is_forbidden_observation_attr_key(&kv.key) {
+                    return Some(kv.key.clone());
+                }
+            }
+        }
+        for ss in &rs.scope_spans {
+            for span in &ss.spans {
+                for kv in &span.attributes {
+                    if is_forbidden_observation_attr_key(&kv.key) {
+                        return Some(kv.key.clone());
+                    }
+                }
+                for ev in &span.events {
+                    for kv in &ev.attributes {
+                        if is_forbidden_observation_attr_key(&kv.key) {
+                            return Some(kv.key.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Handle `POST /v1/traces` (Protobuf or JSON) with `IngestProvenance::Observation` (§1.2, §4.1.A, §5.3.2).
 pub async fn handle_otlp_traces_http(
     state: &ArexState,
     workspace_auth: WorkspaceAuth,
     headers: &HeaderMap,
     body: Bytes,
+) -> Response {
+    handle_otlp_traces_http_with_provenance(
+        state,
+        workspace_auth,
+        headers,
+        body,
+        IngestProvenance::Observation,
+    )
+    .await
+}
+
+/// Handle dedicated `POST /v1/traces/recording` (Protobuf or JSON) with
+/// `IngestProvenance::AuthorizedRecording` (§1.2, §4.1.B, §5.3.2).
+pub async fn handle_otlp_recording_traces_http(
+    state: &ArexState,
+    workspace_auth: WorkspaceAuth,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Response {
+    handle_otlp_traces_http_with_provenance(
+        state,
+        workspace_auth,
+        headers,
+        body,
+        IngestProvenance::AuthorizedRecording,
+    )
+    .await
+}
+
+/// Dedicated Axum handler for `POST /v1/traces/recording` enforcing strict fail-closed
+/// recording-scoped credentials (`RecordingIngestWorkspace`, HTTP 401/403 on unauthorized).
+pub(crate) async fn otlp_recording_traces_ingest_handler(
+    State(state): State<ArexState>,
+    recording_auth: RecordingIngestWorkspace,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    handle_otlp_recording_traces_http(&state, recording_auth.workspace_auth, &headers, body).await
+}
+
+/// Provenance-explicit OTLP traces ingest entry point (§1.2, §4.1.A/B, §5.3.2).
+pub async fn handle_otlp_traces_http_with_provenance(
+    state: &ArexState,
+    workspace_auth: WorkspaceAuth,
+    headers: &HeaderMap,
+    body: Bytes,
+    provenance: IngestProvenance,
 ) -> Response {
     let body_size = body.len();
     let content_type = headers
@@ -213,7 +317,26 @@ pub async fn handle_otlp_traces_http(
         }
     };
 
-    // Fail-closed (`SB-P0-03`): return HTTP 503 if workspace mocker promotion fails
+    // §1.2, §4.1.A, §5.3.2: Pre-ingest guard for `Observation`:
+    // 1. Explicitly reject spans carrying forbidden `sp.rec.*` / `sp.internal.*` attributes;
+    // 2. COMPLETELY SKIP `normalize_dotted_mocker_attrs` and `sync_target_attributes_and_events`.
+    if provenance.is_observation() {
+        if let Some(bad_key) = find_forbidden_observation_attr(&request) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(IngestResponse {
+                    success: false,
+                    ingested_count: 0,
+                    message: format!(
+                        "Observation ingest rejected forbidden reserved attribute `{bad_key}` (sp.rec.* and sp.internal.* are forbidden on observation routes)"
+                    ),
+                }),
+            )
+                .into_response();
+        }
+    }
+
+    // Fail-closed (`SB-P0-03`): return HTTP 503 if workspace promotion fails
     // and never cache the failed workspace.
     if let Err(err) = ensure_workspace_mocker_promotion(&state.thelake, &workspace_auth).await {
         tracing::error!(
@@ -231,129 +354,162 @@ pub async fn handle_otlp_traces_http(
         )
             .into_response();
     }
-    let now_ms = Utc::now().timestamp_millis();
 
-    for rs in &mut request.resource_spans {
-        let has_canonical_res_service = rs
-            .resource
-            .as_ref()
-            .and_then(|r| find_kv_str(&r.attributes, "service.name"))
-            .is_some_and(|s| !s.trim().is_empty());
-        let res_service_name = rs
-            .resource
-            .as_ref()
-            .and_then(|r| find_service_name_in_kvs(&r.attributes));
+    if provenance.is_authorized_recording() {
+        let now_ms = Utc::now().timestamp_millis();
+        for rs in &mut request.resource_spans {
+            let has_canonical_res_service = rs
+                .resource
+                .as_ref()
+                .and_then(|r| find_kv_str(&r.attributes, "service.name"))
+                .is_some_and(|s| !s.trim().is_empty());
+            let res_service_name = rs
+                .resource
+                .as_ref()
+                .and_then(|r| find_service_name_in_kvs(&r.attributes));
 
-        let mut inferred_app_id: Option<String> = res_service_name.clone();
+            let mut inferred_app_id: Option<String> = res_service_name.clone();
 
-        for ss in &mut rs.scope_spans {
-            for span in &mut ss.spans {
-                normalize_dotted_mocker_attrs(&mut span.attributes);
-                if inferred_app_id.is_none() {
-                    inferred_app_id = find_kv_str(&span.attributes, "sp_app_id")
-                        .or_else(|| find_service_name_in_kvs(&span.attributes));
-                }
-
-                let Some(raw_cat) = find_kv_str(&span.attributes, "sp_category_type") else {
-                    continue;
-                };
-                let canonical_cat =
-                    lookup_mock_category(&raw_cat).unwrap_or_else(|| CategoryType {
-                        name: raw_cat.trim().to_string(),
-                        entry_point: false,
-                        skip_comparison: false,
-                    });
-                upsert_kv_str(
-                    &mut span.attributes,
-                    "sp_category_type",
-                    &canonical_cat.name,
-                );
-
-                if span.trace_id.is_empty() {
-                    if let Some(attr_tid) = find_kv_str(&span.attributes, "sp_trace_id")
-                        .and_then(|s| hex::decode(s.trim()).ok())
-                        .filter(|b| !b.is_empty())
-                    {
-                        span.trace_id = attr_tid;
+            for ss in &mut rs.scope_spans {
+                for span in &mut ss.spans {
+                    // Preserves dotted `sp.mode` (§1.2, §5.3.2)!
+                    normalize_dotted_mocker_attrs(&mut span.attributes);
+                    if inferred_app_id.is_none() {
+                        inferred_app_id = find_kv_str(&span.attributes, "sp_app_id")
+                            .or_else(|| find_service_name_in_kvs(&span.attributes));
                     }
-                }
-                if span.span_id.is_empty() {
-                    if let Some(attr_sid) = find_kv_str(&span.attributes, "sp_span_id")
-                        .and_then(|s| hex::decode(s.trim()).ok())
-                        .filter(|b| !b.is_empty())
-                    {
-                        span.span_id = attr_sid;
-                    } else {
-                        span.span_id = Uuid::new_v4().as_bytes()[..8].to_vec();
-                    }
-                }
 
-                let span_hex = hex::encode(&span.span_id);
-                let raw_op = find_kv_str(&span.attributes, "sp_operation_name")
-                    .unwrap_or_else(|| span.name.clone());
-                let stripped_op = raw_op
-                    .split('?')
-                    .next()
-                    .unwrap_or(&raw_op)
-                    .trim()
-                    .to_string();
-                upsert_kv_str(&mut span.attributes, "sp_operation_name", &stripped_op);
+                    let Some(raw_cat) = find_kv_str(&span.attributes, "sp_category_type") else {
+                        continue;
+                    };
+                    let canonical_cat =
+                        lookup_mock_category(&raw_cat).unwrap_or_else(|| CategoryType {
+                            name: raw_cat.trim().to_string(),
+                            entry_point: false,
+                            skip_comparison: false,
+                        });
+                    upsert_kv_str(
+                        &mut span.attributes,
+                        "sp_category_type",
+                        &canonical_cat.name,
+                    );
 
-                let app_id = find_kv_str(&span.attributes, "sp_app_id")
-                    .or_else(|| find_service_name_in_kvs(&span.attributes))
-                    .or_else(|| res_service_name.clone())
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "unknown-service".to_string());
-                upsert_kv_str(&mut span.attributes, "sp_app_id", &app_id);
-                if inferred_app_id.is_none() {
-                    inferred_app_id = Some(app_id.clone());
-                }
-
-                let record_id = find_kv_str(&span.attributes, "sp_record_id")
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| {
-                        if !span_hex.is_empty() {
-                            span_hex.clone()
-                        } else {
-                            Uuid::new_v4().simple().to_string()
+                    if span.trace_id.is_empty() {
+                        if let Some(attr_tid) = find_kv_str(&span.attributes, "sp_trace_id")
+                            .and_then(|s| hex::decode(s.trim()).ok())
+                            .filter(|b| !b.is_empty())
+                        {
+                            span.trace_id = attr_tid;
                         }
-                    });
-                upsert_kv_str(&mut span.attributes, "sp_record_id", &record_id);
+                    }
+                    if span.span_id.is_empty() {
+                        if let Some(attr_sid) = find_kv_str(&span.attributes, "sp_span_id")
+                            .and_then(|s| hex::decode(s.trim()).ok())
+                            .filter(|b| !b.is_empty())
+                        {
+                            span.span_id = attr_sid;
+                        } else {
+                            span.span_id = Uuid::new_v4().as_bytes()[..8].to_vec();
+                        }
+                    }
 
-                let mocker_id = find_kv_str(&span.attributes, "sp_mocker_id")
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| record_id.clone());
-                upsert_kv_str(&mut span.attributes, "sp_mocker_id", &mocker_id);
+                    let span_hex = hex::encode(&span.span_id);
+                    let raw_op = find_kv_str(&span.attributes, "sp_operation_name")
+                        .unwrap_or_else(|| span.name.clone());
+                    let stripped_op = raw_op
+                        .split('?')
+                        .next()
+                        .unwrap_or(&raw_op)
+                        .trim()
+                        .to_string();
+                    upsert_kv_str(&mut span.attributes, "sp_operation_name", &stripped_op);
 
-                let span_start_ms = if span.start_time_unix_nano > 0 {
-                    (span.start_time_unix_nano / 1_000_000) as i64
-                } else {
-                    now_ms
-                };
-                let creation_ms = find_kv_i64(&span.attributes, "sp_creation_time")
-                    .filter(|v| *v > 0)
-                    .unwrap_or(span_start_ms)
-                    .min(now_ms + 60_000);
-                upsert_kv_i64(&mut span.attributes, "sp_creation_time", creation_ms);
+                    let app_id = find_kv_str(&span.attributes, "sp_app_id")
+                        .or_else(|| find_service_name_in_kvs(&span.attributes))
+                        .or_else(|| res_service_name.clone())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "unknown-service".to_string());
+                    upsert_kv_str(&mut span.attributes, "sp_app_id", &app_id);
+                    if inferred_app_id.is_none() {
+                        inferred_app_id = Some(app_id.clone());
+                    }
 
-                let rec_env = find_kv_i64(&span.attributes, "sp_record_environment").unwrap_or(0);
-                upsert_kv_i64(&mut span.attributes, "sp_record_environment", rec_env);
+                    let record_id = find_kv_str(&span.attributes, "sp_record_id")
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            if !span_hex.is_empty() {
+                                span_hex.clone()
+                            } else {
+                                Uuid::new_v4().simple().to_string()
+                            }
+                        });
+                    upsert_kv_str(&mut span.attributes, "sp_record_id", &record_id);
 
-                let _ = sync_target_attributes_and_events(
-                    &mut span.attributes,
-                    &mut span.events,
-                    span.start_time_unix_nano,
-                );
+                    let mocker_id = find_kv_str(&span.attributes, "sp_mocker_id")
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| record_id.clone());
+                    upsert_kv_str(&mut span.attributes, "sp_mocker_id", &mocker_id);
+
+                    let span_start_ms = if span.start_time_unix_nano > 0 {
+                        (span.start_time_unix_nano / 1_000_000) as i64
+                    } else {
+                        now_ms
+                    };
+                    let creation_ms = find_kv_i64(&span.attributes, "sp_creation_time")
+                        .filter(|v| *v > 0)
+                        .unwrap_or(span_start_ms)
+                        .min(now_ms + 60_000);
+                    upsert_kv_i64(&mut span.attributes, "sp_creation_time", creation_ms);
+
+                    let rec_env =
+                        find_kv_i64(&span.attributes, "sp_record_environment").unwrap_or(0);
+                    upsert_kv_i64(&mut span.attributes, "sp_record_environment", rec_env);
+
+                    // Preserves existing raw encoded Event Target bytes losslessly (§1.2, §4.1.B, §5.3.2)!
+                    let _ = sync_target_attributes_and_events(
+                        &span.attributes,
+                        &mut span.events,
+                        span.start_time_unix_nano,
+                    );
+                }
+            }
+
+            if let Some(app_id) = inferred_app_id {
+                let res = rs.resource.get_or_insert_with(Default::default);
+                if !has_canonical_res_service {
+                    upsert_kv_str(&mut res.attributes, "service.name", &app_id);
+                }
+                if find_kv_str(&res.attributes, "sp.app.id").is_none_or(|s| s.trim().is_empty()) {
+                    upsert_kv_str(&mut res.attributes, "sp.app.id", &app_id);
+                }
             }
         }
-
-        if let Some(app_id) = inferred_app_id {
-            let res = rs.resource.get_or_insert_with(Default::default);
-            if !has_canonical_res_service {
-                upsert_kv_str(&mut res.attributes, "service.name", &app_id);
+    } else {
+        // Observation path: only infer resource `service.name` if absent (never touch `sp.mode`,
+        // `sp_category_type`, `sp_target_*`, or canonical Events).
+        for rs in &mut request.resource_spans {
+            let has_canonical_res_service = rs
+                .resource
+                .as_ref()
+                .and_then(|r| find_kv_str(&r.attributes, "service.name"))
+                .is_some_and(|s| !s.trim().is_empty());
+            if has_canonical_res_service {
+                continue;
             }
-            if find_kv_str(&res.attributes, "sp.app.id").is_none_or(|s| s.trim().is_empty()) {
-                upsert_kv_str(&mut res.attributes, "sp.app.id", &app_id);
+            let inferred_service = rs
+                .resource
+                .as_ref()
+                .and_then(|r| find_service_name_in_kvs(&r.attributes))
+                .or_else(|| {
+                    rs.scope_spans.iter().find_map(|ss| {
+                        ss.spans
+                            .iter()
+                            .find_map(|span| find_service_name_in_kvs(&span.attributes))
+                    })
+                });
+            if let Some(svc) = inferred_service {
+                let res = rs.resource.get_or_insert_with(Default::default);
+                upsert_kv_str(&mut res.attributes, "service.name", &svc);
             }
         }
     }
@@ -364,17 +520,45 @@ pub async fn handle_otlp_traces_http(
         .filter_map(|v| v.to_str().ok().map(str::to_owned))
         .collect();
 
+    let hook_request = if state.extensions.has_configured_extensions() {
+        Some(request.clone())
+    } else {
+        None
+    };
+
     let ingest_res = softprobe_runtime::api::ingest::process_traces_with_baggage(
         state.thelake.clone(),
         request,
         body_size,
-        Some(workspace_auth),
+        Some(workspace_auth.clone()),
         &baggage_headers,
+        provenance,
     )
     .await;
 
     match ingest_res {
         Ok(count) => {
+            if let Some(req_for_hook) = hook_request {
+                let span_hook = state.span_hook.clone();
+                let ws_id = workspace_auth.workspace_id.clone();
+                let agent_id = workspace_auth.agent_id.clone();
+                let agent_name = workspace_auth.agent_name.clone();
+                let baggage_owned = baggage_headers;
+                tokio::spawn(async move {
+                    if let Ok((spans, _)) =
+                        softprobe_runtime::api::ingest::decode_and_normalize_otlp_traces(
+                            req_for_hook,
+                            &ws_id,
+                            agent_id,
+                            agent_name,
+                            &baggage_owned,
+                            provenance,
+                        )
+                    {
+                        span_hook.enqueue_spans(spans);
+                    }
+                });
+            }
             if is_protobuf {
                 protobuf_ok_response(&ExportTraceServiceResponse {
                     partial_success: None,
@@ -1247,46 +1431,271 @@ fn decode_otlp_traces_json(body: &[u8]) -> serde_json::Result<ExportTraceService
             }
         }
     }
-    serde_json::from_value(root)
+    let normalized = serde_json::to_vec(&root)?;
+    softprobe_runtime::api::ingest::decode_otlp_traces_json(&normalized)
 }
 
-fn decode_otlp_logs_value(mut root: Value) -> serde_json::Result<ExportLogsServiceRequest> {
-    if let Some(rl_arr) = root.get_mut("resourceLogs").and_then(Value::as_array_mut) {
-        for rl in rl_arr {
-            if let Some(attrs) = rl.pointer_mut("/resource/attributes") {
-                normalize_json_kvs(attrs);
-            }
-            if let Some(sl_arr) = rl.get_mut("scopeLogs").and_then(Value::as_array_mut) {
-                for sl in sl_arr {
-                    if let Some(attrs) = sl.pointer_mut("/scope/attributes") {
-                        normalize_json_kvs(attrs);
-                    }
-                    if let Some(lrs) = sl.get_mut("logRecords").and_then(Value::as_array_mut) {
-                        for lr in lrs {
-                            if let Some(lr_obj) = lr.as_object_mut() {
-                                normalize_proto3_id_field(lr_obj, "traceId", 16, true);
-                                normalize_proto3_id_field(lr_obj, "spanId", 8, true);
-                                normalize_u64_str_field(lr_obj, "timeUnixNano");
-                                normalize_u64_str_field(lr_obj, "observedTimeUnixNano");
-                                normalize_log_severity_number(lr_obj);
-                                if lr_obj.get("body").is_some_and(|b| {
-                                    b.is_null() || b.as_object().is_some_and(|m| m.is_empty())
-                                }) {
-                                    lr_obj.remove("body");
-                                } else if let Some(b) = lr_obj.get_mut("body") {
-                                    normalize_json_any_val(b);
-                                }
-                                if let Some(attrs) = lr_obj.get_mut("attributes") {
-                                    normalize_json_kvs(attrs);
-                                }
-                            }
-                        }
-                    }
-                }
+fn json_to_otlp_any_value(val: &Value) -> Option<AnyValue> {
+    let mut unwrapped = val;
+    if let Some(map) = unwrapped.as_object() {
+        if map.len() == 1 {
+            if let Some(inner) = map.get("value") {
+                unwrapped = inner;
             }
         }
     }
-    serde_json::from_value(root)
+    let map = unwrapped.as_object()?;
+    if map.is_empty() {
+        return Some(AnyValue {
+            value: Some(any_value::Value::StringValue(String::new())),
+        });
+    }
+    if let Some(s) = map.get("stringValue").and_then(Value::as_str) {
+        return Some(AnyValue {
+            value: Some(any_value::Value::StringValue(s.to_string())),
+        });
+    }
+    if let Some(b) = map.get("boolValue").and_then(Value::as_bool) {
+        return Some(AnyValue {
+            value: Some(any_value::Value::BoolValue(b)),
+        });
+    }
+    if let Some(iv) = map.get("intValue") {
+        let n = iv
+            .as_i64()
+            .or_else(|| iv.as_str().and_then(|s| s.trim().parse::<i64>().ok()))?;
+        return Some(AnyValue {
+            value: Some(any_value::Value::IntValue(n)),
+        });
+    }
+    if let Some(dv) = map.get("doubleValue") {
+        let n = dv
+            .as_f64()
+            .or_else(|| dv.as_str().and_then(|s| s.trim().parse::<f64>().ok()))?;
+        return Some(AnyValue {
+            value: Some(any_value::Value::DoubleValue(n)),
+        });
+    }
+    if let Some(bv) = map.get("bytesValue") {
+        let bytes = match bv {
+            Value::String(raw) => {
+                let encoded = raw.trim();
+                STANDARD
+                    .decode(encoded)
+                    .or_else(|_| STANDARD_NO_PAD.decode(encoded))
+                    .or_else(|_| URL_SAFE.decode(encoded))
+                    .or_else(|_| URL_SAFE_NO_PAD.decode(encoded))
+                    .ok()?
+            }
+            Value::Array(arr) => arr
+                .iter()
+                .map(|v| v.as_u64().and_then(|b| u8::try_from(b).ok()))
+                .collect::<Option<Vec<u8>>>()?,
+            _ => return None,
+        };
+        return Some(AnyValue {
+            value: Some(any_value::Value::BytesValue(bytes)),
+        });
+    }
+    if let Some(arr) = map.get("arrayValue").and_then(Value::as_object) {
+        let values = arr
+            .get("values")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(json_to_otlp_any_value).collect())
+            .unwrap_or_default();
+        return Some(AnyValue {
+            value: Some(any_value::Value::ArrayValue(
+                opentelemetry_proto::tonic::common::v1::ArrayValue { values },
+            )),
+        });
+    }
+    if let Some(kvlist) = map.get("kvlistValue").and_then(Value::as_object) {
+        let values = kvlist
+            .get("values")
+            .map(json_to_otlp_kvs)
+            .unwrap_or_default();
+        return Some(AnyValue {
+            value: Some(any_value::Value::KvlistValue(
+                opentelemetry_proto::tonic::common::v1::KeyValueList { values },
+            )),
+        });
+    }
+    None
+}
+
+fn json_to_otlp_kvs(val: &Value) -> Vec<KeyValue> {
+    let Some(items) = val.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let obj = item.as_object()?;
+            let key = obj.get("key").and_then(Value::as_str)?.to_string();
+            let value = obj
+                .get("value")
+                .and_then(json_to_otlp_any_value)
+                .or_else(|| {
+                    Some(AnyValue {
+                        value: Some(any_value::Value::StringValue(String::new())),
+                    })
+                });
+            Some(KeyValue { key, value })
+        })
+        .collect()
+}
+
+fn json_u64_field(obj: &serde_json::Map<String, Value>, key: &str) -> u64 {
+    obj.get(key)
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_i64().map(|i| i.max(0) as u64))
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        })
+        .unwrap_or(0)
+}
+
+fn json_hex_id_field(
+    obj: &serde_json::Map<String, Value>,
+    key: &str,
+    expected_bytes: usize,
+) -> Vec<u8> {
+    let Some(raw) = obj.get(key).and_then(Value::as_str).map(str::trim) else {
+        return Vec::new();
+    };
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let decoded = if raw.len() == expected_bytes * 2 && raw.chars().all(|c| c.is_ascii_hexdigit()) {
+        hex::decode(raw).unwrap_or_default()
+    } else {
+        STANDARD
+            .decode(raw)
+            .or_else(|_| STANDARD_NO_PAD.decode(raw))
+            .or_else(|_| URL_SAFE.decode(raw))
+            .or_else(|_| URL_SAFE_NO_PAD.decode(raw))
+            .unwrap_or_default()
+    };
+    if decoded.iter().all(|b| *b == 0) {
+        Vec::new()
+    } else {
+        decoded
+    }
+}
+
+fn decode_otlp_logs_value(mut root: Value) -> serde_json::Result<ExportLogsServiceRequest> {
+    use opentelemetry_proto::tonic::common::v1::InstrumentationScope;
+    use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
+    use opentelemetry_proto::tonic::resource::v1::Resource;
+
+    let mut resource_logs = Vec::new();
+    if let Some(rl_arr) = root.get_mut("resourceLogs").and_then(Value::as_array_mut) {
+        for rl in rl_arr {
+            let resource = rl.get("resource").map(|res| Resource {
+                attributes: res
+                    .get("attributes")
+                    .map(json_to_otlp_kvs)
+                    .unwrap_or_default(),
+                dropped_attributes_count: res
+                    .get("droppedAttributesCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u32,
+            });
+            let mut scope_logs = Vec::new();
+            if let Some(sl_arr) = rl.get_mut("scopeLogs").and_then(Value::as_array_mut) {
+                for sl in sl_arr {
+                    let scope = sl.get("scope").map(|sc| InstrumentationScope {
+                        name: sc
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        version: sc
+                            .get("version")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        attributes: sc
+                            .get("attributes")
+                            .map(json_to_otlp_kvs)
+                            .unwrap_or_default(),
+                        dropped_attributes_count: sc
+                            .get("droppedAttributesCount")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as u32,
+                    });
+                    let mut log_records = Vec::new();
+                    if let Some(lrs) = sl.get_mut("logRecords").and_then(Value::as_array_mut) {
+                        for lr in lrs {
+                            let Some(lr_obj) = lr.as_object_mut() else {
+                                continue;
+                            };
+                            normalize_log_severity_number(lr_obj);
+                            let body = lr_obj.get("body").and_then(|b| {
+                                if b.is_null()
+                                    || b.as_object().is_some_and(serde_json::Map::is_empty)
+                                {
+                                    None
+                                } else {
+                                    json_to_otlp_any_value(b)
+                                }
+                            });
+                            log_records.push(LogRecord {
+                                time_unix_nano: json_u64_field(lr_obj, "timeUnixNano"),
+                                observed_time_unix_nano: json_u64_field(
+                                    lr_obj,
+                                    "observedTimeUnixNano",
+                                ),
+                                severity_number: lr_obj
+                                    .get("severityNumber")
+                                    .and_then(Value::as_i64)
+                                    .unwrap_or(0)
+                                    as i32,
+                                severity_text: lr_obj
+                                    .get("severityText")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string(),
+                                body,
+                                attributes: lr_obj
+                                    .get("attributes")
+                                    .map(json_to_otlp_kvs)
+                                    .unwrap_or_default(),
+                                dropped_attributes_count: lr_obj
+                                    .get("droppedAttributesCount")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0)
+                                    as u32,
+                                flags: lr_obj.get("flags").and_then(Value::as_u64).unwrap_or(0)
+                                    as u32,
+                                trace_id: json_hex_id_field(lr_obj, "traceId", 16),
+                                span_id: json_hex_id_field(lr_obj, "spanId", 8),
+                            });
+                        }
+                    }
+                    scope_logs.push(ScopeLogs {
+                        scope,
+                        log_records,
+                        schema_url: sl
+                            .get("schemaUrl")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    });
+                }
+            }
+            resource_logs.push(ResourceLogs {
+                resource,
+                scope_logs,
+                schema_url: rl
+                    .get("schemaUrl")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            });
+        }
+    }
+    Ok(ExportLogsServiceRequest { resource_logs })
 }
 
 fn normalize_proto3_id_field(
@@ -1549,16 +1958,27 @@ mod otlp_json_tests {
         let ptr_tag = 0xDEAD_BEEF_0001_usize;
         let schema = format!("test_schema_{}", Uuid::new_v4().simple());
         let ws_id = format!("ws_{}", Uuid::new_v4().simple());
-        let cache_key = (ptr_tag, schema.clone(), ws_id.clone());
-        let shared_key = (ptr_tag, schema.clone());
+        let manifest_hash = promotion_manifest_hash(EMBEDDED_SOFTPROBE_PROMOTION_YAML);
+        let cache_key = (
+            ptr_tag,
+            schema.clone(),
+            ws_id.clone(),
+            manifest_hash.clone(),
+        );
+        let shared_key = (ptr_tag, schema.clone(), manifest_hash);
         let attempts = std::sync::Arc::new(AtomicUsize::new(0));
 
         // First call fails: MUST return Err and MUST NOT populate either cache.
         let attempts_1 = attempts.clone();
-        let first = run_cached_promotion(cache_key.clone(), shared_key.clone(), true, |_| async move {
-            attempts_1.fetch_add(1, Ordering::SeqCst);
-            Err(anyhow!("simulated catalog failure"))
-        })
+        let first = run_cached_promotion(
+            cache_key.clone(),
+            shared_key.clone(),
+            true,
+            |_| async move {
+                attempts_1.fetch_add(1, Ordering::SeqCst);
+                Err(anyhow!("simulated catalog failure"))
+            },
+        )
         .await;
         assert!(first.is_err());
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
@@ -1579,13 +1999,17 @@ mod otlp_json_tests {
 
         // Second call succeeds: MUST re-invoke apply_fn (proving failure was not cached) and THEN cache.
         let attempts_2 = attempts.clone();
-        let second =
-            run_cached_promotion(cache_key.clone(), shared_key.clone(), true, |already_shared| async move {
+        let second = run_cached_promotion(
+            cache_key.clone(),
+            shared_key.clone(),
+            true,
+            |already_shared| async move {
                 assert!(!already_shared);
                 attempts_2.fetch_add(1, Ordering::SeqCst);
                 Ok(())
-            })
-            .await;
+            },
+        )
+        .await;
         assert!(second.is_ok());
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
         assert!(PROMOTED_WORKSPACES_IN_PROCESS
@@ -1599,10 +2023,15 @@ mod otlp_json_tests {
 
         // Third call hits the cache and does NOT re-run apply_fn.
         let attempts_3 = attempts.clone();
-        let third = run_cached_promotion(cache_key.clone(), shared_key.clone(), true, |_| async move {
-            attempts_3.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        })
+        let third = run_cached_promotion(
+            cache_key.clone(),
+            shared_key.clone(),
+            true,
+            |_| async move {
+                attempts_3.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
         .await;
         assert!(third.is_ok());
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
@@ -1806,5 +2235,262 @@ mod otlp_json_tests {
         let (logs, rejected) = convert_proto_metrics_to_logs(req, &auth);
         assert_eq!(logs.len(), 1);
         assert_eq!(rejected, 3);
+    }
+
+    #[tokio::test]
+    async fn promotion_cache_refreshes_both_caches_when_manifest_hash_changes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let ptr_tag = 0xDEAD_BEEF_0002_usize;
+        let schema = format!("test_schema_hash_{}", Uuid::new_v4().simple());
+        let ws_id = format!("ws_hash_{}", Uuid::new_v4().simple());
+        let hash_v1 = promotion_manifest_hash("version: 1\ncolumns: []\n");
+        let hash_v2 = promotion_manifest_hash("version: 2\ncolumns: [{name: db_operation}]\n");
+        assert_ne!(hash_v1, hash_v2);
+
+        let ws_v1 = (ptr_tag, schema.clone(), ws_id.clone(), hash_v1.clone());
+        let shared_v1 = (ptr_tag, schema.clone(), hash_v1);
+        let ws_v2 = (ptr_tag, schema.clone(), ws_id, hash_v2.clone());
+        let shared_v2 = (ptr_tag, schema, hash_v2);
+
+        let runs = std::sync::Arc::new(AtomicUsize::new(0));
+        let r1 = runs.clone();
+        run_cached_promotion(
+            ws_v1.clone(),
+            shared_v1.clone(),
+            true,
+            |already| async move {
+                assert!(!already);
+                r1.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        // Same manifest hash hits cache -> 0 additional runs
+        let r2 = runs.clone();
+        run_cached_promotion(ws_v1.clone(), shared_v1.clone(), true, |_| async move {
+            r2.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        // Updated manifest hash misses BOTH workspace and shared scope caches!
+        let r3 = runs.clone();
+        run_cached_promotion(
+            ws_v2.clone(),
+            shared_v2.clone(),
+            true,
+            |already| async move {
+                assert!(
+                    !already,
+                    "shared scope cache must miss when manifest_hash changes"
+                );
+                r3.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+
+        PROMOTED_WORKSPACES_IN_PROCESS
+            .lock()
+            .unwrap()
+            .remove(&ws_v1);
+        PROMOTED_WORKSPACES_IN_PROCESS
+            .lock()
+            .unwrap()
+            .remove(&ws_v2);
+        PROMOTED_SHARED_SCOPES_IN_PROCESS
+            .lock()
+            .unwrap()
+            .remove(&shared_v1);
+        PROMOTED_SHARED_SCOPES_IN_PROCESS
+            .lock()
+            .unwrap()
+            .remove(&shared_v2);
+    }
+
+    #[test]
+    fn merged_promotion_manifest_is_byte_identical_to_generator_and_has_db_operation() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let output = std::process::Command::new("python3")
+            .arg(root.join("scripts/merge_telemetry_manifests.py"))
+            .arg(root.join("manifests/llm-v1.yaml"))
+            .arg(root.join("manifests/mocker-v1.yaml"))
+            .output()
+            .expect("run merge_telemetry_manifests.py");
+        assert!(
+            output.status.success(),
+            "merge script failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let generated = String::from_utf8(output.stdout).expect("utf8 manifest");
+        assert_eq!(
+            generated, EMBEDDED_SOFTPROBE_PROMOTION_YAML,
+            "config/softprobe-promotion.yaml drifted from manifests/ generator"
+        );
+        assert!(
+            generated.contains("name: db_operation"),
+            "merged manifest missing db_operation"
+        );
+        assert!(
+            generated.contains("key: db.operation.name"),
+            "merged manifest missing db.operation.name"
+        );
+        assert!(
+            !generated.contains("name: ingest_provenance"),
+            "merged manifest must not collide with reserved ingest_provenance column"
+        );
+    }
+
+    #[test]
+    fn embedded_thelake_sha_is_recorded_and_valid_40_hex() {
+        let sha = crate::EMBEDDED_THELAKE_SHA;
+        assert_eq!(
+            sha.len(),
+            40,
+            "EMBEDDED_THELAKE_SHA must be a 40-char git SHA, got `{sha}`"
+        );
+        assert!(
+            sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "EMBEDDED_THELAKE_SHA must be lowercase hex, got `{sha}`"
+        );
+    }
+
+    #[test]
+    fn authorized_recording_preserves_sp_mode_and_over_1mib_raw_event_target() {
+        use opentelemetry_proto::tonic::trace::v1::{span::Event as OtlpEvent, Span as OtlpSpan};
+
+        let mut attrs = vec![
+            KeyValue {
+                key: "sp.mode".to_string(),
+                value: Some(AnyValue {
+                    value: Some(any_value::Value::StringValue("full-replay".to_string())),
+                }),
+            },
+            KeyValue {
+                key: "sp.category.type".to_string(),
+                value: Some(AnyValue {
+                    value: Some(any_value::Value::StringValue("Servlet".to_string())),
+                }),
+            },
+        ];
+        normalize_dotted_mocker_attrs(&mut attrs);
+        assert!(
+            attrs.iter().any(|kv| kv.key == "sp.mode"),
+            "dotted sp.mode must NEVER be stripped or renamed"
+        );
+        assert!(
+            attrs.iter().any(|kv| kv.key == "sp_category_type"),
+            "legacy dotted category attr must still normalize for AuthorizedRecording"
+        );
+
+        let large_opaque_target = "X".repeat(1_200_000);
+        let mut span = OtlpSpan {
+            name: "POST /big".to_string(),
+            attributes: vec![KeyValue {
+                key: "sp_target_req".to_string(),
+                value: Some(AnyValue {
+                    value: Some(any_value::Value::StringValue(
+                        "SMALL_ATTR_MUST_NOT_OVERWRITE_EVENT".to_string(),
+                    )),
+                }),
+            }],
+            events: vec![OtlpEvent {
+                time_unix_nano: 1,
+                name: "http.request".to_string(),
+                attributes: vec![KeyValue {
+                    key: "http.request.body".to_string(),
+                    value: Some(AnyValue {
+                        value: Some(any_value::Value::StringValue(large_opaque_target.clone())),
+                    }),
+                }],
+                dropped_attributes_count: 0,
+            }],
+            ..Default::default()
+        };
+        sync_target_attributes_and_events(
+            &span.attributes,
+            &mut span.events,
+            span.start_time_unix_nano,
+        );
+        let req_ev = span
+            .events
+            .iter()
+            .find(|ev| ev.name == "http.request")
+            .expect("http.request event preserved");
+        let req_body = req_ev
+            .attributes
+            .iter()
+            .find(|kv| kv.key == "http.request.body")
+            .and_then(|kv| kv.value.as_ref())
+            .and_then(|v| match &v.value {
+                Some(any_value::Value::StringValue(s)) => Some(s.as_str()),
+                _ => None,
+            });
+        assert_eq!(
+            req_body,
+            Some(large_opaque_target.as_str()),
+            ">1 MiB raw encoded Target bytes already in Event must survive losslessly"
+        );
+        assert!(
+            !span.events.iter().any(|ev| ev.name == "http.response"),
+            "absent response Target must not synthesize an empty http.response Event"
+        );
+    }
+
+    #[test]
+    fn observation_rejects_sp_rec_and_sp_internal_attributes() {
+        let with_rec = decode_otlp_traces_json(
+            json!({
+                "resourceSpans": [{
+                    "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "svc" } }] },
+                    "scopeSpans": [{
+                        "spans": [{
+                            "traceId": "11111111111111111111111111111111",
+                            "spanId": "2222222222222222",
+                            "name": "GET /bad",
+                            "attributes": [
+                                { "key": "sp.rec.category", "value": { "stringValue": "Servlet" } }
+                            ]
+                        }]
+                    }]
+                }]
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            find_forbidden_observation_attr(&with_rec).as_deref(),
+            Some("sp.rec.category")
+        );
+
+        let with_internal = decode_otlp_traces_json(
+            json!({
+                "resourceSpans": [{
+                    "resource": { "attributes": [{ "key": "sp.internal.token", "value": { "stringValue": "x" } }] },
+                    "scopeSpans": [{
+                        "spans": [{
+                            "traceId": "11111111111111111111111111111111",
+                            "spanId": "2222222222222222",
+                            "name": "GET /bad2"
+                        }]
+                    }]
+                }]
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            find_forbidden_observation_attr(&with_internal).as_deref(),
+            Some("sp.internal.token")
+        );
     }
 }

@@ -1,5 +1,9 @@
 import type { SpanDetail, SpanEvent, SpanSummary } from "./api";
 import {
+  normalizeSpanPayloads,
+  type NormalizedSpanPayloads,
+} from "./payloadNormalizer";
+import {
   coalesceHttpBodySpans,
   effectiveSpanType,
   formatHttpSpanDisplayTitle,
@@ -35,6 +39,10 @@ export type E2eSpanInput = {
   events?: SpanEvent[];
   resource_attributes?: Record<string, string | undefined>;
   app_id?: string | null;
+  http_request_body?: string | null;
+  http_response_body?: string | null;
+  http_request_headers?: string | null;
+  http_response_headers?: string | null;
 };
 
 export type E2eHttpFields = {
@@ -44,6 +52,9 @@ export type E2eHttpFields = {
   statusCode?: number;
   requestBody?: string;
   responseBody?: string;
+  requestHeaders?: string;
+  responseHeaders?: string;
+  payloads?: NormalizedSpanPayloads;
   error: boolean;
 };
 
@@ -85,9 +96,6 @@ export type E2eForestOptions = {
 
 /** A session forest with more graph nodes (traces + spans) than this starts collapsed. */
 export const COLLAPSE_WHEN_SUBTREE_LARGER_THAN = 12;
-
-const REQUEST_BODY_KEYS = ["http.request.body.content", "http.request.body", "sp.http.request.body"] as const;
-const RESPONSE_BODY_KEYS = ["http.response.body.content", "http.response.body", "sp.http.response.body"] as const;
 
 export function traceNodeId(traceId: string): string {
   return `trace:${encodeURIComponent(traceId)}`;
@@ -170,6 +178,12 @@ export function toSpanDetail(
             span.resource_attributes,
           )
         : undefined,
+    http_request_body: span.http_request_body ?? existingDetail?.http_request_body ?? null,
+    http_response_body: span.http_response_body ?? existingDetail?.http_response_body ?? null,
+    http_request_headers:
+      span.http_request_headers ?? existingDetail?.http_request_headers ?? null,
+    http_response_headers:
+      span.http_response_headers ?? existingDetail?.http_response_headers ?? null,
   };
 }
 
@@ -180,29 +194,6 @@ function stringAttr(
   const value = attributes?.[key];
   if (value == null || value === "") return undefined;
   return value;
-}
-
-function eventValue(
-  span: E2eSpanInput,
-  eventName: string,
-  keys: readonly string[],
-): string | undefined {
-  const event = span.events?.find((item) => item.name === eventName);
-  if (!event?.attributes) return undefined;
-  for (const key of keys) {
-    const value = event.attributes[key];
-    if (typeof value === "string" && value !== "") return value;
-    if (value != null && typeof value !== "string") return JSON.stringify(value);
-  }
-  return undefined;
-}
-
-function firstAttr(span: E2eSpanInput, keys: readonly string[]): string | undefined {
-  for (const key of keys) {
-    const value = stringAttr(span.attributes, key);
-    if (value) return value;
-  }
-  return undefined;
 }
 
 function parseStatus(raw: string | undefined): number | undefined {
@@ -238,15 +229,39 @@ export function httpFields(span: E2eSpanInput): E2eHttpFields {
     stringAttr(span.attributes, "http.response.status_code") ??
       stringAttr(span.attributes, "http.status_code"),
   );
+  const payloads = normalizeSpanPayloads(span);
   const requestBody =
-    firstAttr(span, REQUEST_BODY_KEYS) ??
-    eventValue(span, "http.request", REQUEST_BODY_KEYS);
+    payloads.http.requestBody.status === "present" && payloads.http.requestBody.value !== null
+      ? payloads.http.requestBody.value
+      : undefined;
   const responseBody =
-    firstAttr(span, RESPONSE_BODY_KEYS) ??
-    eventValue(span, "http.response", RESPONSE_BODY_KEYS);
+    payloads.http.responseBody.status === "present" && payloads.http.responseBody.value !== null
+      ? payloads.http.responseBody.value
+      : undefined;
+  const requestHeaders =
+    payloads.http.requestHeaders.status === "present" &&
+    payloads.http.requestHeaders.value !== null
+      ? payloads.http.requestHeaders.value
+      : undefined;
+  const responseHeaders =
+    payloads.http.responseHeaders.status === "present" &&
+    payloads.http.responseHeaders.value !== null
+      ? payloads.http.responseHeaders.value
+      : undefined;
   const httpError = statusCode != null && statusCode >= 400;
   const error = (span.status_code ?? "").toUpperCase() === "ERROR" || httpError;
-  return { method, path, url, statusCode, requestBody, responseBody, error };
+  return {
+    method,
+    path,
+    url,
+    statusCode,
+    requestBody,
+    responseBody,
+    requestHeaders,
+    responseHeaders,
+    payloads,
+    error,
+  };
 }
 
 function timeValue(value: string | null | undefined): number {

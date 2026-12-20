@@ -1,4 +1,15 @@
 import type { SpanDetail, SpanEvent, SpanSummary } from "./api";
+import {
+  canFillFieldFromHelper,
+  formatDomainInputPayload,
+  formatDomainOutputPayload,
+  HTTP_BODY_ALIASES,
+  HTTP_REQUEST_HEADERS_KEY,
+  HTTP_RESPONSE_HEADERS_KEY,
+  mergeHelperEventsRespectingParent,
+  normalizeSpanPayloads,
+  UNAUTHORIZED_TARGET_ATTRIBUTES,
+} from "./payloadNormalizer";
 
 export type OtelOperationDomain =
   | "gen_ai"
@@ -1462,6 +1473,28 @@ export function normalizeSpanPayload(
   );
   const reasoningText =
     reasoningBlocks.length > 0 ? reasoningBlocks.join("\n\n") : null;
+  const normalizedPayloads = normalizeSpanPayloads({
+    attributes: attrs,
+    resource_attributes: mergedResourceAttributes(span, detail),
+    events,
+    http_request_body: detail?.http_request_body ?? (span as Partial<SpanDetail>).http_request_body,
+    http_response_body: detail?.http_response_body ?? (span as Partial<SpanDetail>).http_response_body,
+    http_request_headers:
+      detail?.http_request_headers ?? (span as Partial<SpanDetail>).http_request_headers,
+    http_response_headers:
+      detail?.http_response_headers ?? (span as Partial<SpanDetail>).http_response_headers,
+  });
+  const canonicalHttpReq =
+    normalizedPayloads.http.requestBody.status === "present"
+      ? normalizedPayloads.http.requestBody.value
+      : null;
+  const canonicalHttpResp =
+    normalizedPayloads.http.responseBody.status === "present"
+      ? normalizedPayloads.http.responseBody.value
+      : null;
+  const domainInput = formatDomainInputPayload(normalizedPayloads);
+  const domainOutput = formatDomainOutputPayload(normalizedPayloads);
+
   const rawInput =
     toolInput ??
     spInputUnwrapped ??
@@ -1470,18 +1503,20 @@ export function normalizeSpanPayload(
     unwrapStructuredValue(
       otelInputRaw ??
         attrs["ai.prompt"] ??
-        attrs["ai.prompt.messages"] ??
-        attrs["http.request.body.content"],
-    );
+        attrs["ai.prompt.messages"],
+    ) ??
+    canonicalHttpReq ??
+    domainInput;
   const rawOutput =
     toolOutput ??
     spOutputUnwrapped ??
     unwrapStructuredValue(
       otelOutputRaw ??
         attrs["ai.response.text"] ??
-        attrs["ai.response.object"] ??
-        attrs["http.response.body.content"],
-    );
+        attrs["ai.response.object"],
+    ) ??
+    canonicalHttpResp ??
+    domainOutput;
 
   return {
     effectiveType,
@@ -1951,6 +1986,7 @@ function normalizeSpanKind(
   if (
     attrs["db.system.name"] ||
     attrs["db.system"] ||
+    attrs["rpc.system.name"] ||
     attrs["rpc.system"] ||
     attrs["rpc.service"] ||
     attrs["sp.mcp.server"]
@@ -2005,6 +2041,7 @@ function resolveOperationDomain(
     attrs["db.system.name"] ||
     attrs["db.system"] ||
     attrs["db.operation.name"] ||
+    attrs["db.query.text"] ||
     attrs["db.statement"]
   ) {
     return "db";
@@ -2016,7 +2053,12 @@ function resolveOperationDomain(
   ) {
     return "messaging";
   }
-  if (attrs["rpc.system"] || attrs["rpc.service"] || attrs["rpc.method"]) {
+  if (
+    attrs["rpc.system.name"] ||
+    attrs["rpc.system"] ||
+    attrs["rpc.service"] ||
+    attrs["rpc.method"]
+  ) {
     return "rpc";
   }
   if (effectiveType === "ui_action") {
@@ -2279,6 +2321,7 @@ export function resolveComponentIdentity(
     attrs["db.system"]?.trim() ||
     attrs["messaging.system"]?.trim() ||
     attrs["rpc.service"]?.trim() ||
+    attrs["rpc.system.name"]?.trim() ||
     attrs["rpc.system"]?.trim() ||
     null;
 
@@ -2385,10 +2428,14 @@ export function resolveSpanIdentities<T extends SpanSummary>(
   return resolved;
 }
 
-const SKIP_BODY_MERGE_KEYS = new Set([
+const SKIP_BODY_MERGE_KEYS = new Set<string>([
   "sp.observation.type",
   "observation_type",
+  ...UNAUTHORIZED_TARGET_ATTRIBUTES,
 ]);
+
+const REQUEST_BODY_KEY_SET = new Set<string>(HTTP_BODY_ALIASES.request);
+const RESPONSE_BODY_KEY_SET = new Set<string>(HTTP_BODY_ALIASES.response);
 
 const BODY_PRIORITY_PREFIXES = [
   "http.request.body.",
@@ -2474,22 +2521,44 @@ export function coalesceHttpBodySpans<T extends SpanSummary>(
     }
 
     const parentDetail = details.get(parentSpan.span_id)!;
+    const parentPayloads = normalizeSpanPayloads(parentDetail);
     const bodyAttrs = mergedAttributes(s, d);
     const nextParentAttrs: Record<string, string> = { ...(parentDetail.attributes ?? {}) };
 
+    const allowReqBody = canFillFieldFromHelper(parentPayloads.http.requestBody);
+    const allowRespBody = canFillFieldFromHelper(parentPayloads.http.responseBody);
+    const allowReqHeaders = canFillFieldFromHelper(parentPayloads.http.requestHeaders);
+    const allowRespHeaders = canFillFieldFromHelper(parentPayloads.http.responseHeaders);
+
     for (const [k, v] of Object.entries(bodyAttrs)) {
       if (SKIP_BODY_MERGE_KEYS.has(k)) continue;
-      const isBodyField = BODY_PRIORITY_PREFIXES.some((p) => k.startsWith(p));
+      if (REQUEST_BODY_KEY_SET.has(k) || k.startsWith("http.request.body.")) {
+        if (!allowReqBody) continue;
+      }
+      if (RESPONSE_BODY_KEY_SET.has(k) || k.startsWith("http.response.body.")) {
+        if (!allowRespBody) continue;
+      }
+      if (k === HTTP_REQUEST_HEADERS_KEY || k.startsWith("http.request.header.")) {
+        if (!allowReqHeaders) continue;
+      }
+      if (k === HTTP_RESPONSE_HEADERS_KEY || k.startsWith("http.response.header.")) {
+        if (!allowRespHeaders) continue;
+      }
+      const isBodyField =
+        REQUEST_BODY_KEY_SET.has(k) ||
+        RESPONSE_BODY_KEY_SET.has(k) ||
+        BODY_PRIORITY_PREFIXES.some((p) => k.startsWith(p));
       if (isBodyField || !nextParentAttrs[k]) {
         nextParentAttrs[k] = v;
       }
     }
 
     const bodyEvents = mergedEvents(s, d);
-    const nextParentEvents: SpanEvent[] = [
-      ...(parentDetail.events ?? []),
-      ...bodyEvents,
-    ];
+    const nextParentEvents: SpanEvent[] = mergeHelperEventsRespectingParent(
+      parentDetail.events ?? [],
+      bodyEvents,
+      parentPayloads,
+    );
 
     const updatedDetail: SpanDetail = {
       ...parentDetail,

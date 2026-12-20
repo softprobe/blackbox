@@ -1,0 +1,94 @@
+# Softprobe Rolling / mocker promotion fragment (AI testing + replay).
+#
+# SSOT: this file lives only under softprobe/blackbox `manifests/`.
+# thelake is a generic promotion engine — do not copy this into thelake.
+# Softprobe backend documents and consumes these column names
+# (`MockerLakeSql` / Thelake Rolling reads).
+#
+# Column names use a `record_*` / `mocker_*` prefix so they cannot collide with
+# `llm-v1.yaml` (e.g. `environment`, `operation_name`, `db_operation`) or base
+# `traces` columns (`thelake/src/storage/schema/tables.rs`, including infrastructure
+# column `ingest_provenance`). HTTP bodies are base columns (`http_request_body` /
+# `http_response_body`), not promoted here.
+#
+# Softprobe tenants that need both AI agent o11y and testing/replay MUST apply
+# the merge of `llm-v1.yaml` ∪ this file (one active telemetry_columns spec):
+#   python3 scripts/merge_telemetry_manifests.py manifests/llm-v1.yaml manifests/mocker-v1.yaml -o config/softprobe-promotion.yaml
+#
+specVersion: softprobe.promotion.v1
+target:
+  kind: telemetry_columns
+  tables: [traces]
+columns:
+  - name: record_category
+    type: string
+    nullable: true
+    source:
+      from: attribute
+      key: sp_category_type
+  - name: record_operation
+    type: string
+    nullable: true
+    source:
+      from: attribute
+      key: sp_operation_name
+  - name: record_id
+    type: string
+    nullable: true
+    source:
+      from: attribute
+      key: sp_record_id
+  - name: record_environment
+    type: int64
+    nullable: true
+    source:
+      from: attribute
+      key: sp_record_environment
+  - name: record_version
+    type: string
+    nullable: true
+    source:
+      from: attribute
+      key: sp_record_version
+  - name: record_creation_time
+    type: int64
+    nullable: true
+    source:
+      from: attribute
+      key: sp_creation_time
+  - name: mocker_id
+    type: string
+    nullable: true
+    source:
+      from: attribute
+      key: sp_mocker_id
+  - name: record_replay_id
+    type: string
+    nullable: true
+    source:
+      from: attribute
+      key: sp_replay_id
+  - name: record_transaction_id
+    type: string
+    nullable: true
+    source:
+      from: attribute
+      key: sp_transaction_id
+  - name: record_expiration_time
+    type: timestamp
+    nullable: true
+    source:
+      from: attribute
+      key: sp_expiration_time
+  - name: update_time
+    type: timestamp
+    nullable: true
+    source:
+      from: attribute
+      key: sp_update_time
+  - name: record_ghost
+    type: bool
+    nullable: true
+    source:
+      from: attribute
+      key: sp_record_ghost

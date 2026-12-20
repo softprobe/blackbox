@@ -112,13 +112,15 @@ async fn provision_thelake_scope_in_process(
     state: &GatewayAppState,
     workspace_id: Uuid,
 ) -> Result<(), Box<Response>> {
-    let storage_hints = state.gateway.config.warehouse_storage_hints().map_err(|err| {
-        Box::new(gateway_error(StatusCode::BAD_GATEWAY, err.to_string()))
-    })?;
+    let storage_hints = state
+        .gateway
+        .config
+        .warehouse_storage_hints()
+        .map_err(|err| Box::new(gateway_error(StatusCode::BAD_GATEWAY, err.to_string())))?;
     let dl = &state.thelake.workspaces.config().ducklake;
     let (metadata_schema, data_path) = resolve_thelake_scope_hints(
         storage_hints,
-        dl.effective_metadata_schema(),
+        dl.metadata_schema.as_str(),
         &dl.data_path,
         dl.workspace_scope_mode,
         workspace_id,

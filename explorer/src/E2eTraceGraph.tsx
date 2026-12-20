@@ -35,6 +35,13 @@ import {
   type E2eSpanInput,
 } from "./e2eForest";
 import {
+  describePayloadFieldStatus,
+  HTTP_BODY_ALIASES,
+  HTTP_REQUEST_HEADERS_KEY,
+  HTTP_RESPONSE_HEADERS_KEY,
+  normalizeSpanPayloads,
+} from "./payloadNormalizer";
+import {
   coalesceHttpBodySpans,
   computeSessionPromptDeltas,
   effectiveSpanType,
@@ -807,12 +814,28 @@ function formatHttpHeadersSummary(
   return lines.join("\n");
 }
 
+const OPAQUE_PAYLOAD_ATTR_KEYS = new Set<string>([
+  ...HTTP_BODY_ALIASES.request,
+  ...HTTP_BODY_ALIASES.response,
+  HTTP_REQUEST_HEADERS_KEY,
+  HTTP_RESPONSE_HEADERS_KEY,
+  "db.query.text",
+  "db.statement",
+  "rpc.request.body",
+  "rpc.response.body",
+  "messaging.message.body",
+]);
+
 function cleanAttributesForRawDisplay(
   attrs: Record<string, string>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(attrs).sort()) {
     const rawVal = attrs[key] ?? "";
+    if (OPAQUE_PAYLOAD_ATTR_KEYS.has(key)) {
+      out[key] = rawVal;
+      continue;
+    }
     const stripped = stripSpJsonPrefix(rawVal);
     const parsed = parseJsonAttr(stripped);
     out[key] = parsed !== null ? parsed : stripped;
@@ -993,6 +1016,7 @@ export function E2eSpanDetails({
 
   const { detail, identity, effType, norm, promptDelta } = context;
   const http = httpFields(detail);
+  const payloads = http.payloads ?? normalizeSpanPayloads(detail);
   const isUiSpan = effType === "ui_action" || identity.domain === "ui";
   const isHttpSpan =
     !isUiSpan &&
@@ -1001,8 +1025,10 @@ export function E2eSpanDetails({
         http.method ||
           http.path ||
           http.statusCode != null ||
-          http.requestBody ||
-          http.responseBody,
+          http.requestBody !== undefined ||
+          http.responseBody !== undefined ||
+          http.requestHeaders !== undefined ||
+          http.responseHeaders !== undefined,
       ));
 
   const hasError =
@@ -1273,9 +1299,11 @@ export function E2eSpanDetails({
             <div className="code">
               <RichPayloadView
                 content={
-                  http.requestBody ||
-                  requestFallbackSummary ||
-                  "No request body captured."
+                  http.requestBody !== undefined
+                    ? http.requestBody
+                    : describePayloadFieldStatus(payloads.http.requestBody, "Request body") ??
+                      requestFallbackSummary ??
+                      "No request body captured."
                 }
               />
             </div>
@@ -1288,13 +1316,57 @@ export function E2eSpanDetails({
             <div className="code">
               <RichPayloadView
                 content={
-                  http.responseBody ||
-                  responseFallbackSummary ||
-                  "No response body captured."
+                  http.responseBody !== undefined
+                    ? http.responseBody
+                    : describePayloadFieldStatus(payloads.http.responseBody, "Response body") ??
+                      responseFallbackSummary ??
+                      "No response body captured."
                 }
               />
             </div>
           </div>
+          {http.requestHeaders !== undefined ||
+          describePayloadFieldStatus(payloads.http.requestHeaders, "Request headers") ? (
+            <div className="code-card">
+              <div className="code-head">
+                Request Headers
+                <span>http.request.headers</span>
+              </div>
+              <div className="code">
+                <RichPayloadView
+                  content={
+                    http.requestHeaders !== undefined
+                      ? http.requestHeaders
+                      : describePayloadFieldStatus(
+                          payloads.http.requestHeaders,
+                          "Request headers",
+                        ) ?? ""
+                  }
+                />
+              </div>
+            </div>
+          ) : null}
+          {http.responseHeaders !== undefined ||
+          describePayloadFieldStatus(payloads.http.responseHeaders, "Response headers") ? (
+            <div className="code-card">
+              <div className="code-head">
+                Response Headers
+                <span>http.response.headers</span>
+              </div>
+              <div className="code">
+                <RichPayloadView
+                  content={
+                    http.responseHeaders !== undefined
+                      ? http.responseHeaders
+                      : describePayloadFieldStatus(
+                          payloads.http.responseHeaders,
+                          "Response headers",
+                        ) ?? ""
+                  }
+                />
+              </div>
+            </div>
+          ) : null}
           {errorDisplay ? (
             <div className="code-card">
               <div className="code-head">

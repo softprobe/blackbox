@@ -1,5 +1,6 @@
 //! Domain types for Arex test case management, mock stubs, replay plans, and diff results.
 
+use crate::payload_resolver::HttpPayloadCaptureMeta;
 use chrono::{DateTime, Utc};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -325,6 +326,8 @@ pub struct EntryCapture {
     pub recorded_body: Option<String>,
     #[serde(default)]
     pub segment_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_capture: Option<HttpPayloadCaptureMeta>,
 }
 
 fn default_ok_status() -> u16 {
@@ -343,6 +346,8 @@ pub struct MockStub {
     pub target_request: TargetPayload,
     #[serde(default)]
     pub target_response: TargetPayload,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_capture: Option<HttpPayloadCaptureMeta>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,6 +377,7 @@ impl UnrecordedDependencyDetail {
                 attributes: BTreeMap::new(),
                 payload_type: Some("java.lang.String".to_string()),
             },
+            payload_capture: None,
         }
     }
 }

@@ -43,6 +43,10 @@ const REPLAY_ID_ATTR_KEYS = [
   "record_replay_id",
   "sp.record.replay_id",
   "sp.rec.replay_id",
+  "arex-replay-id",
+  "sp.arex.replay.id",
+  "arex_replay_id",
+  "arex.replay.id",
 ] as const;
 
 const RECORD_ENV_ATTR_KEYS = [
@@ -50,16 +54,20 @@ const RECORD_ENV_ATTR_KEYS = [
   "sp_record_environment",
   "sp.rec.env",
   "sp.record.environment",
+  "arex.record.environment",
 ] as const;
+
+const REPLAY_MODE_ATTR_KEYS = ["sp.mode", "sp_mode"] as const;
 
 const RECORD_CATEGORY_ATTR_KEYS = [
   "record_category",
   "sp_category_type",
+  "sp.category.type",
   "sp.rec.category",
 ] as const;
 
 /**
- * Spec B §5.4 3-state mixed-fleet observation isolation clause (`SB-P0-01`).
+ * Spec B §5.4 / v3.1 §1.2 3-state mixed-fleet observation isolation clause (`SB-P0-01`).
  * Mirrors `record_category IS NULL OR COALESCE(CAST(attributes['sp.obs.mode'] AS VARCHAR), 'legacy') = 'legacy'`:
  * allows pure observation spans (`sp.obs.mode` absent) and legacy recording spans
  * (`sp.obs.mode` absent or exact `"legacy"`), while excluding Phase 2 `direct_obs`,
@@ -69,37 +77,25 @@ export const OBS_MODE_ISOLATION_TRACEQL_CLAUSE =
   '(.sp.obs.mode !~ ".+" || .sp.obs.mode =~ "^legacy$")';
 
 const REPLAY_ONLY_EXCLUSION_TRACEQL_CLAUSE =
-  '.sp.replay.id !~ ".+" && .sp.replay_id !~ ".+" && .sp_replay_id !~ ".+" && .record_replay_id !~ ".+" && .sp.record.replay_id !~ ".+" && .sp.rec.replay_id !~ ".+" && .sp.mode !~ "(?i)^(replay|full-replay)$" && .record_environment !~ "^2$" && .sp_record_environment !~ "^2$" && .sp.rec.env !~ "^2$" && .sp.record.environment !~ "^2$"';
+  '.sp.replay.id !~ ".+" && .sp.replay_id !~ ".+" && .sp_replay_id !~ ".+" && .record_replay_id !~ ".+" && .sp.record.replay_id !~ ".+" && .sp.rec.replay_id !~ ".+" && .arex-replay-id !~ ".+" && .sp.arex.replay.id !~ ".+" && .arex_replay_id !~ ".+" && .arex.replay.id !~ ".+" && .sp.mode !~ "(?i)^(replay|full-replay)$" && .sp_mode !~ "(?i)^(replay|full-replay)$" && .record_environment !~ "^2$" && .sp_record_environment !~ "^2$" && .sp.rec.env !~ "^2$" && .sp.record.environment !~ "^2$" && .arex.record.environment !~ "^2$"';
 
 /**
  * TraceQL predicates evaluated by TheLake `/api/search` (DuckDB RE2 + Rust regex).
- * Excludes Arex replay spans marked by `sp.replay.id`, `sp.replay_id`, `sp_replay_id`,
- * `record_replay_id`, `sp.record.replay_id`, `sp.rec.replay_id`, `sp.mode` in
- * {"replay", "full-replay"}, or `record_environment` / `sp_record_environment` /
- * `sp.rec.env` / `sp.record.environment` = 2 (`RecordEnvType.REPLAY`), and enforces
- * Spec B §5.4 3-state `sp.obs.mode` mixed-fleet isolation (`SB-P0-01`, `R2-P0-02`).
+ * Excludes Arex replay spans marked by any canonical or legacy replay ID key,
+ * `sp.mode` / `sp_mode` in {"replay", "full-replay"}, or any record environment key = 2
+ * (`RecordEnvType.REPLAY`), and enforces v3.1 §1.2 3-state `sp.obs.mode` mixed-fleet isolation.
  * Never matches web rrweb recordings (`sp.observation.type = "recording"`).
  */
 export const EXCLUDE_REPLAY_TRACEQL_CLAUSE = `${REPLAY_ONLY_EXCLUSION_TRACEQL_CLAUSE} && ${OBS_MODE_ISOLATION_TRACEQL_CLAUSE}`;
 
 export const ONLY_REPLAY_TRACEQL_CLAUSE =
-  '(.sp.replay.id =~ ".+" || .sp.replay_id =~ ".+" || .sp_replay_id =~ ".+" || .record_replay_id =~ ".+" || .sp.record.replay_id =~ ".+" || .sp.rec.replay_id =~ ".+" || .sp.mode =~ "(?i)^(replay|full-replay)$" || .record_environment =~ "^2$" || .sp_record_environment =~ "^2$" || .sp.rec.env =~ "^2$" || .sp.record.environment =~ "^2$")';
+  '(.sp.replay.id =~ ".+" || .sp.replay_id =~ ".+" || .sp_replay_id =~ ".+" || .record_replay_id =~ ".+" || .sp.record.replay_id =~ ".+" || .sp.rec.replay_id =~ ".+" || .arex-replay-id =~ ".+" || .sp.arex.replay.id =~ ".+" || .arex_replay_id =~ ".+" || .arex.replay.id =~ ".+" || .sp.mode =~ "(?i)^(replay|full-replay)$" || .sp_mode =~ "(?i)^(replay|full-replay)$" || .record_environment =~ "^2$" || .sp_record_environment =~ "^2$" || .sp.rec.env =~ "^2$" || .sp.record.environment =~ "^2$" || .arex.record.environment =~ "^2$")';
 
-const REPLAY_ID_TRACEQL_FIELDS = new Set([
-  "sp.replay.id",
-  "sp.replay_id",
-  "sp_replay_id",
-  "record_replay_id",
-  "sp.record.replay_id",
-  "sp.rec.replay_id",
-]);
+const REPLAY_ID_TRACEQL_FIELDS = new Set<string>(REPLAY_ID_ATTR_KEYS);
 
-const REPLAY_ENV_TRACEQL_FIELDS = new Set([
-  "record_environment",
-  "sp_record_environment",
-  "sp.rec.env",
-  "sp.record.environment",
-]);
+const REPLAY_ENV_TRACEQL_FIELDS = new Set<string>(RECORD_ENV_ATTR_KEYS);
+
+const REPLAY_MODE_TRACEQL_FIELDS = new Set<string>(REPLAY_MODE_ATTR_KEYS);
 
 const POSIX_CLASS_MAP: Record<string, string> = {
   alnum: "A-Za-z0-9",
@@ -203,7 +199,7 @@ export function isArexReplayEnvironment(
   env: string | number | null | undefined,
 ): boolean {
   if (env == null) return false;
-  return String(env) === "2";
+  return String(env).trim() === "2";
 }
 
 export function normalizeSpObsMode(
@@ -225,13 +221,10 @@ export function extractSpObsMode(
 }
 
 /**
- * Spec B §5.4 3-state mixed-fleet observation isolation (`SB-P0-01`).
- * Matches SQL `record_category IS NULL OR COALESCE(CAST(attributes['sp.obs.mode'] AS VARCHAR), 'legacy') = 'legacy'`,
- * and also rejects any span carrying an explicit non-`"legacy"` `sp.obs.mode` (since pure
- * observation spans never emit `sp.obs.mode`, while promoted `record_category` columns may
- * not be echoed into OTLP JSON span attribute maps).
+ * Checks strictly the `sp.obs.mode` 3-state visibility gate (`absent` or exact `"legacy"`),
+ * without filtering out replay traffic (used by explicit "show replay spans" UI toggles).
  */
-export function isObservationVisibleAttributes(
+export function isObsModeVisibleAttributes(
   attrs?: AttributeRecord,
   resourceAttrs?: AttributeRecord,
 ): boolean {
@@ -242,7 +235,7 @@ export function isObservationVisibleAttributes(
   return normalizeSpObsMode(rawObsMode) === "legacy";
 }
 
-export function isObservationVisibleSpan(
+export function isObsModeVisibleSpan(
   span: ReplayInspectableSpan | null | undefined,
   detail?: ReplayInspectableSpan | null | undefined,
 ): boolean {
@@ -261,6 +254,36 @@ export function isObservationVisibleSpan(
   const hasRecordCategory = firstNonEmptyAttr(sources, RECORD_CATEGORY_ATTR_KEYS) !== null;
   if (!hasRecordCategory && rawObsMode === null) return true;
   return normalizeSpObsMode(rawObsMode) === "legacy";
+}
+
+/**
+ * Unified v3.1 §1.2 observation visibility predicate:
+ * A span is observation-visible iff it carries NO replay evidence (checking both `sp.mode`
+ * and `sp_mode` on span & resource attributes, all replay ID keys, and all `env == 2` keys)
+ * AND its `sp.obs.mode` is absent or exact `"legacy"`.
+ */
+export function isObservationVisibleAttributes(
+  attrs?: AttributeRecord,
+  resourceAttrs?: AttributeRecord,
+): boolean {
+  if (isArexReplayAttributes(attrs, resourceAttrs)) return false;
+  return isObsModeVisibleAttributes(attrs, resourceAttrs);
+}
+
+export function isObservationVisibleSpan(
+  span: ReplayInspectableSpan | null | undefined,
+  detail?: ReplayInspectableSpan | null | undefined,
+): boolean {
+  if (!span && !detail) return true;
+  if (isArexReplaySpan(span, detail)) return false;
+  return isObsModeVisibleSpan(span, detail);
+}
+
+export function isObservationVisible(
+  span: ReplayInspectableSpan | null | undefined,
+  detail?: ReplayInspectableSpan | null | undefined,
+): boolean {
+  return isObservationVisibleSpan(span, detail);
 }
 
 function anyAttrMatches(
@@ -287,11 +310,11 @@ export function extractArexReplayMetadata(
 ): ArexReplayMetadata {
   const sources: readonly AttributeRecord[] = [attrs, resourceAttrs];
   const replayId = firstNonEmptyAttr(sources, REPLAY_ID_ATTR_KEYS);
-  const mode = firstNonEmptyAttr(sources, ["sp.mode"]);
+  const mode = firstNonEmptyAttr(sources, REPLAY_MODE_ATTR_KEYS);
   const recordTraceId = firstNonEmptyAttr(sources, ["sp.record.trace_id"]);
   const isReplay =
     replayId !== null ||
-    anyAttrMatches(sources, ["sp.mode"], isArexReplayMode) ||
+    anyAttrMatches(sources, REPLAY_MODE_ATTR_KEYS, isArexReplayMode) ||
     anyAttrMatches(sources, RECORD_ENV_ATTR_KEYS, isArexReplayEnvironment);
   return { isReplay, replayId, mode, recordTraceId };
 }
@@ -320,7 +343,7 @@ export function isArexReplaySpan(
   ];
   const replayId = firstNonEmptyAttr(sources, REPLAY_ID_ATTR_KEYS);
   if (replayId !== null) return true;
-  if (anyAttrMatches(sources, ["sp.mode"], isArexReplayMode)) return true;
+  if (anyAttrMatches(sources, REPLAY_MODE_ATTR_KEYS, isArexReplayMode)) return true;
   return anyAttrMatches(sources, RECORD_ENV_ATTR_KEYS, isArexReplayEnvironment);
 }
 
@@ -390,9 +413,9 @@ export function filterSessionSpansForObservation<T extends SessionSpanFilterInpu
 
   const obsVisibleSpans: T[] = [];
   for (const s of spans) {
-    if (!isObservationVisibleSpan(s)) continue;
+    if (!isObsModeVisibleSpan(s)) continue;
     const helperParent = resolveHelperParent(s);
-    if (helperParent && !isObservationVisibleSpan(helperParent)) continue;
+    if (helperParent && !isObsModeVisibleSpan(helperParent)) continue;
     obsVisibleSpans.push(s);
   }
 
@@ -469,7 +492,7 @@ export function queryExplicitlyReferencesReplay(query: string): boolean {
         if (
           op &&
           (REPLAY_ID_TRACEQL_FIELDS.has(fieldName) ||
-            fieldName === "sp.mode" ||
+            REPLAY_MODE_TRACEQL_FIELDS.has(fieldName) ||
             REPLAY_ENV_TRACEQL_FIELDS.has(fieldName))
         ) {
           while (cursor < trimmed.length && /\s/.test(trimmed[cursor]!)) cursor += 1;
@@ -510,7 +533,7 @@ export function queryExplicitlyReferencesReplay(query: string): boolean {
               } else if (value.trim().length > 0) {
                 return true;
               }
-            } else if (fieldName === "sp.mode") {
+            } else if (REPLAY_MODE_TRACEQL_FIELDS.has(fieldName)) {
               if (op === "=~") {
                 const re = compileTraceQlRegex(value);
                 if (

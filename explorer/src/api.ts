@@ -231,6 +231,10 @@ export type SpanDetail = SpanSummary & {
   events: SpanEvent[];
   resource_attributes?: Record<string, string>;
   scores?: Score[];
+  http_request_body?: string | null;
+  http_response_body?: string | null;
+  http_request_headers?: string | null;
+  http_response_headers?: string | null;
 };
 
 export type TraceDetail = {

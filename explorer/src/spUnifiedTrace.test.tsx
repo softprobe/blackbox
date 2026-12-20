@@ -70,21 +70,36 @@ describe("spUnifiedTrace PR-X1 Spec B §5.4 & R2-P0-02", () => {
       { sp_record_environment: "2" },
       { "sp.rec.env": 2 },
       { "sp.rec.env": "2" },
+      { "arex.record.environment": "2" },
       { "sp.mode": "replay" },
       { "sp.mode": "full-replay" },
+      { sp_mode: "replay" },
+      { sp_mode: "full-replay" },
       { "sp.replay.id": "rp-1" },
       { "sp.record.replay_id": "rp-2" },
       { record_replay_id: "rp-3" },
       { sp_replay_id: "rp-4" },
       { "sp.rec.replay_id": "rp-5" },
+      { "arex-replay-id": "rp-6" },
+      { "sp.arex.replay.id": "rp-7" },
+      { arex_replay_id: "rp-8" },
+      { "arex.replay.id": "rp-9" },
     ];
     for (const attrs of replayVariants) {
       expect(extractArexReplayMetadata(attrs).isReplay, JSON.stringify(attrs)).toBe(true);
       expect(isArexReplaySpan({ attributes: attrs }), JSON.stringify(attrs)).toBe(true);
+      expect(isObservationVisibleAttributes(attrs), JSON.stringify(attrs)).toBe(false);
+      expect(isObservationVisibleSpan({ attributes: attrs }), JSON.stringify(attrs)).toBe(false);
+      expect(
+        isObservationVisibleSpan({ resourceAttributes: attrs }),
+        `resource ${JSON.stringify(attrs)}`,
+      ).toBe(false);
     }
 
     expect(extractArexReplayMetadata({ record_environment: 0, "sp.mode": "record" }).isReplay).toBe(false);
     expect(extractArexReplayMetadata({ record_environment: 1, "sp.rec.env": 1 }).isReplay).toBe(false);
+    expect(queryExplicitlyReferencesReplay('{ .sp_mode = "full-replay" }')).toBe(true);
+    expect(queryExplicitlyReferencesReplay('{ .arex-replay-id = "rp-1" }')).toBe(true);
   });
 
   it("applies replay exclusion to TraceQL and detects explicit replay queries", () => {

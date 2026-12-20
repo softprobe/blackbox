@@ -1,0 +1,428 @@
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import type { SpanDetail } from "./api";
+import { httpFields } from "./e2eForest";
+import {
+  CANONICAL_EVENTS,
+  HTTP_BODY_ALIASES,
+  PAYLOAD_STATUS_KEYS,
+  UNAUTHORIZED_TARGET_ATTRIBUTES,
+  canFillFieldFromHelper,
+  describePayloadFieldStatus,
+  formatDomainInputPayload,
+  formatDomainOutputPayload,
+  isValidSessionId,
+  normalizeSpanPayloads,
+  parseCompatBoolean,
+  parseCompatInteger,
+  sanitizeObservationSpanDetail,
+} from "./payloadNormalizer";
+import { coalesceHttpBodySpans, normalizeSpanPayload } from "./spanSemantics";
+import { isObservationVisible } from "./spUnifiedTrace";
+import { parseTempoTraceResponse, tempoSpansToE2eInputs } from "./tempoApi";
+
+const GOLDEN_DIR = path.resolve(__dirname, "../../docs/protocol-v1-golden");
+const GOLDEN_CONSTANTS = JSON.parse(
+  fs.readFileSync(path.join(GOLDEN_DIR, "constants.json"), "utf8"),
+) as {
+  http_body_aliases: { request: string[]; response: string[] };
+  unauthorized_target_attributes: string[];
+  canonical_events: Record<string, Record<string, string>>;
+  payload_status_keys: Record<string, string>;
+};
+const GOLDEN_VECTORS = JSON.parse(
+  fs.readFileSync(path.join(GOLDEN_DIR, "golden_otlp_spans.json"), "utf8"),
+) as {
+  cases: Array<{
+    id: string;
+    expect_observation_visible: boolean;
+    expect_http_request_body?: string;
+    expect_http_response_body?: string;
+    expect_http_request_headers?: string;
+    expect_http_response_headers?: string;
+    expect_session_id?: string;
+    expect_exact_literals?: Record<string, string>;
+    expect_subcases?: Record<string, Record<string, string | boolean | null>>;
+    otlp: { resourceSpans: unknown[] };
+  }>;
+};
+
+function getGoldenCase(id: string) {
+  const found = GOLDEN_VECTORS.cases.find((c) => c.id === id);
+  if (!found) throw new Error(`missing golden case ${id}`);
+  return found;
+}
+
+describe("payloadNormalizer v3.1 contract parity & G13 equivalence", () => {
+  it("matches docs/protocol-v1-golden/constants.json tables exactly", () => {
+    expect([...HTTP_BODY_ALIASES.request]).toEqual(GOLDEN_CONSTANTS.http_body_aliases.request);
+    expect([...HTTP_BODY_ALIASES.response]).toEqual(GOLDEN_CONSTANTS.http_body_aliases.response);
+    expect([...UNAUTHORIZED_TARGET_ATTRIBUTES]).toEqual(
+      GOLDEN_CONSTANTS.unauthorized_target_attributes,
+    );
+    expect(CANONICAL_EVENTS.httpRequest.name).toBe(GOLDEN_CONSTANTS.canonical_events.http_request.name);
+    expect(CANONICAL_EVENTS.httpRequest.bodyKey).toBe(GOLDEN_CONSTANTS.canonical_events.http_request.body_key);
+    expect(CANONICAL_EVENTS.httpRequest.headersKey).toBe(GOLDEN_CONSTANTS.canonical_events.http_request.headers_key);
+    expect(CANONICAL_EVENTS.httpResponse.name).toBe(GOLDEN_CONSTANTS.canonical_events.http_response.name);
+    expect(CANONICAL_EVENTS.dbQuery.name).toBe(GOLDEN_CONSTANTS.canonical_events.db_query.name);
+    expect(CANONICAL_EVENTS.rpcRequest.name).toBe(GOLDEN_CONSTANTS.canonical_events.rpc_request.name);
+    expect(CANONICAL_EVENTS.rpcResponse.name).toBe(GOLDEN_CONSTANTS.canonical_events.rpc_response.name);
+    expect(CANONICAL_EVENTS.messagingMessage.name).toBe(
+      GOLDEN_CONSTANTS.canonical_events.messaging_message.name,
+    );
+    expect(PAYLOAD_STATUS_KEYS.capture).toBe(GOLDEN_CONSTANTS.payload_status_keys.capture);
+    expect(PAYLOAD_STATUS_KEYS.headersCapture).toBe(
+      GOLDEN_CONSTANTS.payload_status_keys.headers_capture,
+    );
+    expect(PAYLOAD_STATUS_KEYS.omittedReason).toBe(
+      GOLDEN_CONSTANTS.payload_status_keys.omitted_reason,
+    );
+    expect(PAYLOAD_STATUS_KEYS.headersOmittedReason).toBe(
+      GOLDEN_CONSTANTS.payload_status_keys.headers_omitted_reason,
+    );
+    expect(PAYLOAD_STATUS_KEYS.truncated).toBe(GOLDEN_CONSTANTS.payload_status_keys.truncated);
+    expect(PAYLOAD_STATUS_KEYS.redacted).toBe(GOLDEN_CONSTANTS.payload_status_keys.redacted);
+  });
+
+  it("enforces strict raw §2 session.id grammar without trimming", () => {
+    expect(isValidSessionId("sess+abc=123")).toBe(true);
+    expect(isValidSessionId("a".repeat(128))).toBe(true);
+    expect(isValidSessionId("")).toBe(false);
+    expect(isValidSessionId(" sess+abc=123")).toBe(false);
+    expect(isValidSessionId("sess+abc=123 ")).toBe(false);
+    expect(isValidSessionId("a".repeat(129))).toBe(false);
+    expect(isValidSessionId("sess\t1")).toBe(false);
+    expect(isValidSessionId("sess\x7f")).toBe(false);
+  });
+
+  it("G13: produces identical HTTP payloads across Tempo trace, E2E input, and windowed/unwindowed SessionDetail", () => {
+    const gc = getGoldenCase("canonical_http_server_json_and_headers");
+    const parsedTrace = parseTempoTraceResponse(
+      "4bf92f3577b34da6a3ce929d0e0e4736",
+      gc.otlp,
+    );
+    expect(parsedTrace.spans).toHaveLength(1);
+    const tempoSpan = parsedTrace.spans[0]!;
+    expect(isObservationVisible(tempoSpan)).toBe(gc.expect_observation_visible);
+    expect(isValidSessionId(tempoSpan.spanAttributes["session.id"])).toBe(true);
+    expect(tempoSpan.spanAttributes["session.id"]).toBe(gc.expect_session_id);
+    expect(tempoSpan.httpRequestBody).toBe(gc.expect_http_request_body);
+    expect(tempoSpan.httpResponseBody).toBe(gc.expect_http_response_body);
+    expect(tempoSpan.httpRequestHeaders).toBe(gc.expect_http_request_headers);
+    expect(tempoSpan.httpResponseHeaders).toBe(gc.expect_http_response_headers);
+
+    // Path 2: Tempo -> E2E forest input -> httpFields
+    const e2eInputs = tempoSpansToE2eInputs(parsedTrace.spans);
+    const e2eHttp = httpFields(e2eInputs[0]!);
+    expect(e2eHttp.requestBody).toBe(gc.expect_http_request_body);
+    expect(e2eHttp.responseBody).toBe(gc.expect_http_response_body);
+    expect(e2eHttp.requestHeaders).toBe(gc.expect_http_request_headers);
+    expect(e2eHttp.responseHeaders).toBe(gc.expect_http_response_headers);
+
+    // Path 3: Windowed SessionDetail (physical columns only)
+    const windowedDetail: SpanDetail = {
+      trace_id: tempoSpan.traceId,
+      span_id: tempoSpan.spanId,
+      name: tempoSpan.name,
+      span_type: "http.server",
+      start_time: tempoSpan.startTimeIso,
+      attributes: { ...tempoSpan.spanAttributes },
+      events: [],
+      http_request_body: gc.expect_http_request_body,
+      http_response_body: gc.expect_http_response_body,
+      http_request_headers: gc.expect_http_request_headers,
+      http_response_headers: gc.expect_http_response_headers,
+    };
+    const windowedPayloads = normalizeSpanPayloads(windowedDetail);
+    expect(windowedPayloads.http.requestBody.value).toBe(gc.expect_http_request_body);
+    expect(windowedPayloads.http.responseBody.value).toBe(gc.expect_http_response_body);
+    expect(windowedPayloads.http.requestHeaders.value).toBe(gc.expect_http_request_headers);
+    expect(windowedPayloads.http.responseHeaders.value).toBe(gc.expect_http_response_headers);
+
+    // Path 4: Unwindowed SessionDetail (canonical Events only)
+    const unwindowedDetail: SpanDetail = {
+      trace_id: tempoSpan.traceId,
+      span_id: tempoSpan.spanId,
+      name: tempoSpan.name,
+      span_type: "http.server",
+      start_time: tempoSpan.startTimeIso,
+      attributes: { ...tempoSpan.spanAttributes },
+      events: tempoSpan.events.map((ev) => ({ name: ev.name, attributes: ev.attributes })),
+    };
+    const unwindowedPayloads = normalizeSpanPayloads(unwindowedDetail);
+    expect(unwindowedPayloads.http.requestBody.value).toBe(windowedPayloads.http.requestBody.value);
+    expect(unwindowedPayloads.http.responseBody.value).toBe(
+      windowedPayloads.http.responseBody.value,
+    );
+    expect(unwindowedPayloads.http.requestHeaders.value).toBe(
+      windowedPayloads.http.requestHeaders.value,
+    );
+    expect(unwindowedPayloads.http.responseHeaders.value).toBe(
+      windowedPayloads.http.responseHeaders.value,
+    );
+  });
+
+  it("preserves opaque canonical plaintext strings byte-for-byte without stripping, trimming, or base64 decoding", () => {
+    const gc = getGoldenCase("opaque_canonical_literals_exact_preservation");
+    const parsedTrace = parseTempoTraceResponse("11111111111111111111111111111111", gc.otlp);
+    expect(parsedTrace.spans).toHaveLength(2);
+
+    const span1 = parsedTrace.spans[0]!;
+    const span2 = parsedTrace.spans[1]!;
+    expect(span1.httpRequestBody).toBe("sp.json:hello");
+    expect(span1.httpResponseBody).toBe("  hello  ");
+    expect(span2.httpRequestBody).toBe("SGVsbG8=");
+    expect(span2.httpResponseBody).toBe("");
+    expect(span2.payloads.http.responseBody.status).toBe("present");
+    expect(canFillFieldFromHelper(span2.payloads.http.responseBody)).toBe(false);
+
+    // Also verify `sp-json:hello` literal preservation and that OBI helper NEVER overwrites explicit `""`.
+    const parent: SpanDetail = {
+      trace_id: "11111111111111111111111111111113",
+      span_id: "aaaaaaaaaaaaaaaa",
+      name: "POST /opaque-dash",
+      span_type: "http.server",
+      start_time: "2025-01-01T00:00:00.000Z",
+      attributes: { "http.request.method": "POST", "url.path": "/opaque-dash" },
+      events: [
+        { name: "http.request", attributes: { "http.request.body": "sp-json:hello" } },
+        { name: "http.response", attributes: { "http.response.body": "" } },
+      ],
+    };
+    const helper: SpanDetail = {
+      trace_id: "11111111111111111111111111111113",
+      span_id: "bbbbbbbbbbbbbbbb",
+      parent_span_id: "aaaaaaaaaaaaaaaa",
+      name: "softprobe.http.body.capture",
+      span_type: "http_body",
+      start_time: "2025-01-01T00:00:00.001Z",
+      attributes: {
+        "http.request.body.content": "HELPER_MUST_NOT_OVERRIDE_REQ",
+        "http.response.body.content": "HELPER_MUST_NOT_OVERRIDE_EMPTY_RESP",
+      },
+      events: [],
+    };
+    const coalesced = coalesceHttpBodySpans([parent, helper]);
+    expect(coalesced.spans).toHaveLength(1);
+    const merged = coalesced.details.get("aaaaaaaaaaaaaaaa")!;
+    const resolved = normalizeSpanPayloads(merged);
+    expect(resolved.http.requestBody.value).toBe("sp-json:hello");
+    expect(resolved.http.responseBody.value).toBe("");
+    expect(resolved.http.responseBody.status).toBe("present");
+
+    const sem = normalizeSpanPayload(merged, merged);
+    expect(sem.rawInput).toBe("sp-json:hello");
+    expect(sem.rawOutput).toBe("");
+  });
+
+  it("enforces 4-way independent suppression & omission precedence and blocks attribute + helper fallback", () => {
+    const gc = getGoldenCase("independent_body_headers_omission_and_suppression");
+    const parsedTrace = parseTempoTraceResponse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", gc.otlp);
+    expect(parsedTrace.spans).toHaveLength(3);
+
+    // 1. POST /upload: req body omitted(binary) + req headers preserved; resp headers omitted(budget_exceeded) + resp body preserved
+    const upload = parsedTrace.spans.find((s) => s.name === "POST /upload")!;
+    expect(upload.httpRequestBody).toBeNull();
+    expect(upload.payloads.http.requestBody.status).toBe("omitted");
+    expect(upload.payloads.http.requestBody.omittedReason).toBe("binary");
+    expect(upload.httpRequestHeaders).toBe('{"content-type":"application/octet-stream"}');
+    expect(upload.httpResponseBody).toBe('{"ok":true}');
+    expect(upload.httpResponseHeaders).toBeNull();
+    expect(upload.payloads.http.responseHeaders.status).toBe("omitted");
+    expect(upload.payloads.http.responseHeaders.omittedReason).toBe("budget_exceeded");
+    expect(describePayloadFieldStatus(upload.payloads.http.requestBody, "Request body")).toContain(
+      "binary",
+    );
+
+    // 2. POST /secret: payload.capture="policy_suppressed" blocks sp.http.request.body, headers, and all bodies
+    const secret = parsedTrace.spans.find((s) => s.name === "POST /secret")!;
+    expect(secret.httpRequestBody).toBeNull();
+    expect(secret.httpResponseBody).toBeNull();
+    expect(secret.httpRequestHeaders).toBeNull();
+    expect(secret.httpResponseHeaders).toBeNull();
+    expect(secret.payloads.http.requestBody.status).toBe("policy_suppressed");
+    expect(secret.payloads.http.responseBody.status).toBe("policy_suppressed");
+    expect(secret.payloads.http.requestHeaders.status).toBe("policy_suppressed");
+    expect(secret.payloads.http.responseHeaders.status).toBe("policy_suppressed");
+
+    const policySuppressedWithHeaders = normalizeSpanPayloads({
+      attributes: {
+        "payload.capture": "policy_suppressed",
+        "http.request.headers": '{"authorization":"Bearer secret"}',
+      },
+      events: [
+        {
+          name: "http.request",
+          attributes: {
+            "http.request.body": "SECRET_EVENT",
+            "http.request.headers": '{"x-secret":"blocked"}',
+          },
+        },
+      ],
+    });
+    expect(policySuppressedWithHeaders.http.requestBody.value).toBeNull();
+    expect(policySuppressedWithHeaders.http.requestHeaders.value).toBeNull();
+    expect(policySuppressedWithHeaders.http.requestHeaders.status).toBe("policy_suppressed");
+
+    // 3. POST /no-headers: payload.headers.capture="disabled" blocks headers while preserving body
+    const noHeaders = parsedTrace.spans.find((s) => s.name === "POST /no-headers")!;
+    expect(noHeaders.httpRequestBody).toBe('{"keep":"me"}');
+    expect(noHeaders.httpRequestHeaders).toBeNull();
+    expect(noHeaders.payloads.http.requestHeaders.status).toBe("disabled");
+
+    // Verify OBI helper span CANNOT bypass policy_suppressed or omitted_reason in coalesceHttpBodySpans
+    const parentSuppressed: SpanDetail = {
+      trace_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      span_id: "2222222222222221",
+      name: "POST /secret",
+      span_type: "http.server",
+      start_time: "2025-01-01T00:00:00.000Z",
+      attributes: {
+        "payload.capture": "policy_suppressed",
+        "sp.http.request.body": "ATTR_LEAK",
+      },
+      events: [],
+    };
+    const helperLeak: SpanDetail = {
+      trace_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      span_id: "2222222222222222",
+      parent_span_id: "2222222222222221",
+      name: "softprobe.http.body.capture",
+      span_type: "http_body",
+      start_time: "2025-01-01T00:00:00.001Z",
+      attributes: {
+        "http.request.body.content": "HELPER_LEAK",
+        "http.response.body.content": "HELPER_RESP_LEAK",
+      },
+      events: [],
+    };
+    const sanitized = [parentSuppressed, helperLeak].map(sanitizeObservationSpanDetail);
+    const coalesced = coalesceHttpBodySpans(sanitized);
+    const merged = coalesced.details.get("2222222222222221")!;
+    const resolved = normalizeSpanPayloads(merged);
+    expect(resolved.http.requestBody.value).toBeNull();
+    expect(resolved.http.responseBody.value).toBeNull();
+    expect(resolved.http.requestBody.status).toBe("policy_suppressed");
+    expect(merged.attributes["http.request.body.content"]).toBeUndefined();
+  });
+
+  it("merges duplicate and partial canonical Events with strict omission precedence and stringified flags", () => {
+    const mergedParts = normalizeSpanPayloads({
+      attributes: {},
+      events: [
+        {
+          name: "http.request",
+          attributes: {
+            "http.request.body": '{"part":1}',
+            "payload.truncated": "true",
+          },
+        },
+        {
+          name: "http.request",
+          attributes: {
+            "http.request.headers": '{"x-req":"ok"}',
+            "payload.redacted": "1",
+          },
+        },
+      ],
+    });
+    expect(mergedParts.http.requestBody.value).toBe('{"part":1}');
+    expect(mergedParts.http.requestBody.truncated).toBe(true);
+    expect(mergedParts.http.requestBody.redacted).toBe(true);
+    expect(mergedParts.http.requestHeaders.value).toBe('{"x-req":"ok"}');
+    expect(mergedParts.http.requestHeadersMap["x-req"]).toBe("ok");
+
+    // Duplicate Event with omission MUST override an earlier partial Event's body while keeping headers
+    const omittedWins = normalizeSpanPayloads({
+      attributes: {},
+      events: [
+        {
+          name: "http.request",
+          attributes: {
+            "http.request.body": '{"stale":"body"}',
+            "http.request.headers": '{"x-safe":"keep"}',
+          },
+        },
+        {
+          name: "http.request",
+          attributes: {
+            "payload.omitted_reason": "redaction_error",
+          },
+        },
+      ],
+    });
+    expect(omittedWins.http.requestBody.value).toBeNull();
+    expect(omittedWins.http.requestBody.status).toBe("omitted");
+    expect(omittedWins.http.requestBody.omittedReason).toBe("redaction_error");
+    expect(omittedWins.http.requestHeaders.value).toBe('{"x-safe":"keep"}');
+
+    expect(parseCompatBoolean("true")).toBe(true);
+    expect(parseCompatBoolean("1")).toBe(true);
+    expect(parseCompatBoolean("false")).toBe(false);
+    expect(parseCompatBoolean("0")).toBe(false);
+    expect(parseCompatInteger("42")).toBe(42);
+    expect(parseCompatInteger("not-a-num")).toBeNull();
+  });
+
+  it("normalizes DB, RPC, and MQ canonical Events from golden_otlp_spans.json", () => {
+    const gc = getGoldenCase("db_rpc_mq_canonical_events");
+    const parsedTrace = parseTempoTraceResponse("4bf92f3577b34da6a3ce929d0e0e4736", gc.otlp);
+    expect(parsedTrace.spans).toHaveLength(3);
+
+    const dbSpan = parsedTrace.spans.find((s) => s.name === "UPDATE orders")!;
+    expect(dbSpan.payloads.db.system).toBe("mysql");
+    expect(dbSpan.payloads.db.operation).toBe("UPDATE");
+    expect(dbSpan.payloads.db.queryText.value).toBe(
+      "UPDATE orders SET status='PAID' WHERE id=?",
+    );
+    expect(formatDomainInputPayload(dbSpan.payloads)).toBe(
+      "UPDATE orders SET status='PAID' WHERE id=?",
+    );
+
+    const rpcSpan = parsedTrace.spans.find(
+      (s) => s.name === "com.example.PaymentService/charge",
+    )!;
+    expect(rpcSpan.payloads.rpc.system).toBe("dubbo");
+    expect(rpcSpan.payloads.rpc.requestBody.value).toBe('{"orderId":"ORD-1001"}');
+    expect(rpcSpan.payloads.rpc.responseBody.value).toBe('{"status":"OK"}');
+    expect(formatDomainInputPayload(rpcSpan.payloads)).toBe('{"orderId":"ORD-1001"}');
+    expect(formatDomainOutputPayload(rpcSpan.payloads)).toBe('{"status":"OK"}');
+
+    const mqSpan = parsedTrace.spans.find((s) => s.name === "orders.events publish")!;
+    expect(mqSpan.payloads.messaging.system).toBe("kafka");
+    expect(mqSpan.payloads.messaging.destination).toBe("orders.events");
+    expect(mqSpan.payloads.messaging.messages).toHaveLength(1);
+    expect(mqSpan.payloads.messaging.messages[0]!.id).toBe("msg-001");
+    expect(mqSpan.payloads.messaging.messages[0]!.body.value).toBe(
+      '{"event":"ORDER_CREATED"}',
+    );
+    expect(formatDomainInputPayload(mqSpan.payloads)).toBe('{"event":"ORDER_CREATED"}');
+  });
+
+  it("strips unauthorized sp_target_* attributes and excludes golden replay spans via isObservationVisible", () => {
+    const spoofed = getGoldenCase("spoofed_observation_with_recording_and_target_attrs");
+    const spoofTrace = parseTempoTraceResponse("dddddddddddddddddddddddddddddddd", spoofed.otlp);
+    const spoofSpan = spoofTrace.spans[0]!;
+    const detail: SpanDetail = {
+      trace_id: spoofSpan.traceId,
+      span_id: spoofSpan.spanId,
+      name: spoofSpan.name,
+      span_type: "http.server",
+      start_time: spoofSpan.startTimeIso,
+      attributes: { ...spoofSpan.spanAttributes },
+      events: [],
+    };
+    const sanitized = sanitizeObservationSpanDetail(detail);
+    for (const forbidden of UNAUTHORIZED_TARGET_ATTRIBUTES) {
+      expect(sanitized.attributes[forbidden]).toBeUndefined();
+    }
+
+    const replayCase = getGoldenCase("replay_isolation_sp_mode_and_resource_variants");
+    const replayTrace = parseTempoTraceResponse("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", replayCase.otlp);
+    expect(replayTrace.spans).toHaveLength(2);
+    for (const span of replayTrace.spans) {
+      expect(isObservationVisible(span)).toBe(false);
+    }
+  });
+});

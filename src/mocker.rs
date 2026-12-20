@@ -5,6 +5,10 @@ use crate::domain::{
     EntryCapture, MockStub, PolicyKind, ReplayPolicy, ServiceName, TargetPayload, TestCase,
     TestCasePayload, TestCaseSource, UnrecordedDependencyDetail, WorkspaceId,
 };
+use crate::payload_resolver::{
+    coalesce_http_body_spans as resolve_and_coalesce_http_body_spans,
+    filter_headers_for_replay_entry, resolve_span_payloads, PayloadSourceKind,
+};
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use dashmap::DashMap;
@@ -846,54 +850,11 @@ pub struct PromoteTraceInput {
     pub service_override: Option<ServiceName>,
 }
 
-/// Coalesce OBI `http_body` child spans and surface `input`/`output` fields onto `http_request_body`
-/// / `http_response_body` before calling [`promote_trace_spans_to_test_case`].
+/// Coalesce OBI `http_body` child spans using the centralized `softprobe.telemetry.v1` payload
+/// resolver while preserving canonical plaintext strings opaquely and honoring 4-way suppression
+/// and omission precedence (§2, §5.3.4, G12).
 pub fn prepare_trace_spans_for_promotion(spans: Vec<Value>) -> Vec<Value> {
-    let mut coalesced = crate::blackbox_mcp::tools::coalesce_http_body_spans(spans);
-    for sp in &mut coalesced {
-        let Some(obj) = sp.as_object_mut() else {
-            continue;
-        };
-        let existing_req = obj
-            .get("http_request_body")
-            .and_then(Value::as_str)
-            .map(crate::blackbox_mcp::semantic_actions::strip_sp_json_prefix)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        if let Some(cleaned) = existing_req {
-            obj.insert("http_request_body".to_string(), Value::String(cleaned));
-        } else if let Some(input_val) = obj.get("input").filter(|v| !v.is_null()).cloned() {
-            let s = match input_val {
-                Value::String(s) => {
-                    crate::blackbox_mcp::semantic_actions::strip_sp_json_prefix(&s).to_string()
-                }
-                other => other.to_string(),
-            };
-            if !s.is_empty() {
-                obj.insert("http_request_body".to_string(), Value::String(s));
-            }
-        }
-        let existing_resp = obj
-            .get("http_response_body")
-            .and_then(Value::as_str)
-            .map(crate::blackbox_mcp::semantic_actions::strip_sp_json_prefix)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        if let Some(cleaned) = existing_resp {
-            obj.insert("http_response_body".to_string(), Value::String(cleaned));
-        } else if let Some(output_val) = obj.get("output").filter(|v| !v.is_null()).cloned() {
-            let s = match output_val {
-                Value::String(s) => {
-                    crate::blackbox_mcp::semantic_actions::strip_sp_json_prefix(&s).to_string()
-                }
-                other => other.to_string(),
-            };
-            if !s.is_empty() {
-                obj.insert("http_response_body".to_string(), Value::String(s));
-            }
-        }
-    }
-    coalesced
+    resolve_and_coalesce_http_body_spans(spans)
 }
 
 fn normalized_span_kind(
@@ -1071,6 +1032,7 @@ fn extract_entry_capture(
     span: &Value,
     attrs: Option<&serde_json::Map<String, Value>>,
 ) -> EntryCapture {
+    let resolved = resolve_span_payloads(span);
     let sp_req = attrs
         .and_then(|m| m.get("sp_target_request_json"))
         .and_then(Value::as_str)
@@ -1153,60 +1115,24 @@ fn extract_entry_capture(
         })
         .unwrap_or_else(|| "/".to_string());
 
-    let request_body = span
-        .get("http_request_body")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            span.get("input")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| {
-            attrs
-                .and_then(|m| m.get("http.request.body"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-        })
-        .map(str::to_string)
-        .or_else(|| sp_req.as_ref().and_then(|r| r.body.clone()))
-        .map(|s| crate::otlp_bridge::decode_servlet_request_body_for_replay(&s));
+    // §2 & §5.3.4: CanonicalEvent & PhysicalColumn plaintext strings are STRICTLY OPAQUE.
+    // Legacy Base64 Servlet decoding is permitted ONLY on LegacyMockerTarget!
+    let request_body = match (&resolved.request_body.value, resolved.request_body.source) {
+        (Some(raw), PayloadSourceKind::LegacyMockerTarget) => Some(
+            crate::otlp_bridge::decode_servlet_request_body_for_replay(raw),
+        ),
+        (Some(raw), _) => Some(raw.clone()),
+        (None, _) => None,
+    };
 
-    let mut headers = BTreeMap::new();
-    if let Some(raw_headers) = sp_req
-        .as_ref()
-        .and_then(|r| r.attributes.get("Headers"))
-        .or_else(|| attrs.and_then(|m| m.get("http.request.headers")))
-    {
-        let parsed_map = match raw_headers {
-            Value::Object(obj) => Some(obj.clone()),
-            Value::String(s) => serde_json::from_str::<serde_json::Map<String, Value>>(s).ok(),
-            _ => None,
-        };
-        if let Some(map) = parsed_map {
-            for (k, v) in map {
-                let lower = k.trim().to_ascii_lowercase();
-                if matches!(
-                    lower.as_str(),
-                    "host" | "content-length" | "traceparent" | "tracestate"
-                ) {
-                    continue;
-                }
-                if let Some(sv) = v.as_str().map(str::to_string).or_else(|| {
-                    v.as_array()
-                        .and_then(|a| a.first())
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                }) {
-                    headers.insert(lower, sv);
-                }
+    let mut headers = filter_headers_for_replay_entry(&resolved.request_headers_map);
+    if !resolved.request_headers.state.is_suppressed_or_omitted() {
+        if let Some(ref b) = request_body {
+            let tb = b.trim();
+            if (tb.starts_with('{') || tb.starts_with('[')) && !headers.contains_key("content-type")
+            {
+                headers.insert("content-type".to_string(), "application/json".to_string());
             }
-        }
-    }
-    if let Some(ref b) = request_body {
-        let tb = b.trim();
-        if (tb.starts_with('{') || tb.starts_with('[')) && !headers.contains_key("content-type") {
-            headers.insert("content-type".to_string(), "application/json".to_string());
         }
     }
 
@@ -1240,23 +1166,8 @@ fn extract_entry_capture(
         .map(|code| code as u16)
         .unwrap_or(200);
 
-    let recorded_body = span
-        .get("http_response_body")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            span.get("output")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| {
-            attrs
-                .and_then(|m| m.get("http.response.body"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-        })
-        .map(str::to_string)
-        .or_else(|| sp_resp.as_ref().and_then(|r| r.body.clone()));
+    let recorded_body = resolved.response_body.value.clone();
+    let recorded_headers = filter_headers_for_replay_entry(&resolved.response_headers_map);
 
     let segment_id = attrs
         .and_then(|m| m.get("sp_segment_id"))
@@ -1264,15 +1175,22 @@ fn extract_entry_capture(
         .or_else(|| span.get("span_id").and_then(Value::as_str))
         .map(str::to_string);
 
+    let payload_capture = if resolved.is_http_lossless() {
+        None
+    } else {
+        Some(resolved.http_capture_meta())
+    };
+
     EntryCapture {
         method,
         path,
         headers,
         request_body,
         recorded_status,
-        recorded_headers: BTreeMap::new(),
+        recorded_headers,
         recorded_body,
         segment_id,
+        payload_capture,
     }
 }
 
@@ -1290,7 +1208,22 @@ fn extract_mock_stub(
         return None;
     }
 
-    let category = sp_category.unwrap_or("HttpClient").to_string();
+    let resolved = resolve_span_payloads(span);
+    let category = sp_category.map(str::to_string).unwrap_or_else(|| {
+        if attrs.is_some_and(|m| m.contains_key("db.system.name") || m.contains_key("db.system")) {
+            let db_sys = attrs
+                .and_then(|m| m.get("db.system.name").or_else(|| m.get("db.system")))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if db_sys.eq_ignore_ascii_case("redis") {
+                "Redis".to_string()
+            } else {
+                "Database".to_string()
+            }
+        } else {
+            "HttpClient".to_string()
+        }
+    });
     let operation_name = attrs
         .and_then(|m| m.get("sp_operation_name"))
         .and_then(Value::as_str)
@@ -1315,100 +1248,120 @@ fn extract_mock_stub(
         .or_else(|| span.get("name").and_then(Value::as_str).map(str::to_string))
         .unwrap_or_else(|| "unknown".to_string());
 
-    let target_request = attrs
-        .and_then(|m| m.get("sp_target_request_json"))
-        .and_then(Value::as_str)
-        .and_then(|s| serde_json::from_str::<TargetPayload>(s).ok())
-        .unwrap_or_else(|| {
-            let mut req_attrs = BTreeMap::new();
-            if let Some(method) = span
-                .get("http_request_method")
-                .and_then(Value::as_str)
-                .or_else(|| {
-                    attrs
-                        .and_then(|m| {
-                            m.get("http.request.method")
-                                .or_else(|| m.get("http.method"))
-                        })
-                        .and_then(Value::as_str)
-                })
-            {
-                req_attrs.insert("HttpMethod".to_string(), json!(method));
-            }
-            let body = span
-                .get("http_request_body")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    span.get("input")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                })
-                .or_else(|| {
-                    attrs
-                        .and_then(|m| m.get("http.request.body"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                })
-                .map(str::to_string);
-            TargetPayload {
-                body,
-                attributes: req_attrs,
-                payload_type: Some("java.lang.String".to_string()),
+    let use_legacy_req_target = resolved.request_body.source
+        == PayloadSourceKind::LegacyMockerTarget
+        && !resolved.request_body.state.is_suppressed_or_omitted()
+        && !resolved.request_headers.state.is_suppressed_or_omitted();
+    let target_request = if use_legacy_req_target {
+        attrs
+            .and_then(|m| m.get("sp_target_request_json"))
+            .and_then(Value::as_str)
+            .and_then(|s| serde_json::from_str::<TargetPayload>(s).ok())
+    } else {
+        None
+    }
+    .unwrap_or_else(|| {
+        let mut req_attrs = BTreeMap::new();
+        if let Some(method) = span
+            .get("http_request_method")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                attrs
+                    .and_then(|m| {
+                        m.get("http.request.method")
+                            .or_else(|| m.get("http.method"))
+                    })
+                    .and_then(Value::as_str)
+            })
+        {
+            req_attrs.insert("HttpMethod".to_string(), json!(method));
+        }
+        if !resolved.request_headers_map.is_empty() {
+            req_attrs.insert(
+                "Headers".to_string(),
+                serde_json::to_value(&resolved.request_headers_map).unwrap_or_else(|_| json!({})),
+            );
+        }
+        let body = resolved.request_body.value.clone().or_else(|| {
+            if !resolved.request_body.state.is_suppressed_or_omitted() {
+                resolved
+                    .db_query
+                    .value
+                    .clone()
+                    .or_else(|| resolved.rpc_request_body.value.clone())
+            } else {
+                None
             }
         });
+        TargetPayload {
+            body,
+            attributes: req_attrs,
+            payload_type: Some("java.lang.String".to_string()),
+        }
+    });
 
-    let target_response = attrs
-        .and_then(|m| m.get("sp_target_response_json"))
-        .and_then(Value::as_str)
-        .and_then(|s| serde_json::from_str::<TargetPayload>(s).ok())
-        .unwrap_or_else(|| {
-            let mut resp_attrs = BTreeMap::new();
-            if let Some(status) = span
-                .get("http_response_status_code")
-                .and_then(Value::as_u64)
-                .or_else(|| {
-                    attrs
-                        .and_then(|m| {
-                            m.get("http.response.status_code")
-                                .or_else(|| m.get("http.status_code"))
-                        })
-                        .and_then(|v| {
-                            v.as_u64()
-                                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                        })
-                })
-            {
-                resp_attrs.insert("httpStatus".to_string(), json!(status));
-            }
-            let body = span
-                .get("http_response_body")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    span.get("output")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                })
-                .or_else(|| {
-                    attrs
-                        .and_then(|m| m.get("http.response.body"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                })
-                .map(str::to_string);
-            TargetPayload {
-                body,
-                attributes: resp_attrs,
-                payload_type: Some("java.lang.String".to_string()),
+    let use_legacy_resp_target = resolved.response_body.source
+        == PayloadSourceKind::LegacyMockerTarget
+        && !resolved.response_body.state.is_suppressed_or_omitted()
+        && !resolved.response_headers.state.is_suppressed_or_omitted();
+    let target_response = if use_legacy_resp_target {
+        attrs
+            .and_then(|m| m.get("sp_target_response_json"))
+            .and_then(Value::as_str)
+            .and_then(|s| serde_json::from_str::<TargetPayload>(s).ok())
+    } else {
+        None
+    }
+    .unwrap_or_else(|| {
+        let mut resp_attrs = BTreeMap::new();
+        if let Some(status) = span
+            .get("http_response_status_code")
+            .and_then(Value::as_u64)
+            .or_else(|| {
+                attrs
+                    .and_then(|m| {
+                        m.get("http.response.status_code")
+                            .or_else(|| m.get("http.status_code"))
+                    })
+                    .and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                    })
+            })
+        {
+            resp_attrs.insert("httpStatus".to_string(), json!(status));
+        }
+        if !resolved.response_headers_map.is_empty() {
+            resp_attrs.insert(
+                "Headers".to_string(),
+                serde_json::to_value(&resolved.response_headers_map).unwrap_or_else(|_| json!({})),
+            );
+        }
+        let body = resolved.response_body.value.clone().or_else(|| {
+            if !resolved.response_body.state.is_suppressed_or_omitted() {
+                resolved.rpc_response_body.value.clone()
+            } else {
+                None
             }
         });
+        TargetPayload {
+            body,
+            attributes: resp_attrs,
+            payload_type: Some("java.lang.String".to_string()),
+        }
+    });
 
     let stub_id = span
         .get("span_id")
         .and_then(Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| format!("stub-{sequence}"));
+
+    let payload_capture = if resolved.is_http_lossless() {
+        None
+    } else {
+        Some(resolved.http_capture_meta())
+    };
 
     Some(MockStub {
         id: stub_id,
@@ -1417,6 +1370,7 @@ fn extract_mock_stub(
         sequence,
         target_request,
         target_response,
+        payload_capture,
     })
 }
 
@@ -1446,6 +1400,7 @@ mod tests {
                     body: Some(r#"{"offer":"WS-A-1"}"#.to_string()),
                     ..Default::default()
                 },
+                payload_capture: None,
             },
             MockStub {
                 id: "s2".to_string(),
@@ -1460,6 +1415,7 @@ mod tests {
                     body: Some(r#"{"offer":"WS-A-2"}"#.to_string()),
                     ..Default::default()
                 },
+                payload_capture: None,
             },
         ];
         let stubs_b = vec![MockStub {
@@ -1475,6 +1431,7 @@ mod tests {
                 body: Some(r#"{"offer":"WS-B-ONLY"}"#.to_string()),
                 ..Default::default()
             },
+            payload_capture: None,
         }];
 
         store.register_session(RegisterReplaySessionInput {
@@ -1585,6 +1542,7 @@ mod tests {
                         body: Some(r#"[{"id":"ORD-1","seats":2}]"#.to_string()),
                         ..Default::default()
                     },
+                    payload_capture: None,
                 },
                 MockStub {
                     id: "redis-1".to_string(),
@@ -1599,6 +1557,7 @@ mod tests {
                         body: Some(r#"["1200","950"]"#.to_string()),
                         ..Default::default()
                     },
+                    payload_capture: None,
                 },
             ],
             policies: &[],
@@ -1656,5 +1615,282 @@ mod tests {
 
         let eigen = compute_eigen_map(&json!({"a": {"x": 1}, "b": [true, true]}));
         assert_eq!(eigen.values().sum::<i64>(), 3);
+    }
+
+    #[test]
+    fn g12_canonical_http_event_trace_promotes_headers_bodies_and_opaque_literals() {
+        let trace_spans = vec![
+            json!({
+                "span_id": "1111111111111111",
+                "name": "POST /api/opaque",
+                "span_kind": "SERVER",
+                "attributes": {
+                    "http.request.method": "POST",
+                    "url.path": "/api/opaque",
+                    "http.response.status_code": 200
+                },
+                "events": [
+                    {
+                        "name": "http.request",
+                        "attributes": {
+                            "http.request.body": "SGVsbG8=",
+                            "http.request.headers": "{\"Content-Type\":\"text/plain\",\"X-Req\":\"one\"}"
+                        }
+                    },
+                    {
+                        "name": "http.response",
+                        "attributes": {
+                            "http.response.body": "  sp.json:hello  ",
+                            "http.response.headers": "{\"Content-Type\":\"text/plain\",\"X-Resp\":\"two\"}"
+                        }
+                    }
+                ]
+            }),
+            json!({
+                "span_id": "2222222222222222",
+                "parent_span_id": "1111111111111111",
+                "name": "POST https://downstream.internal/check",
+                "span_kind": "CLIENT",
+                "attributes": {
+                    "http.request.method": "POST",
+                    "url.full": "https://downstream.internal/check",
+                    "http.response.status_code": 201
+                },
+                "events": [
+                    {
+                        "name": "http.request",
+                        "attributes": {
+                            "http.request.body": "sp-json:hello",
+                            "http.request.headers": "{\"X-Trace\":\"abc\"}"
+                        }
+                    },
+                    {
+                        "name": "http.response",
+                        "attributes": {
+                            "http.response.body": "",
+                            "http.response.headers": "{\"X-Downstream\":\"ok\"}"
+                        }
+                    }
+                ]
+            }),
+        ];
+
+        let prepared = prepare_trace_spans_for_promotion(trace_spans);
+        assert_eq!(prepared.len(), 2);
+
+        let entry = extract_entry_capture(
+            &prepared[0],
+            prepared[0].get("attributes").and_then(Value::as_object),
+        );
+        assert_eq!(entry.request_body.as_deref(), Some("SGVsbG8="));
+        assert_eq!(entry.recorded_body.as_deref(), Some("  sp.json:hello  "));
+        assert_eq!(
+            entry.headers.get("content-type").map(String::as_str),
+            Some("text/plain")
+        );
+        assert_eq!(entry.headers.get("x-req").map(String::as_str), Some("one"));
+        assert_eq!(
+            entry.recorded_headers.get("x-resp").map(String::as_str),
+            Some("two")
+        );
+        assert!(
+            entry.payload_capture.is_none(),
+            "lossless canonical capture should not mark payload_capture warning"
+        );
+
+        let stub = extract_mock_stub(
+            &prepared[1],
+            prepared[1].get("attributes").and_then(Value::as_object),
+            1,
+        )
+        .expect("outbound HTTP client mock stub");
+        assert_eq!(stub.category, "HttpClient");
+        assert_eq!(stub.target_request.body.as_deref(), Some("sp-json:hello"));
+        assert_eq!(stub.target_response.body.as_deref(), Some(""));
+        assert_eq!(
+            stub.target_request
+                .attributes
+                .get("Headers")
+                .and_then(|v| v.get("x-trace"))
+                .and_then(Value::as_str),
+            Some("abc")
+        );
+        assert_eq!(
+            stub.target_response
+                .attributes
+                .get("Headers")
+                .and_then(|v| v.get("x-downstream"))
+                .and_then(Value::as_str),
+            Some("ok")
+        );
+    }
+
+    #[test]
+    fn g12_four_way_suppression_omission_and_imperfect_capture_metadata() {
+        // Case A: binary omitted request body + budget_exceeded response headers + helper leak + sp_target leak
+        let spans = vec![
+            json!({
+                "span_id": "aaaa111111111111",
+                "name": "POST /upload",
+                "span_kind": "SERVER",
+                "attributes": {
+                    "http.request.method": "POST",
+                    "url.path": "/upload",
+                    "http.response.status_code": 200,
+                    "http.request.body": "ATTR_LEAK_MUST_BE_BLOCKED",
+                    "sp_target_request_json": "{\"body\":\"TARGET_LEAK\"}",
+                    "http.response.headers": "{\"x-leak\":\"blocked\"}"
+                },
+                "events": [
+                    {
+                        "name": "http.request",
+                        "attributes": {
+                            "payload.omitted_reason": "binary",
+                            "http.request.headers": "{\"content-type\":\"application/octet-stream\"}"
+                        }
+                    },
+                    {
+                        "name": "http.response",
+                        "attributes": {
+                            "http.response.body": "{\"ok\":true}",
+                            "payload.headers.omitted_reason": "budget_exceeded",
+                            "payload.truncated": true
+                        }
+                    }
+                ]
+            }),
+            json!({
+                "span_id": "bbbb222222222222",
+                "parent_span_id": "aaaa111111111111",
+                "name": "softprobe.http.body.capture",
+                "span_type": "http_body",
+                "attributes": {
+                    "http.request.body.content": "HELPER_LEAK_MUST_BE_BLOCKED",
+                    "http.response.headers": "{\"x-helper-leak\":\"blocked\"}"
+                }
+            }),
+        ];
+
+        let prepared = prepare_trace_spans_for_promotion(spans);
+        assert_eq!(prepared.len(), 1);
+        let entry = extract_entry_capture(
+            &prepared[0],
+            prepared[0].get("attributes").and_then(Value::as_object),
+        );
+        assert_eq!(entry.request_body, None);
+        assert_eq!(
+            entry.headers.get("content-type").map(String::as_str),
+            Some("application/octet-stream")
+        );
+        assert_eq!(entry.recorded_body.as_deref(), Some("{\"ok\":true}"));
+        assert!(entry.recorded_headers.is_empty());
+        let meta = entry
+            .payload_capture
+            .expect("omitted/truncated capture must emit payload_capture metadata");
+        assert!(
+            !meta.lossless,
+            "omitted/truncated capture must NEVER impersonate a lossless replay case"
+        );
+        assert_eq!(
+            meta.request_body,
+            crate::payload_resolver::PayloadFieldState::Omitted {
+                reason: "binary".to_string()
+            }
+        );
+        assert_eq!(
+            meta.response_body,
+            crate::payload_resolver::PayloadFieldState::Truncated
+        );
+        assert_eq!(
+            meta.response_headers,
+            crate::payload_resolver::PayloadFieldState::Omitted {
+                reason: "budget_exceeded".to_string()
+            }
+        );
+
+        // Case B: payload.capture=policy_suppressed suppresses ALL 4 fields (bodies AND headers, §4.1.A)
+        let suppressed_span = json!({
+            "span_id": "cccc333333333333",
+            "name": "POST /secret",
+            "span_kind": "SERVER",
+            "attributes": {
+                "http.request.method": "POST",
+                "url.path": "/secret",
+                "http.response.status_code": 200,
+                "payload.capture": "policy_suppressed",
+                "sp.http.request.body": "SECRET_ATTR",
+                "http.request.headers": "{\"authorization\":\"Bearer secret\"}"
+            },
+            "events": [
+                {
+                    "name": "http.request",
+                    "attributes": {
+                        "http.request.body": "SECRET_EVENT",
+                        "http.request.headers": "{\"authorization\":\"Bearer event-secret\"}"
+                    }
+                }
+            ]
+        });
+        let suppressed_entry = extract_entry_capture(
+            &suppressed_span,
+            suppressed_span.get("attributes").and_then(Value::as_object),
+        );
+        assert_eq!(suppressed_entry.request_body, None);
+        assert_eq!(suppressed_entry.recorded_body, None);
+        assert!(suppressed_entry.headers.is_empty());
+        assert!(suppressed_entry.recorded_headers.is_empty());
+        let smeta = suppressed_entry
+            .payload_capture
+            .expect("suppressed capture metadata");
+        assert!(!smeta.lossless);
+        assert_eq!(
+            smeta.request_body,
+            crate::payload_resolver::PayloadFieldState::PolicySuppressed
+        );
+        assert_eq!(
+            smeta.request_headers,
+            crate::payload_resolver::PayloadFieldState::PolicySuppressed
+        );
+
+        // Case C: payload.headers.capture=disabled suppresses ONLY headers while preserving canonical body
+        let headers_disabled_span = json!({
+            "span_id": "dddd444444444444",
+            "name": "POST /no-headers",
+            "span_kind": "SERVER",
+            "attributes": {
+                "http.request.method": "POST",
+                "url.path": "/no-headers",
+                "http.response.status_code": 200,
+                "payload.headers.capture": "disabled",
+                "http.request.headers": "{\"authorization\":\"Bearer secret\"}"
+            },
+            "events": [
+                {
+                    "name": "http.request",
+                    "attributes": {
+                        "http.request.body": "{\"keep\":\"me\"}",
+                        "http.request.headers": "{\"x-blocked\":\"nope\"}"
+                    }
+                }
+            ]
+        });
+        let hd_entry = extract_entry_capture(
+            &headers_disabled_span,
+            headers_disabled_span
+                .get("attributes")
+                .and_then(Value::as_object),
+        );
+        assert_eq!(hd_entry.request_body.as_deref(), Some("{\"keep\":\"me\"}"));
+        assert!(hd_entry.headers.is_empty());
+        let hd_meta = hd_entry.payload_capture.expect("headers disabled metadata");
+        assert!(!hd_meta.lossless);
+        assert_eq!(
+            hd_meta.request_body,
+            crate::payload_resolver::PayloadFieldState::Present
+        );
+        assert_eq!(
+            hd_meta.request_headers,
+            crate::payload_resolver::PayloadFieldState::Disabled
+        );
     }
 }

@@ -1,3 +1,4 @@
+use crate::payload_resolver::{parse_json_attr_map, resolve_span_payloads};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -21,6 +22,8 @@ const SENSITIVE_KEYS: &[&str] = &[
     "ssn",
 ];
 
+/// Legacy helper for non-canonical structured UI action attributes only.
+/// Canonical telemetry payloads are strictly opaque (§2) and MUST use [`crate::payload_resolver`].
 pub fn strip_sp_json_prefix(raw: &str) -> &str {
     let t = raw.trim();
     t.strip_prefix("sp-json:")
@@ -29,39 +32,7 @@ pub fn strip_sp_json_prefix(raw: &str) -> &str {
 }
 
 pub fn parse_attr_map(span: &Value) -> HashMap<String, Value> {
-    let mut map = HashMap::new();
-    let Some(attrs) = span.get("attributes") else {
-        return map;
-    };
-    if let Some(obj) = attrs.as_object() {
-        for (k, v) in obj {
-            map.insert(k.clone(), v.clone());
-        }
-        return map;
-    }
-    if let Some(arr) = attrs.as_array() {
-        for entry in arr {
-            let Some(k) = entry.get("key").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(val) = entry.get("value") else {
-                continue;
-            };
-            let normalized = if let Some(s) = val.get("stringValue") {
-                s.clone()
-            } else if let Some(b) = val.get("boolValue") {
-                b.clone()
-            } else if let Some(i) = val.get("intValue") {
-                i.clone()
-            } else if let Some(d) = val.get("doubleValue") {
-                d.clone()
-            } else {
-                val.clone()
-            };
-            map.insert(k.to_string(), normalized);
-        }
-    }
-    map
+    parse_json_attr_map(span.get("attributes"))
 }
 
 fn attr_str(attrs: &HashMap<String, Value>, keys: &[&str]) -> Option<String> {
@@ -134,7 +105,10 @@ fn span_end_ms(span: &Value, start_ms: i64) -> i64 {
 }
 
 fn parse_action_json(raw: &str) -> Option<Value> {
-    let trimmed = strip_sp_json_prefix(raw.trim());
+    if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+        return Some(parsed);
+    }
+    let trimmed = strip_sp_json_prefix(raw);
     serde_json::from_str::<Value>(trimmed).ok()
 }
 
@@ -332,6 +306,16 @@ pub fn infer_semantic_actions_from_spans(
             continue;
         }
 
+        let resolved = resolve_span_payloads(span);
+        let mut http_obj = json!({ "method": method, "url": url_str });
+        if let Some(obj) = http_obj.as_object_mut() {
+            if !resolved.is_http_lossless() {
+                obj.insert(
+                    "payloadCapture".to_string(),
+                    serde_json::to_value(resolved.http_capture_meta()).unwrap_or(Value::Null),
+                );
+            }
+        }
         unmatched.push((
             st_ms,
             json!({
@@ -339,7 +323,7 @@ pub fn infer_semantic_actions_from_spans(
                 "source": "inferred_browser_http",
                 "startedAt": ms_to_iso(st_ms),
                 "endedAt": ms_to_iso(en_ms),
-                "http": { "method": method, "url": url_str },
+                "http": http_obj,
                 "causedTraceIds": [tid],
             }),
         ));

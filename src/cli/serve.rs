@@ -60,8 +60,10 @@ pub fn resolve_serve_config(mut config: Config) -> Config {
 pub async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
     let server_roles = resolve_serve_roles(&args)?;
     info!(
-        "Starting blackbox/softprobe-server v{} (roles={server_roles})",
-        env!("CARGO_PKG_VERSION")
+        embedded_thelake_sha = crate::EMBEDDED_THELAKE_SHA,
+        "Starting blackbox/softprobe-server v{} (roles={server_roles}, embedded_thelake_sha={})",
+        env!("CARGO_PKG_VERSION"),
+        crate::EMBEDDED_THELAKE_SHA
     );
 
     let config = Arc::new(resolve_serve_config(Config::load()?));

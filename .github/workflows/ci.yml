@@ -12,6 +12,20 @@ permissions:
   contents: read
 
 jobs:
+  manifest-check:
+    name: Promotion manifest & protocol v1 golden fixtures
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify promotion manifest byte-identity
+        run: |
+          python3 scripts/merge_telemetry_manifests.py --self-test
+          python3 scripts/merge_telemetry_manifests.py --check
+      - name: Verify protocol v1 golden fixtures
+        run: python3 docs/protocol-v1-golden/verify_golden_fixtures.py
+
   helm:
     name: Blackbox Helm chart
     runs-on: ubuntu-24.04

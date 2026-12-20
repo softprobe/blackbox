@@ -13,6 +13,7 @@ import {
   isWorkspaceUuid,
   verifySoftprobeAssertion,
 } from "./assertionAuth";
+import { CANONICAL_EVENTS, normalizeSpanPayloads } from "./payloadNormalizer";
 
 export type ThelakeProxyEnv = {
   THELAKE_URL?: string;
@@ -56,6 +57,12 @@ export function isSoftprobeApiKeyReadRequest(method: string, upstreamPath: strin
   );
 }
 
+type FixtureSpanEvent = {
+  name: string;
+  timeNs: string;
+  attributes: Array<{ key: string; stringValue?: string; intValue?: string }>;
+};
+
 type FixtureSpan = {
   spanHex: string;
   parentHex: string;
@@ -68,6 +75,7 @@ type FixtureSpan = {
   statusCode: number;
   statusMessage?: string;
   attributes: Array<{ key: string; stringValue?: string; intValue?: string }>;
+  events?: FixtureSpanEvent[];
 };
 
 type FixtureTrace = {
@@ -228,13 +236,39 @@ const DEV_TEMPO_TRACES: readonly FixtureTrace[] = [
           { key: "sp.agent.id", stringValue: "travel-ota" },
           { key: "agent.name", stringValue: "Travel OTA" },
           { key: "sp.agent.name", stringValue: "Travel OTA" },
+        ],
+        events: [
           {
-            key: "http.request.body.content",
-            stringValue: JSON.stringify({ origin: "SFO", destination: "NRT", cabin: "ECONOMY" }),
+            name: CANONICAL_EVENTS.httpRequest.name,
+            timeNs: "1731617940001000000",
+            attributes: [
+              {
+                key: CANONICAL_EVENTS.httpRequest.bodyKey,
+                stringValue: JSON.stringify({
+                  origin: "SFO",
+                  destination: "NRT",
+                  cabin: "ECONOMY",
+                }),
+              },
+              {
+                key: CANONICAL_EVENTS.httpRequest.headersKey,
+                stringValue: JSON.stringify({ "content-type": "application/json" }),
+              },
+            ],
           },
           {
-            key: "http.response.body.content",
-            stringValue: JSON.stringify({ quoteId: "QT-882", totalUsd: 842 }),
+            name: CANONICAL_EVENTS.httpResponse.name,
+            timeNs: "1731617940067000000",
+            attributes: [
+              {
+                key: CANONICAL_EVENTS.httpResponse.bodyKey,
+                stringValue: JSON.stringify({ quoteId: "QT-882", totalUsd: 842 }),
+              },
+              {
+                key: CANONICAL_EVENTS.httpResponse.headersKey,
+                stringValue: JSON.stringify({ "content-type": "application/json" }),
+              },
+            ],
           },
         ],
       },
@@ -333,6 +367,24 @@ function buildFixtureTempoSearch(url: URL) {
     ) {
       return false;
     }
+    const reqBodyMatch = /\.http\.request\.body\s*=~\s*"([^"]+)"/.exec(q);
+    if (reqBodyMatch?.[1]) {
+      const re = new RegExp(reqBodyMatch[1]);
+      const matched = t.spans.some((s) => {
+        const attrs = Object.fromEntries(
+          s.attributes.map((a) => [a.key, a.intValue ?? a.stringValue ?? ""]),
+        );
+        const events = (s.events ?? []).map((ev) => ({
+          name: ev.name,
+          attributes: Object.fromEntries(
+            ev.attributes.map((a) => [a.key, a.intValue ?? a.stringValue ?? ""]),
+          ),
+        }));
+        const body = normalizeSpanPayloads({ attributes: attrs, events }).http.requestBody.value;
+        return body !== null && re.test(body);
+      });
+      if (!matched) return false;
+    }
     return true;
   }).slice(0, limit);
 
@@ -409,6 +461,21 @@ function buildFixtureTempoTrace(traceId: string, v2: boolean) {
             key: a.key,
             value: a.intValue !== undefined ? { intValue: a.intValue } : { stringValue: a.stringValue ?? "" },
           })),
+          ...(s.events && s.events.length > 0
+            ? {
+                events: s.events.map((ev) => ({
+                  name: ev.name,
+                  timeUnixNano: ev.timeNs,
+                  attributes: ev.attributes.map((a) => ({
+                    key: a.key,
+                    value:
+                      a.intValue !== undefined
+                        ? { intValue: a.intValue }
+                        : { stringValue: a.stringValue ?? "" },
+                  })),
+                })),
+              }
+            : {}),
         })),
       },
     ],

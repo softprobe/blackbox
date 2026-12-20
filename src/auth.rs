@@ -1,14 +1,16 @@
 //! Workspace identity extraction, guest JWT helpers, and Cloud vs Local auth enforcement.
 
+use crate::crypto::{verify_jwt_hs256, JwtAudience};
 use crate::domain::WorkspaceId;
 use crate::gateway::middleware::{extract_bearer_token, GatewayIdentity};
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use base64::{
     engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
     Engine as _,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use softprobe_runtime::authn::WorkspaceAuth;
@@ -497,6 +499,247 @@ where
             state.gateway_app_state(),
         )
         .await
+    }
+}
+
+/// Capability required on `X-Softprobe-Assertion` tokens authorizing `/v1/traces/recording` (§1.2, §5.3.2).
+pub const RECORDING_INGEST_CAPABILITY: &str = "recording:ingest";
+
+/// Verified caller identity authorized exclusively for `/v1/traces/recording` (`IngestProvenance::AuthorizedRecording`).
+#[derive(Debug, Clone)]
+pub struct RecordingIngestWorkspace {
+    pub workspace_id: WorkspaceId,
+    pub workspace_auth: WorkspaceAuth,
+}
+
+#[derive(Debug, Deserialize)]
+struct RecordingAssertionClaims {
+    iss: String,
+    aud: JwtAudience,
+    sub: String,
+    workspace_id: String,
+    #[serde(default)]
+    capabilities: Option<Vec<String>>,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    agent_name: Option<String>,
+}
+
+fn verify_recording_assertion_token(
+    token: &str,
+    secrets: &[&str],
+) -> Result<RecordingIngestWorkspace, StatusCode> {
+    let now = chrono::Utc::now().timestamp();
+    let mut verified_claims: Option<RecordingAssertionClaims> = None;
+    for &secret in secrets {
+        let s = secret.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if let Ok(claims) = verify_jwt_hs256::<RecordingAssertionClaims>(token, s, now) {
+            verified_claims = Some(claims);
+            break;
+        }
+    }
+    let claims = verified_claims.ok_or(StatusCode::UNAUTHORIZED)?;
+
+    // Accept backend-minted (`iss = "sp-backend"`, `aud = "thelake"`) and edge-minted recording assertions.
+    let iss_ok = matches!(claims.iss.as_str(), "sp-backend" | "softprobe-edge");
+    let aud_ok = claims.aud.contains("thelake") || claims.aud.contains("sp-backend");
+    if !iss_ok || !aud_ok || claims.sub.trim().is_empty() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let has_recording_cap = claims
+        .capabilities
+        .as_ref()
+        .is_some_and(|caps| caps.iter().any(|c| c == RECORDING_INGEST_CAPABILITY));
+    if !has_recording_cap {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let workspace_id =
+        WorkspaceId::from_str(&claims.workspace_id).map_err(|_| StatusCode::FORBIDDEN)?;
+    let workspace_auth = WorkspaceAuth {
+        workspace_id: workspace_id.to_string(),
+        bucket_name: std::env::var("DATALAKE_BUCKET").unwrap_or_else(|_| "warehouse".to_string()),
+        dataset_id: "default".to_string(),
+        agent_id: claims
+            .agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        agent_name: claims
+            .agent_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    };
+    Ok(RecordingIngestWorkspace {
+        workspace_id,
+        workspace_auth,
+    })
+}
+
+fn recording_bearer_token_matches(presented: &str, configured: &str) -> bool {
+    let a = presented.trim().as_bytes();
+    let b = configured.trim().as_bytes();
+    if a.is_empty() || a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
+/// Fail-closed authenticator for `POST /v1/traces/recording` (§1.2, §5.3.2).
+///
+/// Strictly rejects:
+/// - missing credentials (even in Local mode!),
+/// - ordinary observation `spk_*` ingestion keys (HTTP 403),
+/// - assertions lacking the explicit `"recording:ingest"` capability (HTTP 403),
+/// - invalid/expired tokens or wrong recording bearer tokens (HTTP 401).
+pub fn resolve_recording_ingest_workspace_from_headers(
+    headers: &HeaderMap,
+    auth_config: &ArexAuthConfig,
+    gateway: Option<&crate::gateway::middleware::GatewayAppState>,
+) -> Result<RecordingIngestWorkspace, StatusCode> {
+    let env_rec_secret = std::env::var("SOFTPROBE_RECORDING_ASSERTION_SECRET")
+        .or_else(|_| std::env::var("RECORDING_ASSERTION_SECRET"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let cfg_rec_secret = gateway
+        .and_then(|gw| gw.gateway.config.recording_assertion_secret.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let gw_assertion_secret = gateway.and_then(|gw| gw.try_assertion_secret());
+    let env_assertion_secret = assertion_hmac_secret();
+
+    let mut assertion_secrets: Vec<&str> = Vec::new();
+    if let Some(s) = cfg_rec_secret {
+        assertion_secrets.push(s);
+    }
+    if let Some(ref s) = env_rec_secret {
+        if !assertion_secrets.contains(&s.as_str()) {
+            assertion_secrets.push(s.as_str());
+        }
+    }
+    // Only fall back to shared gateway assertion secret when no dedicated recording secret overrides it,
+    // or include it for mixed assertions signed with ASSERTION_HMAC_SECRET carrying `recording:ingest`.
+    if assertion_secrets.is_empty() {
+        if let Some(s) = gw_assertion_secret {
+            assertion_secrets.push(s);
+        }
+        if let Some(ref s) = env_assertion_secret {
+            if !assertion_secrets.contains(&s.as_str()) {
+                assertion_secrets.push(s.as_str());
+            }
+        }
+    }
+
+    let env_rec_token = std::env::var("SOFTPROBE_RECORDING_INGEST_TOKEN")
+        .or_else(|_| std::env::var("SP_THELAKE_RECORDING_BEARER_TOKEN"))
+        .or_else(|_| std::env::var("RECORDING_INGEST_TOKEN"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let configured_rec_token = gateway
+        .and_then(|gw| gw.gateway.config.recording_ingest_token.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(env_rec_token.as_deref());
+
+    let raw_assertion = headers
+        .get(ASSERTION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let raw_bearer = extract_bearer_token(headers);
+
+    if let Some(assertion) = raw_assertion {
+        let verified = verify_recording_assertion_token(assertion, &assertion_secrets)?;
+        // If caller ALSO presented an Authorization: Bearer header and a dedicated recording token
+        // is configured, verify it matches (never accept an observation spk_ token alongside).
+        if let Some(bearer) = raw_bearer.as_deref() {
+            if bearer.starts_with("spk_") {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            if let Some(expected_tok) = configured_rec_token {
+                if !recording_bearer_token_matches(bearer, expected_tok) {
+                    return Err(StatusCode::UNAUTHORIZED);
+                }
+            }
+        }
+        return Ok(verified);
+    }
+
+    let Some(bearer) = raw_bearer.as_deref() else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+
+    if bearer.starts_with("spk_") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    // Support recording-scoped assertion JWT passed as Authorization: Bearer <jwt>
+    if bearer.chars().filter(|c| *c == '.').count() == 2 {
+        match verify_recording_assertion_token(bearer, &assertion_secrets) {
+            Ok(verified) => return Ok(verified),
+            Err(StatusCode::FORBIDDEN) => return Err(StatusCode::FORBIDDEN),
+            Err(_) => {
+                // Fall through to dedicated recording bearer token check (in case opaque token has dots)
+            }
+        }
+    }
+
+    let Some(expected_tok) = configured_rec_token else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+    if !recording_bearer_token_matches(bearer, expected_tok) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
+    let ws_id = gateway
+        .and_then(|gw| gw.gateway.config.recording_workspace_id)
+        .or_else(|| {
+            std::env::var("SOFTPROBE_RECORDING_WORKSPACE_ID")
+                .ok()
+                .and_then(|s| WorkspaceId::from_str(&s).ok())
+        })
+        .or_else(|| {
+            if auth_config.mode == ArexAuthMode::Local {
+                Some(auth_config.local_workspace_id)
+            } else {
+                None
+            }
+        })
+        .ok_or(StatusCode::FORBIDDEN)?;
+
+    Ok(RecordingIngestWorkspace {
+        workspace_id: ws_id,
+        workspace_auth: local_workspace_auth(ws_id),
+    })
+}
+
+impl<S> FromRequestParts<S> for RecordingIngestWorkspace
+where
+    S: HasArexAuthConfig + Send + Sync,
+{
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let _ = parts.headers.get(header::AUTHORIZATION);
+        resolve_recording_ingest_workspace_from_headers(
+            &parts.headers,
+            state.arex_auth_config(),
+            state.gateway_app_state(),
+        )
     }
 }
 

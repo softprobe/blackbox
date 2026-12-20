@@ -254,7 +254,7 @@ async fn ext_ws_echo(ws: WebSocketUpgrade) -> impl IntoResponse {
     })
 }
 
-fn local_sqlite_config(temp: &TempDir) -> Config {
+fn local_ducklake_config(temp: &TempDir) -> Config {
     let data_dir = temp.path().join("data");
     std::fs::create_dir_all(&data_dir).expect("create data dir");
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -266,8 +266,16 @@ fn local_sqlite_config(temp: &TempDir) -> Config {
     } else {
         target_ext
     };
-    let mut cfg = Config::local_sqlite(temp.path().join("catalog.sqlite"), &data_dir);
+    let pg_dsn = std::env::var("AREX_TEST_DATABASE_URL").unwrap_or_else(|_| {
+        "host=127.0.0.1 port=5432 user=ducklake password=ducklake dbname=ducklake sslmode=disable"
+            .to_string()
+    });
+    let mut cfg = Config::default();
+    cfg.ducklake.metadata_path = pg_dsn;
+    cfg.ducklake.metadata_schema = format!("ext_host_{}", uuid::Uuid::new_v4().simple());
+    cfg.ducklake.data_path = format!("{}/", data_dir.to_string_lossy());
     cfg.ducklake.extension_path = ext_path.to_string_lossy().into_owned();
+    cfg.query.cache_dir = Some(temp.path().join("cache").to_string_lossy().into_owned());
     cfg.ingest.flush_interval_seconds = 0;
     cfg.maintenance.enabled = false;
     cfg.maintenance.metadata_enabled = false;
@@ -414,7 +422,7 @@ async fn extension_host_http_uds_ws_mcp_rbac_hybrid_mocker_and_async_span_hook()
     .await;
 
     let ws_id = WorkspaceId::from_str(DEFAULT_LOCAL_WORKSPACE_UUID).unwrap();
-    let cfg = Arc::new(local_sqlite_config(&temp));
+    let cfg = Arc::new(local_ducklake_config(&temp));
     let cases_dir = temp.path().join("local-cases");
     std::fs::create_dir_all(&cases_dir).unwrap();
     let auth_cfg = ArexAuthConfig::local_with(ws_id).with_local_cases_dir(&cases_dir);
@@ -795,7 +803,7 @@ async fn extension_host_http_uds_ws_mcp_rbac_hybrid_mocker_and_async_span_hook()
     .await
     .unwrap();
     let (cloud_app, _, _) = create_unified_app_with_extensions(
-        Arc::new(local_sqlite_config(&TempDir::new().unwrap())),
+        Arc::new(local_ducklake_config(&TempDir::new().unwrap())),
         None,
         ArexAuthConfig::cloud_default(),
         Some(cloud_gw_state),

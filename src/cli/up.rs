@@ -10,9 +10,19 @@ use crate::routes::{
 };
 use anyhow::Context;
 use clap::Args;
+use opentelemetry_proto::tonic::collector::trace::v1::trace_service_server::{
+    TraceService, TraceServiceServer,
+};
+use opentelemetry_proto::tonic::collector::trace::v1::{
+    ExportTraceServiceRequest, ExportTraceServiceResponse,
+};
+use prost::Message;
+use softprobe_runtime::api::ingest::process_traces_with_baggage;
+use softprobe_runtime::api::AppState;
+use softprobe_runtime::authn::WorkspaceAuth;
 use softprobe_runtime::compaction::scheduler::start_maintenance_scheduler_for_roles;
 use softprobe_runtime::config::Config;
-use softprobe_runtime::grpc_otlp;
+use softprobe_runtime::payload_policy::IngestProvenance;
 use softprobe_runtime::session_summary::start_session_summary_reducer;
 use std::collections::HashSet;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -20,6 +30,9 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 use tokio::task::JoinSet;
+use tokio_stream::wrappers::TcpListenerStream;
+use tonic::transport::Server as TonicServer;
+use tonic::{Request as TonicRequest, Response as TonicResponse, Status as TonicStatus};
 use tracing::{info, warn};
 
 const LOCAL_ROLE_SPEC: &str = "ingest,query,admin,mcp,session-summary,maintenance,ui";
@@ -138,6 +151,71 @@ fn resolve_bind_addr(host: &str, port: u16) -> anyhow::Result<SocketAddr> {
         .ok_or_else(|| anyhow::anyhow!("no socket address resolved for '{target}'"))
 }
 
+struct LocalGrpcTraceService {
+    state: AppState,
+    default_ws: WorkspaceAuth,
+}
+
+#[tonic::async_trait]
+impl TraceService for LocalGrpcTraceService {
+    async fn export(
+        &self,
+        request: TonicRequest<ExportTraceServiceRequest>,
+    ) -> Result<TonicResponse<ExportTraceServiceResponse>, TonicStatus> {
+        let metadata = request.metadata().clone();
+        let inner = request.into_inner();
+        let body_size = inner.encoded_len();
+        let baggage_headers: Vec<String> = metadata
+            .get_all("baggage")
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_owned))
+            .collect();
+        process_traces_with_baggage(
+            self.state.clone(),
+            inner,
+            body_size,
+            Some(self.default_ws.clone()),
+            &baggage_headers,
+            IngestProvenance::Observation,
+        )
+        .await
+        .map_err(|e| {
+            if let Some(val_err) =
+                e.downcast_ref::<softprobe_runtime::models::span::SpanValidationError>()
+            {
+                return TonicStatus::invalid_argument(val_err.to_string());
+            }
+            let msg = e.to_string();
+            if msg.contains("payload exceeds") || msg.contains("max_spans_per_request") {
+                return TonicStatus::resource_exhausted(msg);
+            }
+            TonicStatus::unavailable(msg)
+        })?;
+        Ok(TonicResponse::new(ExportTraceServiceResponse::default()))
+    }
+}
+
+async fn run_trace_grpc_server_local(
+    listener: tokio::net::TcpListener,
+    state: AppState,
+    default_ws: WorkspaceAuth,
+) -> anyhow::Result<()> {
+    let svc = LocalGrpcTraceService { state, default_ws };
+    let incoming = TcpListenerStream::new(listener);
+    TonicServer::builder()
+        .add_service(TraceServiceServer::new(svc))
+        .serve_with_incoming(incoming)
+        .await?;
+    Ok(())
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 pub async fn run_up(args: UpArgs) -> anyhow::Result<()> {
     let data_dir = match args.data_dir {
         Some(dir) => dir,
@@ -148,15 +226,25 @@ pub async fn run_up(args: UpArgs) -> anyhow::Result<()> {
         .with_context(|| format!("create local data directory {}", data_warehouse.display()))?;
     let data_dir = std::fs::canonicalize(&data_dir).unwrap_or(data_dir);
     let data_warehouse = data_dir.join("data");
-    let catalog_path = data_dir.join("catalog.sqlite");
 
     let extension_path = resolve_ducklake_extension_path()?;
     check_native_core_extensions(&extension_path)?;
     let workspace_id = WorkspaceId::from_str(args.workspace_id.trim())
         .with_context(|| format!("invalid workspace UUID '{}'", args.workspace_id))?;
 
-    let mut config = Config::local_sqlite(&catalog_path, &data_warehouse);
+    let mut config = Config::default();
+    if let Some(pg_dsn) = non_empty_env("DUCKLAKE_METADATA_PATH")
+        .or_else(|| non_empty_env("THELAKE_PG_DSN"))
+        .or_else(|| non_empty_env("AREX_TEST_DATABASE_URL"))
+    {
+        config.ducklake.metadata_path = pg_dsn;
+    }
+    if let Some(schema) = non_empty_env("THELAKE_METADATA_SCHEMA") {
+        config.ducklake.metadata_schema = schema;
+    }
+    config.ducklake.data_path = format!("{}/", data_warehouse.to_string_lossy());
     config.ducklake.extension_path = extension_path.to_string_lossy().into_owned();
+    config.ingest.flush_interval_seconds = 0;
     config.session_summary.reducer_interval_ms = 1_000;
     let config = Arc::new(config);
 
@@ -253,13 +341,20 @@ pub async fn run_up(args: UpArgs) -> anyhow::Result<()> {
         let st = state.clone();
         let default_ws = local_workspace_auth(workspace_id);
         tasks.spawn(async move {
-            grpc_otlp::run_trace_grpc_server_local(listener, st, default_ws)
+            run_trace_grpc_server_local(listener, st, default_ws)
                 .await
                 .map_err(|e| anyhow::anyhow!("OTLP/gRPC listener exited: {e}"))
         });
     }
 
-    println!("Blackbox local server ready");
+    println!(
+        "Blackbox local server ready (thelake={})",
+        crate::EMBEDDED_THELAKE_SHA
+    );
+    info!(
+        embedded_thelake_sha = crate::EMBEDDED_THELAKE_SHA,
+        "Blackbox local server ready"
+    );
     println!("  UI & API : http://{primary_bound}");
     println!("  MCP      : http://{primary_bound}/mcp");
     if let Some(http_addr) = otlp_http_bound {
@@ -269,7 +364,7 @@ pub async fn run_up(args: UpArgs) -> anyhow::Result<()> {
         println!("  OTLP gRPC: http://{grpc_addr}");
     }
     println!("  Workspace: {workspace_id}");
-    println!("  Catalog  : {}", catalog_path.display());
+    println!("  Catalog  : {}", config.ducklake.metadata_schema);
     println!("  Cases    : {}", cases_dir.display());
     let _ = std::io::Write::flush(&mut std::io::stdout());
 

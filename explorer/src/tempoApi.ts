@@ -2,11 +2,19 @@ import { z } from "zod";
 import { requestThelakeJson, type ExplorerConfig } from "./api";
 import type { E2eSpanInput } from "./e2eForest";
 import {
+  canFillFieldFromHelper,
+  HTTP_BODY_ALIASES,
+  HTTP_REQUEST_HEADERS_KEY,
+  HTTP_RESPONSE_HEADERS_KEY,
+  normalizeSpanPayloads,
+  type NormalizedSpanPayloads,
+} from "./payloadNormalizer";
+import {
   applyReplayFilterToTraceQl,
   extractArexReplayMetadata,
   isArexReplaySpan,
-  isObservationVisibleAttributes,
-  isObservationVisibleSpan,
+  isObsModeVisibleAttributes,
+  isObsModeVisibleSpan,
   queryExplicitlyReferencesReplay,
   resolveTraceEffectiveParents,
   type ReplayTrafficFilter,
@@ -282,6 +290,9 @@ export type TempoSpan = {
   links: TempoSpanLink[];
   httpRequestBody: string | null;
   httpResponseBody: string | null;
+  httpRequestHeaders: string | null;
+  httpResponseHeaders: string | null;
+  payloads: NormalizedSpanPayloads;
   hasHttpBody: boolean;
 };
 
@@ -426,7 +437,7 @@ export function filterRawTempoSearchReplayTraces(
         continue;
       }
       const attrs = parseAttributes((span as { attributes?: unknown }).attributes);
-      if (filterObsMode && !isObservationVisibleAttributes(attrs)) {
+      if (filterObsMode && !isObsModeVisibleAttributes(attrs)) {
         continue;
       }
       const isReplay = extractArexReplayMetadata(attrs).isReplay;
@@ -578,14 +589,6 @@ export function parseTempoTraceResponse(
         const safeEnd = endNs >= startNs ? endNs : startNs;
         const durationMs = Number((safeEnd - startNs) / 1000n) / 1000;
         const spanAttributes = parseAttributes(s.attributes);
-        const reqBody =
-          spanAttributes["http.request.body.content"] ||
-          spanAttributes["http.request.body"] ||
-          null;
-        const resBody =
-          spanAttributes["http.response.body.content"] ||
-          spanAttributes["http.response.body"] ||
-          null;
         const events: TempoSpanEvent[] = (s.events ?? []).map((ev) => {
           const evNs = parseNano(ev.timeUnixNano);
           const offsetMs =
@@ -602,6 +605,11 @@ export function parseTempoTraceResponse(
           spanId: decodeOtlpIdToHex(ln.spanId, 8),
           attributes: parseAttributes(ln.attributes),
         }));
+        const payloads = normalizeSpanPayloads({
+          spanAttributes,
+          resourceAttributes,
+          events,
+        });
         rawSpans.push({
           traceId,
           spanId,
@@ -623,9 +631,12 @@ export function parseTempoTraceResponse(
           scopeAttributes,
           events,
           links,
-          httpRequestBody: reqBody,
-          httpResponseBody: resBody,
-          hasHttpBody: Boolean(reqBody || resBody),
+          httpRequestBody: payloads.http.requestBody.value,
+          httpResponseBody: payloads.http.responseBody.value,
+          httpRequestHeaders: payloads.http.requestHeaders.value,
+          httpResponseHeaders: payloads.http.responseHeaders.value,
+          payloads,
+          hasHttpBody: payloads.http.hasAnyBody,
         });
       }
     }
@@ -642,15 +653,59 @@ export function parseTempoTraceResponse(
     if (!parent) continue;
     // Spec B §5.4: never fold an isolated non-legacy recording helper's body,
     // and never fold a replay helper onto a non-replay visible parent.
-    if (!isObservationVisibleSpan(span)) continue;
+    if (!isObsModeVisibleSpan(span)) continue;
     if (isTempoSpanReplay(span) && !isTempoSpanReplay(parent)) continue;
-    if (span.httpRequestBody && !parent.httpRequestBody) {
-      parent.httpRequestBody = span.httpRequestBody;
+    // v3.1 §2 / §5.3.5: only fill fields that are strictly `absent` on parent
+    // (never overwrite canonical Event, explicit `""`, omitted, or suppressed fields).
+    let updated = false;
+    if (
+      span.payloads.http.requestBody.status === "present" &&
+      span.payloads.http.requestBody.value !== null &&
+      canFillFieldFromHelper(parent.payloads.http.requestBody)
+    ) {
+      parent.spanAttributes[HTTP_BODY_ALIASES.request[0]] =
+        span.payloads.http.requestBody.value;
+      updated = true;
     }
-    if (span.httpResponseBody && !parent.httpResponseBody) {
-      parent.httpResponseBody = span.httpResponseBody;
+    if (
+      span.payloads.http.responseBody.status === "present" &&
+      span.payloads.http.responseBody.value !== null &&
+      canFillFieldFromHelper(parent.payloads.http.responseBody)
+    ) {
+      parent.spanAttributes[HTTP_BODY_ALIASES.response[0]] =
+        span.payloads.http.responseBody.value;
+      updated = true;
     }
-    parent.hasHttpBody = Boolean(parent.httpRequestBody || parent.httpResponseBody);
+    if (
+      span.payloads.http.requestHeaders.status === "present" &&
+      span.payloads.http.requestHeaders.value !== null &&
+      canFillFieldFromHelper(parent.payloads.http.requestHeaders)
+    ) {
+      parent.spanAttributes[HTTP_REQUEST_HEADERS_KEY] =
+        span.payloads.http.requestHeaders.value;
+      updated = true;
+    }
+    if (
+      span.payloads.http.responseHeaders.status === "present" &&
+      span.payloads.http.responseHeaders.value !== null &&
+      canFillFieldFromHelper(parent.payloads.http.responseHeaders)
+    ) {
+      parent.spanAttributes[HTTP_RESPONSE_HEADERS_KEY] =
+        span.payloads.http.responseHeaders.value;
+      updated = true;
+    }
+    if (updated) {
+      parent.payloads = normalizeSpanPayloads({
+        spanAttributes: parent.spanAttributes,
+        resourceAttributes: parent.resourceAttributes,
+        events: parent.events,
+      });
+      parent.httpRequestBody = parent.payloads.http.requestBody.value;
+      parent.httpResponseBody = parent.payloads.http.responseBody.value;
+      parent.httpRequestHeaders = parent.payloads.http.requestHeaders.value;
+      parent.httpResponseHeaders = parent.payloads.http.responseHeaders.value;
+      parent.hasHttpBody = parent.payloads.http.hasAnyBody;
+    }
     foldedHelperIds.add(span.spanId);
   }
 
@@ -710,7 +765,7 @@ export function filterTempoTraceReplaySpans(
   let totalReplayCount = 0;
   let hiddenObsRecordingCount = 0;
   for (const span of trace.spans) {
-    if (!isObservationVisibleSpan(span)) {
+    if (!isObsModeVisibleSpan(span)) {
       hiddenObsRecordingCount += 1;
     } else if (isTempoSpanReplay(span)) {
       totalReplayCount += 1;
@@ -738,7 +793,7 @@ export function filterTempoTraceReplaySpans(
   const hiddenIds = new Set<string>();
   const remaining: TempoSpan[] = [];
   for (const span of trace.spans) {
-    if (!isObservationVisibleSpan(span) || (isTempoSpanReplay(span) && !includeReplay)) {
+    if (!isObsModeVisibleSpan(span) || (isTempoSpanReplay(span) && !includeReplay)) {
       hiddenIds.add(span.spanId);
     } else {
       remaining.push(span);
@@ -944,11 +999,33 @@ export function tempoSpansToE2eInputs(spans: readonly TempoSpan[]): E2eSpanInput
       "service.name": span.serviceName,
       "sp.span.kind": span.kind,
     };
-    if (span.httpRequestBody && !mergedAttrs["http.request.body.content"]) {
+    if (
+      span.payloads.http.requestBody.status === "present" &&
+      span.httpRequestBody !== null &&
+      !mergedAttrs["http.request.body.content"]
+    ) {
       mergedAttrs["http.request.body.content"] = span.httpRequestBody;
     }
-    if (span.httpResponseBody && !mergedAttrs["http.response.body.content"]) {
+    if (
+      span.payloads.http.responseBody.status === "present" &&
+      span.httpResponseBody !== null &&
+      !mergedAttrs["http.response.body.content"]
+    ) {
       mergedAttrs["http.response.body.content"] = span.httpResponseBody;
+    }
+    if (
+      span.payloads.http.requestHeaders.status === "present" &&
+      span.httpRequestHeaders !== null &&
+      !mergedAttrs[HTTP_REQUEST_HEADERS_KEY]
+    ) {
+      mergedAttrs[HTTP_REQUEST_HEADERS_KEY] = span.httpRequestHeaders;
+    }
+    if (
+      span.payloads.http.responseHeaders.status === "present" &&
+      span.httpResponseHeaders !== null &&
+      !mergedAttrs[HTTP_RESPONSE_HEADERS_KEY]
+    ) {
+      mergedAttrs[HTTP_RESPONSE_HEADERS_KEY] = span.httpResponseHeaders;
     }
     const inferredType =
       mergedAttrs["sp.span.type"] ||

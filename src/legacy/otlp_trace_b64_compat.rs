@@ -9,7 +9,7 @@ use base64::{
 };
 use opentelemetry_proto::tonic::common::v1::{any_value, AnyValue, KeyValue};
 use opentelemetry_proto::tonic::trace::v1::span::Event as OtlpSpanEvent;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// Decode Base64 `Servlet` request body when recorded as Base64 by `sp-obi` or `sp-agent-java`.
 pub fn decode_servlet_request_body_for_replay(raw: &str) -> String {
@@ -124,7 +124,6 @@ pub fn is_dotted_mocker_attr(key: &str) -> bool {
             | "sp.replay.id"
             | "sp.plan.id"
             | "sp.plan.item.id"
-            | "sp.mode"
             | "sp.source"
             | "sp.log.source"
             | "sp.title"
@@ -151,13 +150,11 @@ struct SpanTargetSideSpec<'a> {
     attr_key: &'a str,
     event_name: &'a str,
     body_attr_key: &'a str,
-    headers_attr_key: &'a str,
-    type_attr_key: &'a str,
     span_start_ns: u64,
 }
 
 pub fn sync_target_attributes_and_events(
-    attrs: &mut Vec<KeyValue>,
+    attrs: &[KeyValue],
     events: &mut Vec<OtlpSpanEvent>,
     span_start_ns: u64,
 ) -> (String, String) {
@@ -168,8 +165,6 @@ pub fn sync_target_attributes_and_events(
             attr_key: "sp_target_request_json",
             event_name: "http.request",
             body_attr_key: "http.request.body",
-            headers_attr_key: "http.request.headers",
-            type_attr_key: "http.request.type",
             span_start_ns,
         },
     );
@@ -180,8 +175,6 @@ pub fn sync_target_attributes_and_events(
             attr_key: "sp_target_response_json",
             event_name: "http.response",
             body_attr_key: "http.response.body",
-            headers_attr_key: "http.response.headers",
-            type_attr_key: "http.response.type",
             span_start_ns,
         },
     );
@@ -189,12 +182,21 @@ pub fn sync_target_attributes_and_events(
 }
 
 fn sync_one_side(
-    attrs: &mut Vec<KeyValue>,
+    attrs: &[KeyValue],
     events: &mut Vec<OtlpSpanEvent>,
     spec: SpanTargetSideSpec<'_>,
 ) -> String {
     let existing_attr = find_kv_str(attrs, spec.attr_key).filter(|s| !s.trim().is_empty());
     let ev_idx = events.iter().position(|e| e.name == spec.event_name);
+    let existing_ev_body = ev_idx
+        .and_then(|idx| find_kv_str(&events[idx].attributes, spec.body_attr_key))
+        .filter(|s| !s.is_empty());
+
+    // §1.2, §4.1.B, §5.3.2: NEVER re-wrap, transcode, decode+re-encode, or overwrite existing
+    // raw encoded Target bytes already present in an AuthorizedRecording Event.
+    if let Some(raw_ev_body) = existing_ev_body {
+        return raw_ev_body;
+    }
 
     if let Some(target_str) = existing_attr {
         if let Some(idx) = ev_idx {
@@ -215,36 +217,9 @@ fn sync_one_side(
         return target_str;
     }
 
-    if let Some(idx) = ev_idx {
-        let ev_body = find_kv_str(&events[idx].attributes, spec.body_attr_key).unwrap_or_default();
-        let ev_headers = find_kv_str(&events[idx].attributes, spec.headers_attr_key);
-        let ev_type = find_kv_str(&events[idx].attributes, spec.type_attr_key)
-            .unwrap_or_else(|| "java.lang.String".to_string());
-        let target_str = if ev_body.trim().starts_with('{')
-            && serde_json::from_str::<Value>(&ev_body)
-                .ok()
-                .is_some_and(|v| v.get("body").is_some() && v.get("attributes").is_some())
-        {
-            ev_body
-        } else {
-            let mut target_attrs = serde_json::Map::new();
-            if let Some(h) = ev_headers {
-                let parsed_h = serde_json::from_str::<Value>(&h).unwrap_or(Value::String(h));
-                target_attrs.insert("Headers".to_string(), parsed_h);
-            }
-            json!({
-                "body": ev_body,
-                "attributes": target_attrs,
-                "type": ev_type,
-            })
-            .to_string()
-        };
-        upsert_kv_str(attrs, spec.attr_key, &target_str);
-        upsert_kv_str(&mut events[idx].attributes, spec.body_attr_key, &target_str);
-        return target_str;
-    }
-
-    json!({"body": Value::Null, "attributes": {}}).to_string()
+    // Legacy event with only headers/metadata and NO raw body: leave absent so Backend's
+    // 4-state `ABSENT` classification never receives a fabricated Target wrapper (§1.4.3).
+    String::new()
 }
 
 fn find_kv_str(kvs: &[KeyValue], key: &str) -> Option<String> {

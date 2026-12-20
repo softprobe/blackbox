@@ -42,6 +42,7 @@ import {
   type SessionViewMode,
   type TrajectoryNode,
 } from "./sessionTrajectory";
+import { sanitizeObservationSpanDetail } from "./payloadNormalizer";
 import {
   coalesceHttpBodySpans,
   extractUiActionSemantics,
@@ -495,11 +496,14 @@ export function ProductSessionDetailView({
     [spans],
   );
   const coalescedSession = useMemo(
-    () => coalesceHttpBodySpans(sessionFilter.isolatedSpans),
+    () => coalesceHttpBodySpans(sessionFilter.isolatedSpans.map(sanitizeObservationSpanDetail)),
     [sessionFilter.isolatedSpans],
   );
   const coalescedProp = useMemo(
-    () => coalesceHttpBodySpans(propFilter.isolatedSpans),
+    () =>
+      coalesceHttpBodySpans(
+        propFilter.isolatedSpans.map(sanitizeObservationSpanDetail),
+      ),
     [propFilter.isolatedSpans],
   );
   const normalizedSession = useMemo(

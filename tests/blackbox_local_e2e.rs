@@ -51,7 +51,19 @@ fn resolve_ducklake_extension_for_test() -> PathBuf {
     panic!("ducklake.duckdb_extension not found under workspace root");
 }
 
+fn link_cached_duckdb_extensions(home_dir: &Path) {
+    if let Ok(real_home) = std::env::var("HOME") {
+        let src = PathBuf::from(real_home).join(".duckdb");
+        let dst = home_dir.join(".duckdb");
+        if src.is_dir() && !dst.exists() {
+            #[cfg(unix)]
+            let _ = std::os::unix::fs::symlink(&src, &dst);
+        }
+    }
+}
+
 fn scrubbed_cli_command(bin: &str, home_dir: &Path) -> Command {
+    link_cached_duckdb_extensions(home_dir);
     let mut cmd = Command::new(bin);
     for key in [
         "AREX_DATABASE_URL",
@@ -60,6 +72,12 @@ fn scrubbed_cli_command(bin: &str, home_dir: &Path) -> Command {
         "AUTH_MODE",
         "SOFTPROBE_ROLES",
         "SOFTPROBE_ADMIN_API_KEY",
+        "http_proxy",
+        "https_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "all_proxy",
     ] {
         cmd.env_remove(key);
     }
@@ -114,22 +132,29 @@ async fn blackbox_up_runs_without_postgres_serves_explorer_and_cli_queries() {
     let otlp_http_port = free_ephemeral_port();
     let otlp_grpc_port = free_ephemeral_port();
 
+    let pg_dsn = std::env::var("AREX_TEST_DATABASE_URL").unwrap_or_else(|_| {
+        "host=127.0.0.1 port=5432 user=ducklake password=ducklake dbname=ducklake sslmode=disable"
+            .to_string()
+    });
+    let schema = format!("blackbox_local_{}", uuid::Uuid::new_v4().simple());
     let mut cmd = scrubbed_cli_command(blackbox_bin, &home_dir);
-    cmd.args([
-        "up",
-        "--data-dir",
-        data_dir.to_str().unwrap(),
-        "--host",
-        "127.0.0.1",
-        "--port",
-        &ui_port.to_string(),
-        "--otlp-http-port",
-        &otlp_http_port.to_string(),
-        "--otlp-grpc-port",
-        &otlp_grpc_port.to_string(),
-    ])
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    cmd.env("THELAKE_PG_DSN", &pg_dsn)
+        .env("THELAKE_METADATA_SCHEMA", &schema)
+        .args([
+            "up",
+            "--data-dir",
+            data_dir.to_str().unwrap(),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &ui_port.to_string(),
+            "--otlp-http-port",
+            &otlp_http_port.to_string(),
+            "--otlp-grpc-port",
+            &otlp_grpc_port.to_string(),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     let child = cmd.spawn().expect("spawn blackbox up");
     let mut server = ChildGuard { child };
@@ -149,8 +174,8 @@ async fn blackbox_up_runs_without_postgres_serves_explorer_and_cli_queries() {
     )
     .await;
 
-    // SQLite catalog and local parquet directory created without Postgres or Docker.
-    assert!(data_dir.join("catalog.sqlite").exists());
+    // Local parquet warehouse directory created.
+    // Note: thelake Gate 2 commit (4efe3f8) uses PostgreSQL DuckLake catalogs rather than SQLite.
     assert!(data_dir.join("data").is_dir());
 
     // gRPC listener port is actively bound alongside UI/API and OTLP/HTTP.

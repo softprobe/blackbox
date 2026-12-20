@@ -49,7 +49,19 @@ fn free_tcp_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
+fn link_cached_duckdb_extensions(home_dir: &Path) {
+    if let Ok(real_home) = std::env::var("HOME") {
+        let src = PathBuf::from(real_home).join(".duckdb");
+        let dst = home_dir.join(".duckdb");
+        if src.is_dir() && !dst.exists() {
+            #[cfg(unix)]
+            let _ = std::os::unix::fs::symlink(&src, &dst);
+        }
+    }
+}
+
 fn scrubbed_cli_command(bin: &Path, home_dir: &Path) -> Command {
+    link_cached_duckdb_extensions(home_dir);
     let mut cmd = Command::new(bin);
     cmd.env("HOME", home_dir);
     for key in [
@@ -62,6 +74,12 @@ fn scrubbed_cli_command(bin: &Path, home_dir: &Path) -> Command {
         "AUTH_MODE",
         "ASSERTION_HMAC_SECRET",
         "INGESTION_KEY_ENCRYPTION_KEY",
+        "http_proxy",
+        "https_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "all_proxy",
     ] {
         cmd.env_remove(key);
     }
@@ -188,8 +206,15 @@ async fn portable_core_replay_pull_replay_and_mcp_work_without_postgres() {
     let otlp_http_port = free_tcp_port();
     let ext_path = resolve_ducklake_extension_for_test();
 
+    let pg_dsn = std::env::var("AREX_TEST_DATABASE_URL").unwrap_or_else(|_| {
+        "host=127.0.0.1 port=5432 user=ducklake password=ducklake dbname=ducklake sslmode=disable"
+            .to_string()
+    });
+    let schema = format!("portable_core_local_{}", Uuid::new_v4().simple());
     let mut cmd = scrubbed_cli_command(blackbox_bin, &home_dir);
     cmd.env("DUCKLAKE_EXTENSION_PATH", &ext_path)
+        .env("THELAKE_PG_DSN", &pg_dsn)
+        .env("THELAKE_METADATA_SCHEMA", &schema)
         .args([
             "up",
             "--data-dir",
@@ -683,6 +708,7 @@ async fn portable_replay_strips_hop_by_hop_headers_and_isolates_stream_errors() 
                 recorded_headers: BTreeMap::new(),
                 recorded_body: Some(r#"{"ok":true}"#.to_string()),
                 segment_id: None,
+                payload_capture: None,
             },
             mocks: Vec::new(),
         },
@@ -716,6 +742,7 @@ async fn portable_replay_strips_hop_by_hop_headers_and_isolates_stream_errors() 
                 recorded_headers: BTreeMap::new(),
                 recorded_body: Some(r#"{"ok":true}"#.to_string()),
                 segment_id: None,
+                payload_capture: None,
             },
             mocks: Vec::new(),
         },
@@ -850,7 +877,7 @@ async fn cloud_portable_replay_enforces_ssrf() {
         .workspaces
         .provision_scope(softprobe_runtime::workspace::ScopeProvisioningRequest {
             scope_id: ws_id.to_string(),
-            metadata_schema: config.ducklake.effective_metadata_schema().to_string(),
+            metadata_schema: config.ducklake.metadata_schema.clone(),
             data_path: config.ducklake.data_path.clone(),
         })
         .await
