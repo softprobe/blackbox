@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import uuid
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -39,14 +40,16 @@ def start_collector(cleanup: ExitStack, network: str, endpoint: str, ingestion_k
     return f"{_published_url(name, 4318)}/v1/traces"
 
 
-def verify_transport(transport: str, endpoint: str, ingestion_key: str, query_key: str) -> bool:
+def verify_transport(
+    transport: str, ingest_origin: str, query_origin: str, ingestion_key: str, query_key: str,
+) -> bool:
     network = f"blackbox-managed-{uuid.uuid4().hex[:12]}"
     with ExitStack() as cleanup:
         _docker("network", "create", network)
         cleanup.callback(_docker, "network", "rm", network, check=False)
-        browser_url = obi_url = f"{endpoint}/v1/traces"
+        browser_url = obi_url = f"{ingest_origin}/v1/traces"
         if transport == "collector":
-            browser_url = start_collector(cleanup, network, endpoint, ingestion_key)
+            browser_url = start_collector(cleanup, network, ingest_origin, ingestion_key)
             obi_url = "http://collector:4318/v1/traces"
         runtime = start_live_capture_runtime(network=network, traces_endpoint=obi_url, agent_api_key=ingestion_key)
         cleanup.callback(runtime.stop)
@@ -58,7 +61,7 @@ def verify_transport(transport: str, endpoint: str, ingestion_key: str, query_ke
             web_record_bundle=runtime.web_record_assets.module,
             export_statuses=export_statuses,
         )
-        client = cleanup.enter_context(closing(TheLakeClient(endpoint, query_key, timeout_s=30)))
+        client = cleanup.enter_context(closing(TheLakeClient(query_origin, query_key, timeout_s=30)))
         stored = check_committed_session(
             client, journey.session_id, journey.from_iso, journey.to_iso,
             partial(check_classic_spans, journey),
@@ -77,14 +80,22 @@ def verify_transport(transport: str, endpoint: str, ingestion_key: str, query_ke
         return not errors
 
 
+def https_origin(value: str) -> str:
+    url = urlsplit(value)
+    if (
+        url.scheme != "https" or not url.hostname or url.username is not None
+        or url.path not in ("", "/") or url.query or url.fragment
+    ):
+        raise argparse.ArgumentTypeError("expected an HTTPS origin with no path, query, or credentials")
+    return value.rstrip("/")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--url", required=True, help="Managed Cloud API base ending in /api/thelake")
+    parser.add_argument("--ingest-url", required=True, type=https_origin, help="Managed OTLP ingest origin")
+    parser.add_argument("--query-url", required=True, type=https_origin, help="Managed query origin")
     parser.add_argument("--transport", choices=("direct", "collector", "all"), default="all")
     args = parser.parse_args()
-    endpoint = args.url.rstrip("/")
-    if not endpoint.startswith("https://") or not endpoint.endswith("/api/thelake"):
-        parser.error("--url must be the HTTPS Managed Cloud API base ending in /api/thelake")
     ingestion_key = os.environ.get("INGESTION_KEY", "").strip()
     query_key = os.environ.get("BLACKBOX_API_KEY", "").strip()
     if not ingestion_key or not query_key or ingestion_key == query_key:
@@ -93,7 +104,7 @@ def main() -> int:
     results = []
     for transport in transports:
         try:
-            results.append(verify_transport(transport, endpoint, ingestion_key, query_key))
+            results.append(verify_transport(transport, args.ingest_url, args.query_url, ingestion_key, query_key))
         except (RuntimeError, TimeoutError, httpx.HTTPError, subprocess.TimeoutExpired) as exc:
             print(json.dumps({"transport": transport, "errors": [str(exc)]}), flush=True)
             results.append(False)

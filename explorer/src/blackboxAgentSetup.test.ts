@@ -50,7 +50,7 @@ describe("Blackbox Agent setup contract", () => {
   });
 
   it("models each coding agent with separate, consistent plugin-first production setup and sign-in steps", () => {
-    expect(BLACKBOX_MCP_URL).toBe("https://explorer.softprobe.ai/mcp");
+    expect(BLACKBOX_MCP_URL).toBe("https://blackbox.softprobe.ai/mcp");
     const instructions = listBlackboxMcpAgentInstructions(BLACKBOX_MCP_URL);
     expect(instructions.map((item) => item.id)).toEqual([
       "claude-code",
@@ -164,7 +164,7 @@ describe("Blackbox Agent setup contract", () => {
     expect(prompt).toContain("Do not set `apiOrigins` for same-origin apps or routes already listed in `httpBodyCapture.routes`");
     expect(prompt.toLowerCase()).not.toContain("website origin");
     expect(prompt).not.toContain("window.location.origin");
-    expect(prompt).toContain("https://explorer.softprobe.ai/v1/traces");
+    expect(prompt).toContain("https://blackbox-ingest.softprobe.ai/v1/traces");
     expect(prompt).not.toContain("/api/thelake");
     expect(prompt).toContain("HTTP route allowlist");
     expect(prompt).toContain("prompt, completion, and tool input/output content");
@@ -189,8 +189,8 @@ describe("Blackbox Agent setup contract", () => {
   });
 
   it("supports staging Explorer origin for staging test account setup prompts", () => {
-    expect(STAGING_EXPLORER_ORIGIN).toBe("https://explorer-staging.softprobe.ai");
-    expect(STAGING_BLACKBOX_MCP_URL).toBe("https://explorer-staging.softprobe.ai/mcp");
+    expect(STAGING_EXPLORER_ORIGIN).toBe("https://blackbox-staging.softprobe.ai");
+    expect(STAGING_BLACKBOX_MCP_URL).toBe("https://blackbox-staging.softprobe.ai/mcp");
     expect(currentExplorerOrigin()).toBe(DEFAULT_EXPLORER_ORIGIN);
     expect(mcpServerNameForUrl(BLACKBOX_MCP_URL)).toBe("blackbox");
     expect(mcpServerNameForUrl(STAGING_BLACKBOX_MCP_URL)).toBe("blackbox-staging");
@@ -218,14 +218,14 @@ describe("Blackbox Agent setup contract", () => {
       ingestionKey: "spk_j76nS0-UDxkpQoIoMxyW2sAcUqkdGfoq",
       explorerOrigin: STAGING_EXPLORER_ORIGIN,
     });
-    expect(prompt).toContain(`- **Explorer HTTP Base URL**: \`${STAGING_EXPLORER_ORIGIN}\``);
-    expect(prompt).toContain("https://explorer-staging.softprobe.ai/v1/traces");
-    expect(prompt).toContain("https://explorer-staging.softprobe.ai/mcp");
+    expect(prompt).toContain(`- **OTLP HTTP Base URL**: \`https://blackbox-ingest-staging.softprobe.ai\``);
+    expect(prompt).toContain("https://blackbox-ingest-staging.softprobe.ai/v1/traces");
+    expect(prompt).toContain("https://blackbox-staging.softprobe.ai/mcp");
     expect(prompt).not.toContain("/api/thelake");
-    expect(prompt).not.toContain("https://explorer.softprobe.ai/");
+    expect(prompt).not.toContain("https://blackbox.softprobe.ai/");
   });
 
-  it("derives staging MCP and TheLake URLs automatically when running on explorer-staging.softprobe.ai", () => {
+  it("derives canonical MCP and ingest URLs from the staging app origin", () => {
     const previousWindow = (globalThis as { window?: unknown }).window;
     (globalThis as { window?: unknown }).window = {
       location: { origin: STAGING_EXPLORER_ORIGIN },
@@ -240,7 +240,7 @@ describe("Blackbox Agent setup contract", () => {
         environment: "staging",
         ingestionKey: "spk_staging_key",
       });
-      expect(prompt).toContain(`${STAGING_EXPLORER_ORIGIN}/v1/traces`);
+      expect(prompt).toContain(`https://blackbox-ingest-staging.softprobe.ai/v1/traces`);
       expect(prompt).not.toContain("/api/thelake");
       expect(prompt).toContain(STAGING_BLACKBOX_MCP_URL);
       const mcpCardHtml = renderToStaticMarkup(
@@ -308,7 +308,7 @@ describe("Blackbox Agent setup contract", () => {
           import { RecordSdk } from "@softprobe/web-record";
           RecordSdk.init({
             ingestionKey: "spk_live_checkout_9f8e7d6c",
-            otlp: { tracesEndpoint: "https://explorer.softprobe.ai/v1/traces" },
+            otlp: { tracesEndpoint: "https://blackbox-ingest.softprobe.ai/v1/traces" },
             serviceName: "checkout-portal-web",
             environment: "production",
             httpBodyCapture: {
@@ -331,7 +331,7 @@ tracer_provider:
     - batch:
         exporter:
           otlp_http:
-            endpoint: "https://explorer.softprobe.ai/v1/traces"
+            endpoint: "https://blackbox-ingest.softprobe.ai/v1/traces"
             headers:
               - name: Authorization
                 value: "Bearer \${INGESTION_KEY}"
@@ -392,7 +392,7 @@ extensions:
           import { RecordSdk } from "@softprobe/web-record";
           RecordSdk.init({
             ingestionKey: "spk_live_checkout_9f8e7d6c",
-            otlp: { tracesEndpoint: "https://explorer.softprobe.ai/api/thelake/v1/traces" },
+            otlp: { tracesEndpoint: "https://blackbox-ingest.softprobe.ai/v1/traces" },
             httpBodyCapture: {
               routes: [
                 { method: "POST", path: "https://api.checkout.acme.example:8443/api/cart/quote" },
@@ -413,7 +413,7 @@ tracer_provider:
     - batch:
         exporter:
           otlp_http:
-            endpoint: "https://explorer-staging.softprobe.ai/api/thelake/v1/traces"
+            endpoint: "https://blackbox-ingest-staging.softprobe.ai/v1/traces"
 extensions:
   obi:
     version: "2.0"
@@ -563,8 +563,8 @@ extensions:
     expect(path1Prompt).toContain("softprobeMobile({");
     expect(path1Prompt).toContain('platform: "ios"');
     expect(path1Prompt).toContain('kind: "blackbox"');
-    expect(path1Prompt).toContain(`endpoint: "${STAGING_EXPLORER_ORIGIN}"`);
-    expect(path1Prompt).toContain(`${STAGING_EXPLORER_ORIGIN}/v1/traces`);
+    expect(path1Prompt).toContain(`endpoint: "https://blackbox-ingest-staging.softprobe.ai"`);
+    expect(path1Prompt).toContain(`https://blackbox-ingest-staging.softprobe.ai/v1/traces`);
     expect(path1Prompt).not.toContain("/api/thelake");
     expect(path1Prompt).toContain("softprobeApiKey: process.env.SOFTPROBE_API_KEY");
     expect(path1Prompt).toContain("INGESTION_KEY");
@@ -653,7 +653,7 @@ extensions:
     expect(cloudPrompt).toContain("@softprobe/pi");
     expect(cloudPrompt).toContain("@earendil-works/pi-coding-agent");
     expect(cloudPrompt).toContain("pi install npm:@softprobe/pi");
-    expect(cloudPrompt).toContain('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="https://explorer.softprobe.ai/v1/traces"');
+    expect(cloudPrompt).toContain('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="https://blackbox-ingest.softprobe.ai/v1/traces"');
     expect(cloudPrompt).toContain('OTEL_EXPORTER_OTLP_TRACES_PROTOCOL="http/json"');
     expect(cloudPrompt).toContain("extensionFactories: [softprobePi]");
     expect(cloudPrompt).toContain("session_shutdown");

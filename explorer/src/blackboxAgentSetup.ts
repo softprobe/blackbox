@@ -62,8 +62,10 @@ export function blackboxFrameworkLabel(framework: BlackboxFramework): string {
   }[framework];
 }
 
-export const DEFAULT_EXPLORER_ORIGIN = "https://explorer.softprobe.ai";
-export const STAGING_EXPLORER_ORIGIN = "https://explorer-staging.softprobe.ai";
+export const DEFAULT_EXPLORER_ORIGIN = "https://blackbox.softprobe.ai";
+export const STAGING_EXPLORER_ORIGIN = "https://blackbox-staging.softprobe.ai";
+const DEFAULT_INGEST_ORIGIN = "https://blackbox-ingest.softprobe.ai";
+const STAGING_INGEST_ORIGIN = "https://blackbox-ingest-staging.softprobe.ai";
 export const BLACKBOX_MCP_URL = `${DEFAULT_EXPLORER_ORIGIN}/mcp`;
 export const STAGING_BLACKBOX_MCP_URL = `${STAGING_EXPLORER_ORIGIN}/mcp`;
 
@@ -358,6 +360,12 @@ function resolveExplorerOrigin(explorerOrigin?: string): string {
   return trimmed || currentExplorerOrigin();
 }
 
+function resolveIngestOrigin(explorerOrigin: string): string {
+  if (explorerOrigin === STAGING_EXPLORER_ORIGIN) return STAGING_INGEST_ORIGIN;
+  if (explorerOrigin === DEFAULT_EXPLORER_ORIGIN) return DEFAULT_INGEST_ORIGIN;
+  return explorerOrigin;
+}
+
 function buildObiSetupSection(traceEndpoint: string): string[] {
   const obiInstallBlock = [
         "Install the official OpenTelemetry OBI v1.0.0 Linux binary in the backend container or host:",
@@ -471,7 +479,7 @@ function buildObiSetupSection(traceEndpoint: string): string[] {
 function buildMobileHostAgentPrompt(options: BlackboxSetupPromptOptions): string {
   const framework = blackboxFrameworkLabel(options.framework);
   const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
-  const exporterBase = explorerOrigin;
+  const exporterBase = resolveIngestOrigin(explorerOrigin);
   const traceEndpoint = `${exporterBase}/v1/traces`;
   const mcpUrl = `${explorerOrigin}/mcp`;
   const mobilePlatform = options.mobilePlatform ?? "android";
@@ -490,7 +498,7 @@ function buildMobileHostAgentPrompt(options: BlackboxSetupPromptOptions): string
     `- **Environment**: \`${options.environment}\``,
     `- **App Integration**: ${framework}`,
     `- **Ingestion Key**: \`${options.ingestionKey ?? options.apiKey ?? ""}\``,
-    `- **Explorer HTTP Base URL**: \`${exporterBase}\``,
+    `- **OTLP HTTP Base URL**: \`${exporterBase}\``,
     `- **OTLP HTTP Trace Endpoint**: \`${traceEndpoint}\``,
     "",
     "**Ingestion Key rules**:",
@@ -583,7 +591,7 @@ function buildMobileHostAgentPrompt(options: BlackboxSetupPromptOptions): string
 function buildMobileOtelSdkPrompt(options: BlackboxSetupPromptOptions): string {
   const framework = blackboxFrameworkLabel(options.framework);
   const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
-  const exporterBase = explorerOrigin;
+  const exporterBase = resolveIngestOrigin(explorerOrigin);
   const traceEndpoint = `${exporterBase}/v1/traces`;
   const mcpUrl = `${explorerOrigin}/mcp`;
 
@@ -602,7 +610,7 @@ function buildMobileOtelSdkPrompt(options: BlackboxSetupPromptOptions): string {
     `- **Environment**: \`${options.environment}\``,
     `- **App Integration**: ${framework}`,
     `- **Ingestion Key**: \`${ingestionKey}\``,
-    `- **Explorer HTTP Base URL**: \`${exporterBase}\``,
+    `- **OTLP HTTP Base URL**: \`${exporterBase}\``,
     `- **OTLP HTTP Trace Endpoint**: \`${traceEndpoint}\``,
     "",
     "**Ingestion Key rules**:",
@@ -707,7 +715,7 @@ export function buildBlackboxMobileSetupPrompt(options: BlackboxMobileSetupPromp
 function buildPiSetupPrompt(options: BlackboxSetupPromptOptions): string {
   const framework = blackboxFrameworkLabel(options.framework);
   const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
-  const exporterBase = explorerOrigin;
+  const exporterBase = resolveIngestOrigin(explorerOrigin);
   const traceEndpoint = `${exporterBase}/v1/traces`;
   const mcpUrl = `${explorerOrigin}/mcp`;
   const ingestionKey = options.ingestionKey ?? options.apiKey ?? "";
@@ -735,13 +743,13 @@ function buildPiSetupPrompt(options: BlackboxSetupPromptOptions): string {
     `- **Environment**: \`${options.environment}\``,
     `- **App Integration**: ${framework}`,
     `- **Ingestion Key**: \`${ingestionKey}\``,
-    `- **Explorer HTTP Base URL**: \`${exporterBase}\``,
+    `- **OTLP HTTP Base URL**: \`${exporterBase}\``,
     `- **OTLP HTTP Trace Endpoint**: \`${traceEndpoint}\``,
     "",
     "**Ingestion Key rules**:",
     `- The Ingestion Key (\`${ingestionKey}\`) is **strictly ingest-only** (\`capabilities: ["ingest"]\`). Store it in \`INGESTION_KEY\` via your secret mechanism; never commit keys to git.`,
     `- Calling any Explorer read, session search, or agent management endpoint with this \`spk_...\` key returns \`403 Forbidden\`. To search or verify captured Sessions, always use the Blackbox MCP server (\`${mcpUrl}\`) authenticated via your Explorer OAuth account.`,
-    "- Keep all telemetry on the Explorer HTTP proxy; do not send it directly to TheLake.",
+    "- Send telemetry to the OTLP ingest endpoint above.",
     "",
     "## Setup Instructions",
     "### Step 1: Verify Prerequisites",
@@ -799,7 +807,7 @@ function frameworkInstructions(
   options: BlackboxSetupPromptOptions,
 ): string[] {
   const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
-  const exporterBase = explorerOrigin;
+  const exporterBase = resolveIngestOrigin(explorerOrigin);
   const traceEndpoint = `${exporterBase}/v1/traces`;
   switch (framework) {
     case "web":
@@ -851,7 +859,7 @@ export function buildBlackboxSetupPrompt(options: BlackboxSetupPromptOptions): s
   }
   const framework = blackboxFrameworkLabel(options.framework);
   const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
-  const exporterBase = explorerOrigin;
+  const exporterBase = resolveIngestOrigin(explorerOrigin);
   const traceEndpoint = `${exporterBase}/v1/traces`;
   const mcpUrl = `${explorerOrigin}/mcp`;
   return [
@@ -861,14 +869,14 @@ export function buildBlackboxSetupPrompt(options: BlackboxSetupPromptOptions): s
     `Softprobe Blackbox records full-stack user and agent journeys into correlated **Sessions** in Softprobe Explorer (\`${explorerOrigin}\`). It combines two capture planes (plus optional AI framework telemetry):`,
     "1. **Browser SDK (`@softprobe/web-record`)**: Runs in the frontend browser entrypoint. Generates a browser session ID (`session.id` and `sp.session.id`), captures browser navigation/UI/HTTP spans, injects W3C `traceparent` headers onto requests to the deployed page origin and any origin declared in `httpBodyCapture.routes`, injects same-origin W3C `baggage` (`sp.session.id`) automatically, and records allowlisted JSON request/response bodies on a `softprobe.http.body.capture` child span.",
     "2. **Official OpenTelemetry OBI v1.0.0 (`obi`)**: Runs alongside the Linux backend process using eBPF (`context_propagation: headers`). Captures inbound HTTP server requests, outbound upstream HTTP calls, and database queries at the kernel/socket level without modifying backend route handlers.",
-    `3. **External Session correlation & stateless TheLake ingest (via Explorer HTTP proxy)**: Both the browser SDK and OBI export OTLP HTTP traces to \`${traceEndpoint}\` with the same Workspace Ingestion Key (no pre-registered Agent required; pass \`agent.name\` via resource attributes or \`SOFTPROBE_AGENT_NAME\`). The external OpenTelemetry Collector correlates spans sharing \`(workspace_id, trace_id)\` or extracts \`sp.session.id\` from W3C \`baggage\` request headers before forwarding to stateless TheLake. Every valid OTLP span is persisted even if browser telemetry is blocked or missing, and unassigned traces remain searchable in **Inspect -> Traces**. Never emit custom attributes like \`sp.capture.id\` or \`sp.capture.source\`.`,
+    `3. **Session correlation through Blackbox ingest**: Both the browser SDK and OBI export OTLP HTTP traces to \`${traceEndpoint}\` with the same Workspace Ingestion Key (no pre-registered Agent required; pass \`agent.name\` via resource attributes or \`SOFTPROBE_AGENT_NAME\`). The external OpenTelemetry Collector correlates spans sharing \`(workspace_id, trace_id)\` or extracts \`sp.session.id\` from W3C \`baggage\` request headers before forwarding to stateless TheLake. Every valid OTLP span is persisted even if browser telemetry is blocked or missing, and unassigned traces remain searchable in **Inspect -> Traces**. Never emit custom attributes like \`sp.capture.id\` or \`sp.capture.source\`.`,
     "",
     "## Ingestion Key Scope (Ingest-Only)",
     `- **Agent Name**: \`${options.agentName}\``,
     `- **Environment**: \`${options.environment}\``,
     `- **App Integration**: ${framework}`,
     `- **Ingestion Key**: \`${options.ingestionKey ?? options.apiKey ?? ""}\``,
-    `- **Explorer HTTP Base URL**: \`${exporterBase}\``,
+    `- **OTLP HTTP Base URL**: \`${exporterBase}\``,
     `- **OTLP HTTP Trace Endpoint**: \`${traceEndpoint}\``,
     "",
     "**Ingestion Key rules**:",
@@ -876,7 +884,7 @@ export function buildBlackboxSetupPrompt(options: BlackboxSetupPromptOptions): s
     "- Because the Ingestion Key can only send telemetry, it is safe and required to pass directly to `RecordSdk.init({ ingestionKey })` in browser code. Do not build a custom backend proxy for browser telemetry.",
     "- For OBI and any server-side SDK, inject the same Ingestion Key through the existing deployment secret/environment mechanism. Do not log the key or commit any server-side secret.",
     `- Calling any Explorer read, session search, or agent management endpoint with this \`spk_...\` key returns \`403 Forbidden\`. To search or verify captured Sessions, always use the Blackbox MCP server (\`${mcpUrl}\`) authenticated via your Explorer OAuth account.`,
-    "- Keep all telemetry on the Explorer HTTP proxy; do not send it directly to TheLake.",
+    "- Send telemetry to the OTLP ingest endpoint above.",
     "",
     "## Setup Instructions",
     "Apply the code and deployment configuration changes in Steps 1-4 directly in this repository first, then run Step 5 to verify live capture.",
@@ -922,7 +930,7 @@ export function buildBlackboxSetupPrompt(options: BlackboxSetupPromptOptions): s
     '- Semantic UI actions & secret-slot redaction: `captureSemanticActions: true` records user interactions as `softprobe.ui.action` (`sp-ui-action-1`) spans correlated to triggered HTTP traces. `inputCapture: "secrets-only"` records non-sensitive form inputs for replay and replaces sensitive fields with named secret slots (`PASSWORD`, `OTP`, `CARD`, `TOKEN`, `SECRET`) so raw credential values never leave the browser.',
     "- `httpBodyCapture.routes`: Keep HTTP bodies excluded by default. Find the application's real HTTP routes, configure an exact HTTP route allowlist (`method` and `path`, using a relative path for same-origin routes or a full URL / `origin` for cross-origin routes), and add `redactJsonPaths` for any app-specific sensitive JSON paths found in the code. Do not capture SQL or other non-HTTP payloads.",
     "- Built-in redaction: `RecordSdk` captures JSON bodies up to 64 KiB on a `softprobe.http.body.capture` child span (`http.request.body.content` and `http.response.body.content`) and automatically redacts `cardNumber`, `cvv`, `cvc`, `password`, and `secret` anywhere in JSON (including inside arrays) to `\"[REDACTED]\"`. Use `redactJsonPaths` for additional sensitive fields.",
-    `- Cross-origin CORS & CSP: If a backend API origin is cross-origin from the browser page, ensure the backend CORS policy allows the \`traceparent\` request header (\`Access-Control-Allow-Headers: Content-Type, traceparent\`). If the frontend sets a \`Content-Security-Policy\`, allow \`${explorerOrigin}\` in \`connect-src\`.`,
+    `- Cross-origin CORS & CSP: If a backend API origin is cross-origin from the browser page, ensure the backend CORS policy allows the \`traceparent\` request header (\`Access-Control-Allow-Headers: Content-Type, traceparent\`). If the frontend sets a \`Content-Security-Policy\`, allow \`${exporterBase}\` in \`connect-src\`.`,
     "",
     ...frameworkInstructions(options.framework, options),
     "",
@@ -1077,10 +1085,8 @@ export function auditBlackboxSetupRepo(
       /traceparent/i.test(backendFiles),
     obiConfigValidStructure:
       obiFileContent.includes('file_format: "1.0"') &&
-      (obiFileContent.includes("https://explorer.softprobe.ai/v1/traces") ||
-        obiFileContent.includes("https://explorer-staging.softprobe.ai/v1/traces") ||
-        obiFileContent.includes("https://explorer.softprobe.ai/api/thelake/v1/traces") ||
-        obiFileContent.includes("https://explorer-staging.softprobe.ai/api/thelake/v1/traces")) &&
+      (obiFileContent.includes(`${DEFAULT_INGEST_ORIGIN}/v1/traces`) ||
+        obiFileContent.includes(`${STAGING_INGEST_ORIGIN}/v1/traces`)) &&
       obiFileContent.includes('version: "2.0"') &&
       obiFileContent.includes(expected.backendPort) &&
       obiFileContent.includes("enrichment") &&

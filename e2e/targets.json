@@ -53,8 +53,10 @@
           "e2e/requirements.txt",
           "python",
           "e2e/verify_managed_session.py",
-          "--url",
-          "https://explorer-staging.softprobe.ai/api/thelake"
+          "--ingest-url",
+          "https://blackbox-ingest-staging.softprobe.ai",
+          "--query-url",
+          "https://blackbox-staging.softprobe.ai"
         ]
       },
       "preflight": {
