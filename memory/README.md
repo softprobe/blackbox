@@ -8,6 +8,40 @@ Embedded Python callers upgrading from `thelake-memory` should use the [new impo
 
 The [memory benchmarks](benchmarks/README.md) compare this checkout with Mem0, Graphiti, Hindsight and the earlier message RDF release. Install their dependencies in a separate environment.
 
+## Learn from execution feedback
+
+Use a trusted application outcome to record an attempted action. The embedded
+example below assumes an open `Store` named `store`. The [learning graph
+contract](../docs/memory-learning.md) also describes ingestion with OTLP.
+
+```python
+from blackbox_memory.learning import observation
+
+store.append([observation(
+    user_id="alex", event_id="attempt-1", session_id="invoice-42",
+    timestamp_ns=1735689600000000000, workflow="settlement", version="1",
+    inputs={"region": "west", "receipt": "R42"},
+    action="submit", accepted=False,
+)])
+reader = store.reader("alex")
+page = reader.recall("alex", learning={
+    "workflow": "settlement", "version": "1",
+    "inputs": {"region": "west", "receipt": "R44"},
+    "projection": {"region": "value", "receipt": "present"},
+    "graph": True,
+})
+lesson = page["items"][0]
+assert lesson["summary"]["state"] == "hypothesis"
+assert lesson["summary"]["last_outcome"] == "rejected"
+source = reader.get(lesson["summary"]["source"], "alex")
+assert source["attributes"]["feedback"]["inputs"]["receipt"] == "R42"
+```
+
+Send the same `learning` object to `Client.recall`, `POST /v1/memory/recall`
+or MCP `blackbox_recall`. Use `Client.get` or `blackbox_get` for evidence.
+Omit `graph` for structured results without the Turtle serialization. Use
+learning separately from text, vector and ontology profile searches.
+
 ## Run the example
 
 You need Python 3.12+, [uv](https://docs.astral.sh/uv/) and the [Blackbox CLI](../README.md). Start a local instance with `blackbox up` in a separate terminal, or use your existing local instance on port 4318. From this directory run the following in one shell. The database lives under your home directory. Use fresh demo credentials.

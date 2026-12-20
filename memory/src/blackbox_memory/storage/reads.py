@@ -4,10 +4,12 @@ import json
 import re
 
 import sqlalchemy as sa
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from ..context import conversations
 from ..errors import Invalid, NotReady
+from ..learning import LearningQuery, consolidate
 from ..ontology.definitions import digest
 from ..ontology.rdf import S, rdf_profile
 from .projection import applicable, render_graph
@@ -314,6 +316,39 @@ class Reads:
             "index_status": "current",
         }
 
+    def _learning(
+        self, db, request, user_id, task_id, limit, known_at, as_of, min_commit
+    ):
+        try:
+            request = LearningQuery.model_validate(request)
+        except ValidationError as exc:
+            raise Invalid("invalid learning request") from exc
+        current = self._cursor(db)
+        cutoff = current if known_at is None else known_at
+        check(limit, cutoff, current, min_commit)
+        e = events.c
+        feedback = e.payload["attributes"]["feedback"]
+        stmt = select(events).where(
+            e.workspace == self.workspace,
+            e.actor == user_id,
+            e.task == task_id,
+            e.kind == "action.observed",
+            ~e.hidden,
+            e.position <= cutoff,
+            feedback["workflow"].as_string() == request.workflow,
+            feedback["version"].as_string() == request.version,
+        )
+        if as_of is not None:
+            stmt = stmt.where(
+                sa.cast(e.payload["timestamp_ns"].as_string(), sa.BigInteger) <= as_of
+            )
+        rows = db.execute(stmt.order_by(e.position)).mappings()
+        return dict(
+            consolidate(self.workspace, user_id, task_id, request, rows, limit),
+            known_at=cutoff,
+            commit=current,
+        )
+
     def recall(
         self,
         user_id,
@@ -331,10 +366,31 @@ class Reads:
         plan=None,
         planned_build=None,
         searches=None,
+        learning=None,
     ):
         if (vector is None) != (space is None):
             raise Invalid("provide vector and space together")
         with self._snapshot() as db:
+            if learning is not None:
+                if (
+                    query
+                    or profile != "default"
+                    or any(
+                        x is not None
+                        for x in (
+                            types,
+                            vector,
+                            plan,
+                            planned_build,
+                            searches,
+                            max_tokens,
+                        )
+                    )
+                ):
+                    raise Invalid("incompatible learning query filters")
+                return self._learning(
+                    db, learning, user_id, task_id, limit, known_at, as_of, min_commit
+                )
             if profile == "simple":
                 if vector is not None:
                     raise Invalid("simple is a text profile")

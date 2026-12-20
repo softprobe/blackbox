@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from .errors import Conflict, Invalid, NotReady
+from .learning import LearningQuery
 from .otlp import accepted, decode_batch
 from .runtime import InferenceError, Runtime
 
@@ -36,6 +37,7 @@ class Recall(BaseModel):
     types: list[str] | None = None
     vector: list[float] | None = Field(default=None, min_length=1, max_length=16000)
     space: str | None = None
+    learning: LearningQuery | None = None
 
 
 def authorized(token):
@@ -167,7 +169,9 @@ def create_app(
 
     @app.post("/v1/memory/recall", dependencies=[authorized(read)])
     def recall(req: Recall):
-        filters = req.model_dump(exclude={"profile"})
+        if req.learning is not None:
+            return store.recall(**req.model_dump())
+        filters = req.model_dump(exclude={"profile", "learning"})
         if req.profile == "simple" or (
             req.profile == "default" and not runtime.profiles
         ):
