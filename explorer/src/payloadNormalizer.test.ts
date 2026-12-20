@@ -1,10 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  createScore,
+  createVerdict,
+  defaultFilters,
+  evaluatePolicySessionApi,
   getSession,
   getSessionRecording,
   getSpan,
+  getTrace,
+  searchSessionSpans,
+  searchSpans,
   type ExplorerConfig,
   type SpanDetail,
 } from "./api";
@@ -843,13 +850,76 @@ describe("payloadNormalizer v3.1 contract parity & G13 equivalence", () => {
     const validPrompt = buildSessionTestPrompt({ sessionId: "session+1" });
     expect(validPrompt).toContain("`session+1`");
 
-    // 2. api.ts session endpoints must reject padded/invalid session IDs before network fetch
-    const cfg: ExplorerConfig = { baseUrl: "http://127.0.0.1:1" };
-    await expect(getSession(cfg, " session+1 ")).rejects.toThrow(/Invalid session_id/);
-    await expect(getSessionRecording(cfg, " session+1 ")).rejects.toThrow(/Invalid session_id/);
-    await expect(
-      getSpan(cfg, "span-1", undefined, undefined, undefined, " session+1 "),
-    ).rejects.toThrow(/Invalid session_id/);
+    // 2. api.ts session/score/verdict/search boundaries must reject invalid raw session IDs with ZERO outgoing fetch calls
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const cfg: ExplorerConfig = { baseUrl: "http://127.0.0.1:1" };
+      await expect(getSession(cfg, " session+1 ")).rejects.toThrow(/Invalid session_id/);
+      await expect(getSessionRecording(cfg, " session+1 ")).rejects.toThrow(/Invalid session_id/);
+      await expect(
+        getSpan(cfg, "span-1", undefined, undefined, undefined, " session+1 "),
+      ).rejects.toThrow(/Invalid session_id/);
+      await expect(
+        getSpan(cfg, "span-1", undefined, undefined, undefined, ""),
+      ).rejects.toThrow(/Invalid session_id/);
+      await expect(getTrace(cfg, "trace-1", undefined, " session+1 ")).rejects.toThrow(
+        /Invalid session_id/,
+      );
+      await expect(getTrace(cfg, "trace-1", undefined, "")).rejects.toThrow(/Invalid session_id/);
+      await expect(
+        createScore(cfg, {
+          scoreId: "sc-1",
+          name: "correctness",
+          dataType: "numeric",
+          numericValue: 1,
+          sessionId: " session+1 ",
+        }),
+      ).rejects.toThrow(/Invalid session_id/);
+      await expect(
+        createScore(cfg, {
+          scoreId: "sc-2",
+          name: "correctness",
+          dataType: "numeric",
+          numericValue: 1,
+          sessionId: "",
+        }),
+      ).rejects.toThrow(/Invalid session_id/);
+      await expect(
+        createVerdict(cfg, {
+          verdict: "pass",
+          sessionId: " session+1 ",
+        }),
+      ).rejects.toThrow(/Invalid session_id/);
+      await expect(
+        createVerdict(cfg, {
+          verdict: "pass",
+          sessionId: "",
+        }),
+      ).rejects.toThrow(/Invalid session_id/);
+      await expect(
+        searchSessionSpans(cfg, "", "2026-12-20T00:00:00Z", "2026-12-21T00:00:00Z"),
+      ).rejects.toThrow(/Invalid session_id/);
+      await expect(
+        searchSessionSpans(cfg, " session+1 ", "2026-12-20T00:00:00Z", "2026-12-21T00:00:00Z"),
+      ).rejects.toThrow(/Invalid session_id/);
+      await expect(
+        searchSpans(cfg, {
+          ...defaultFilters(),
+          from: "2026-12-20T00:00:00Z",
+          to: "2026-12-21T00:00:00Z",
+          sessionId: " session+1 ",
+        }),
+      ).rejects.toThrow(/Invalid session_id/);
+      await expect(
+        evaluatePolicySessionApi("tok", { sessionId: " session+1 " }),
+      ).rejects.toThrow(/Invalid session_id/);
+      await expect(evaluatePolicySessionApi("tok", { sessionId: "" })).rejects.toThrow(
+        /Invalid session_id/,
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
 
     // 3. tempoApi parseAttributes must ONLY accept OTLP stringValue for session.id / sp.session.id
     const intSessionTrace = parseTempoTraceResponse("cccccccccccccccccccccccccccccccc", {

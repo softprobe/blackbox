@@ -21,6 +21,13 @@ function assertValidSessionId(sessionId: string): string {
   return valid;
 }
 
+function assertOptionalSessionId(sessionId: string | null | undefined): string | null {
+  if (sessionId === undefined || sessionId === null) {
+    return null;
+  }
+  return assertValidSessionId(sessionId);
+}
+
 export {
   DEMO_DEFAULT_WORKSPACE_ID,
   DEMO_HEADER,
@@ -193,7 +200,7 @@ export async function createScore(
     timestamp: input.timestamp ?? new Date().toISOString(),
     trace_id: input.traceId ?? null,
     span_id: input.spanId ?? null,
-    session_id: input.sessionId ?? null,
+    session_id: assertOptionalSessionId(input.sessionId),
     name: input.name,
     data_type: dataType,
     numeric_value: dataType === "numeric" ? input.numericValue ?? null : null,
@@ -1341,7 +1348,10 @@ export async function evaluatePolicySessionApi(
   persistedFindingId?: string;
   persistedFindingIds?: string[];
 }> {
-  return workerRequest(token, "POST", withTenantQuery("/api/ops/policies/evaluate-session", input.workspaceId ?? input.tenantId), input);
+  const validatedSessionId = assertOptionalSessionId(input.sessionId);
+  const payload =
+    validatedSessionId !== null ? { ...input, sessionId: validatedSessionId } : input;
+  return workerRequest(token, "POST", withTenantQuery("/api/ops/policies/evaluate-session", input.workspaceId ?? input.tenantId), payload);
 }
 
 
@@ -1788,13 +1798,14 @@ export async function searchSessionSpans(
   to: string,
   signal?: AbortSignal,
 ): Promise<SearchResult<SpanSummary>> {
+  const validSessionId = assertValidSessionId(sessionId);
   return searchSpans(
     config,
     {
       ...defaultFilters(),
       from,
       to,
-      sessionId,
+      sessionId: validSessionId,
     },
     signal,
   );
@@ -1822,7 +1833,7 @@ export async function getTrace(
     to: bounds.to,
     limit: String(TRACE_PAGE_LIMIT),
   });
-  if (sessionId !== undefined && sessionId !== "") {
+  if (sessionId !== undefined) {
     qs.set("session_id", assertValidSessionId(sessionId));
   }
   const first = await request<TraceDetail>(
@@ -1918,7 +1929,7 @@ export async function getSpan(
 ): Promise<SpanDetail> {
   const bounds = resolveBoundedTimeWindow({ from, to });
   const qs = new URLSearchParams({ from: bounds.from, to: bounds.to });
-  if (sessionId !== undefined && sessionId !== "") {
+  if (sessionId !== undefined) {
     qs.set("session_id", assertValidSessionId(sessionId));
   }
   return request(

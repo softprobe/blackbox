@@ -136,21 +136,24 @@ function parseAnyAttributeRecord(raw: unknown): Record<string, unknown> {
   return {};
 }
 
-function extractRawResourceAttrs(container: Record<string, unknown>): Record<string, unknown> {
+function extractAllRawResourceAttrSources(
+  container: Record<string, unknown>,
+): Record<string, unknown>[] {
+  const sources: Record<string, unknown>[] = [];
   const nestedResource = container.resource;
   if (nestedResource && typeof nestedResource === "object" && !Array.isArray(nestedResource)) {
     const resAttrs = (nestedResource as { attributes?: unknown }).attributes;
     if (resAttrs !== undefined) {
-      return parseAnyAttributeRecord(resAttrs);
+      sources.push(parseAnyAttributeRecord(resAttrs));
     }
   }
   if (container.resourceAttributes !== undefined) {
-    return parseAnyAttributeRecord(container.resourceAttributes);
+    sources.push(parseAnyAttributeRecord(container.resourceAttributes));
   }
   if (container.resource_attributes !== undefined) {
-    return parseAnyAttributeRecord(container.resource_attributes);
+    sources.push(parseAnyAttributeRecord(container.resource_attributes));
   }
-  return {};
+  return sources;
 }
 
 const tempoSearchTraceSchema = z.object({
@@ -475,7 +478,7 @@ export function filterRawTempoSearchReplayTraces(
       continue;
     }
     const traceObj = trace as Record<string, unknown>;
-    const traceResourceAttrs = extractRawResourceAttrs(traceObj);
+    const traceResourceSources = extractAllRawResourceAttrSources(traceObj);
     const spanSet = traceObj.spanSet as { spans?: unknown; matched?: number } | undefined;
     const spans = Array.isArray(spanSet?.spans) ? spanSet.spans : [];
     let hasReplay = false;
@@ -487,19 +490,20 @@ export function filterRawTempoSearchReplayTraces(
       }
       const spanRec = span as Record<string, unknown>;
       const attrs = parseAnyAttributeRecord(spanRec.attributes);
-      const spanResourceAttrs = extractRawResourceAttrs(spanRec);
-      const effectiveResourceAttrs =
-        Object.keys(spanResourceAttrs).length > 0 ? spanResourceAttrs : traceResourceAttrs;
+      const allResourceSources = [
+        ...extractAllRawResourceAttrSources(spanRec),
+        ...traceResourceSources,
+      ];
       if (
         filterObsMode &&
-        (!isObsModeVisibleAttributes(attrs, effectiveResourceAttrs) ||
-          !isObsModeVisibleAttributes(undefined, traceResourceAttrs))
+        (!isObsModeVisibleAttributes(attrs) ||
+          allResourceSources.some((res) => !isObsModeVisibleAttributes(undefined, res)))
       ) {
         continue;
       }
       const isReplay =
-        extractArexReplayMetadata(attrs, effectiveResourceAttrs).isReplay ||
-        extractArexReplayMetadata(undefined, traceResourceAttrs).isReplay ||
+        extractArexReplayMetadata(attrs).isReplay ||
+        allResourceSources.some((res) => extractArexReplayMetadata(undefined, res).isReplay) ||
         isArexReplaySpan(spanRec);
       if (isReplay) {
         if (!includeReplay) {
@@ -514,9 +518,10 @@ export function filterRawTempoSearchReplayTraces(
     if (
       !hasReplay &&
       spans.length === 0 &&
-      ((filterObsMode && !isObsModeVisibleAttributes(undefined, traceResourceAttrs)) ||
+      ((filterObsMode &&
+        traceResourceSources.some((res) => !isObsModeVisibleAttributes(undefined, res))) ||
         (!includeReplay &&
-          (extractArexReplayMetadata(undefined, traceResourceAttrs).isReplay ||
+          (traceResourceSources.some((res) => extractArexReplayMetadata(undefined, res).isReplay) ||
             isArexReplaySpan(traceObj))))
     ) {
       continue;

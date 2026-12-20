@@ -420,6 +420,42 @@ describe("spUnifiedTrace PR-X1 Spec B §5.4 & R2-P0-02", () => {
           },
         },
         {
+          traceID: "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a",
+          rootServiceName: "hidden-by-empty-nested-resource-plus-disabled-resourceAttributes",
+          spanSet: {
+            matched: 1,
+            spans: [
+              {
+                spanID: "c1c1c1c1c1c1c1c1",
+                attributes: [{ key: "sp.obs.mode", value: { stringValue: "legacy" } }],
+                resource: { attributes: [] },
+                resourceAttributes: [
+                  { key: "sp.obs.mode", value: { stringValue: "obs_disabled" } },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          traceID: "3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b",
+          rootServiceName: "hidden-by-unrelated-nested-resource-plus-disabled-resourceAttributes",
+          spanSet: {
+            matched: 1,
+            spans: [
+              {
+                spanID: "c2c2c2c2c2c2c2c2",
+                attributes: [{ key: "sp.obs.mode", value: { stringValue: "legacy" } }],
+                resource: {
+                  attributes: [{ key: "service.name", value: { stringValue: "svc" } }],
+                },
+                resourceAttributes: [
+                  { key: "sp.obs.mode", value: { stringValue: "obs_disabled" } },
+                ],
+              },
+            ],
+          },
+        },
+        {
           traceID: "44444444444444444444444444444444",
           rootServiceName: "visible-obs",
           spanSet: {

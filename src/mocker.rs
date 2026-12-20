@@ -1193,6 +1193,30 @@ fn extract_entry_capture(
     }
 }
 
+fn sync_legacy_target_headers(
+    target: &mut TargetPayload,
+    resolved_headers: &crate::payload_resolver::ResolvedPayloadField,
+    resolved_headers_map: &BTreeMap<String, String>,
+) {
+    if resolved_headers.state.is_suppressed_or_omitted() {
+        target.attributes.remove("Headers");
+        target.attributes.remove("headers");
+        return;
+    }
+    if resolved_headers.value.is_some() {
+        if !resolved_headers_map.is_empty() {
+            target.attributes.insert(
+                "Headers".to_string(),
+                serde_json::to_value(resolved_headers_map).unwrap_or_else(|_| json!({})),
+            );
+            target.attributes.remove("headers");
+        } else if resolved_headers.source != PayloadSourceKind::LegacyMockerTarget {
+            target.attributes.insert("Headers".to_string(), json!({}));
+            target.attributes.remove("headers");
+        }
+    }
+}
+
 fn extract_mock_stub(
     span: &Value,
     attrs: Option<&serde_json::Map<String, Value>>,
@@ -1249,8 +1273,7 @@ fn extract_mock_stub(
 
     let use_legacy_req_target = resolved.request_body.source
         == PayloadSourceKind::LegacyMockerTarget
-        && !resolved.request_body.state.is_suppressed_or_omitted()
-        && !resolved.request_headers.state.is_suppressed_or_omitted();
+        && !resolved.request_body.state.is_suppressed_or_omitted();
     let mut target_request = if use_legacy_req_target {
         attrs
             .and_then(|m| m.get("sp_target_request_json"))
@@ -1298,19 +1321,15 @@ fn extract_mock_stub(
             payload_type: Some("java.lang.String".to_string()),
         }
     });
-    if !resolved.request_headers_map.is_empty()
-        && !target_request.attributes.contains_key("Headers")
-    {
-        target_request.attributes.insert(
-            "Headers".to_string(),
-            serde_json::to_value(&resolved.request_headers_map).unwrap_or_else(|_| json!({})),
-        );
-    }
+    sync_legacy_target_headers(
+        &mut target_request,
+        &resolved.request_headers,
+        &resolved.request_headers_map,
+    );
 
     let use_legacy_resp_target = resolved.response_body.source
         == PayloadSourceKind::LegacyMockerTarget
-        && !resolved.response_body.state.is_suppressed_or_omitted()
-        && !resolved.response_headers.state.is_suppressed_or_omitted();
+        && !resolved.response_body.state.is_suppressed_or_omitted();
     let mut target_response = if use_legacy_resp_target {
         attrs
             .and_then(|m| m.get("sp_target_response_json"))
@@ -1357,14 +1376,11 @@ fn extract_mock_stub(
             payload_type: Some("java.lang.String".to_string()),
         }
     });
-    if !resolved.response_headers_map.is_empty()
-        && !target_response.attributes.contains_key("Headers")
-    {
-        target_response.attributes.insert(
-            "Headers".to_string(),
-            serde_json::to_value(&resolved.response_headers_map).unwrap_or_else(|_| json!({})),
-        );
-    }
+    sync_legacy_target_headers(
+        &mut target_response,
+        &resolved.response_headers,
+        &resolved.response_headers_map,
+    );
 
     let stub_id = span
         .get("span_id")
@@ -2272,5 +2288,347 @@ mod tests {
                 .and_then(Value::as_str),
             Some("merged")
         );
+
+        // 4) R3 P1-01: Legacy Target header sync across all 4 cases on BOTH request and response sides:
+        //    (a) Legacy Headers: {} + helper headers -> helper headers overwrite {}
+        //    (b) Legacy Headers: null + helper headers -> helper headers overwrite null
+        //    (c) Existing legacy Headers conflicting with canonical Event headers -> canonical Event wins
+        //    (d) Explicit header omission (payload.headers.omitted_reason) & suppression
+        //        (payload.headers.capture="disabled") -> legacy Headers removed while preserving body/type/attrs!
+        let r3_spans = vec![
+            json!({
+                "span_id": "9000000000000001",
+                "name": "POST /r3-entry",
+                "span_kind": "SERVER",
+                "start_time": "2026-12-20T00:00:00Z",
+                "service_name": "orders-legacy",
+                "attributes": { "http.request.method": "POST", "url.path": "/r3-entry" }
+            }),
+            // Case (a): Legacy Headers: {} + complementary helper headers on BOTH req & resp
+            json!({
+                "span_id": "9000000000000002",
+                "name": "POST /case-empty-obj",
+                "start_time": "2026-12-20T00:00:01Z",
+                "service_name": "orders-legacy",
+                "attributes": {
+                    "sp_category_type": "HttpClient",
+                    "sp_operation_name": "POST /case-empty-obj",
+                    "sp_target_request_json": json!({
+                        "body": "req-empty-obj",
+                        "attributes": { "Headers": {}, "KeepReq": "a" },
+                        "type": "com.example.EmptyObjReq"
+                    }).to_string(),
+                    "sp_target_response_json": json!({
+                        "body": "resp-empty-obj",
+                        "attributes": { "Headers": {}, "KeepResp": "a" },
+                        "type": "com.example.EmptyObjResp"
+                    }).to_string()
+                }
+            }),
+            json!({
+                "span_id": "9000000000000003",
+                "parent_span_id": "9000000000000002",
+                "name": "softprobe.http.body.capture",
+                "span_type": "http_body",
+                "events": [
+                    { "name": "http.request", "attributes": { "http.request.headers": "{\"x-helper-req\":\"from-a\"}" } },
+                    { "name": "http.response", "attributes": { "http.response.headers": "{\"x-helper-resp\":\"from-a\"}" } }
+                ]
+            }),
+            // Case (b): Legacy Headers: null + complementary helper headers on BOTH req & resp
+            json!({
+                "span_id": "9000000000000004",
+                "name": "POST /case-null-hdr",
+                "start_time": "2026-12-20T00:00:02Z",
+                "service_name": "orders-legacy",
+                "attributes": {
+                    "sp_category_type": "HttpClient",
+                    "sp_operation_name": "POST /case-null-hdr",
+                    "sp_target_request_json": json!({
+                        "body": "req-null-hdr",
+                        "attributes": { "Headers": Value::Null, "KeepReq": "b" },
+                        "type": "com.example.NullHdrReq"
+                    }).to_string(),
+                    "sp_target_response_json": json!({
+                        "body": "resp-null-hdr",
+                        "attributes": { "Headers": Value::Null, "KeepResp": "b" },
+                        "type": "com.example.NullHdrResp"
+                    }).to_string()
+                }
+            }),
+            json!({
+                "span_id": "9000000000000005",
+                "parent_span_id": "9000000000000004",
+                "name": "softprobe.http.body.capture",
+                "span_type": "http_body",
+                "events": [
+                    { "name": "http.request", "attributes": { "http.request.headers": "{\"x-helper-req\":\"from-b\"}" } },
+                    { "name": "http.response", "attributes": { "http.response.headers": "{\"x-helper-resp\":\"from-b\"}" } }
+                ]
+            }),
+            // Case (c): Conflicting legacy Headers vs higher-priority canonical Event headers on BOTH req & resp
+            json!({
+                "span_id": "9000000000000006",
+                "name": "POST /case-conflict",
+                "start_time": "2026-12-20T00:00:03Z",
+                "service_name": "orders-legacy",
+                "attributes": {
+                    "sp_category_type": "HttpClient",
+                    "sp_operation_name": "POST /case-conflict",
+                    "sp_target_request_json": json!({
+                        "body": "req-conflict",
+                        "attributes": { "Headers": { "x-shared": "legacy-old", "x-legacy-only": "stale" }, "KeepReq": "c" },
+                        "type": "com.example.ConflictReq"
+                    }).to_string(),
+                    "sp_target_response_json": json!({
+                        "body": "resp-conflict",
+                        "attributes": { "Headers": { "x-shared": "legacy-old", "x-legacy-only": "stale" }, "KeepResp": "c" },
+                        "type": "com.example.ConflictResp"
+                    }).to_string()
+                },
+                "events": [
+                    { "name": "http.request", "attributes": { "http.request.headers": "{\"x-shared\":\"canonical-win\"}" } },
+                    { "name": "http.response", "attributes": { "http.response.headers": "{\"x-shared\":\"canonical-win\"}" } }
+                ]
+            }),
+            // Case (d1): Explicit header omission (payload.headers.omitted_reason) on BOTH req & resp
+            json!({
+                "span_id": "9000000000000007",
+                "name": "POST /case-omitted-hdr",
+                "start_time": "2026-12-20T00:00:04Z",
+                "service_name": "orders-legacy",
+                "attributes": {
+                    "sp_category_type": "HttpClient",
+                    "sp_operation_name": "POST /case-omitted-hdr",
+                    "sp_target_request_json": json!({
+                        "body": "req-omitted-hdr",
+                        "attributes": { "Headers": { "authorization": "STALE_REQ_SECRET" }, "KeepReq": "d1" },
+                        "type": "com.example.OmitHdrReq"
+                    }).to_string(),
+                    "sp_target_response_json": json!({
+                        "body": "resp-omitted-hdr",
+                        "attributes": { "Headers": { "set-cookie": "STALE_RESP_SECRET" }, "KeepResp": "d1" },
+                        "type": "com.example.OmitHdrResp"
+                    }).to_string()
+                },
+                "events": [
+                    { "name": "http.request", "attributes": { "payload.headers.omitted_reason": "budget_exceeded" } },
+                    { "name": "http.response", "attributes": { "payload.headers.omitted_reason": "budget_exceeded" } }
+                ]
+            }),
+            // Case (d2): Span-level payload.headers.capture="disabled" on BOTH req & resp
+            json!({
+                "span_id": "9000000000000008",
+                "name": "POST /case-disabled-hdr",
+                "start_time": "2026-12-20T00:00:05Z",
+                "service_name": "orders-legacy",
+                "attributes": {
+                    "sp_category_type": "HttpClient",
+                    "sp_operation_name": "POST /case-disabled-hdr",
+                    "payload.headers.capture": "disabled",
+                    "sp_target_request_json": json!({
+                        "body": "req-disabled-hdr",
+                        "attributes": { "Headers": { "authorization": "STALE_DISABLED_REQ" }, "KeepReq": "d2" },
+                        "type": "com.example.DisabledHdrReq"
+                    }).to_string(),
+                    "sp_target_response_json": json!({
+                        "body": "resp-disabled-hdr",
+                        "attributes": { "Headers": { "set-cookie": "STALE_DISABLED_RESP" }, "KeepResp": "d2" },
+                        "type": "com.example.DisabledHdrResp"
+                    }).to_string()
+                }
+            }),
+        ];
+
+        let prepared_r3 = prepare_trace_spans_for_promotion(r3_spans);
+        let promoted_r3 = promote_trace_spans_to_test_case(
+            PromoteTraceInput {
+                workspace_id: ws,
+                case_id: "tc-r3-header-sync".to_string(),
+                trace_id: "dddddddddddddddddddddddddddddddd".to_string(),
+                title: "R3 legacy header sync".to_string(),
+                description: String::new(),
+                labels: Vec::new(),
+                suite_name: None,
+                service_override: None,
+            },
+            &prepared_r3,
+        )
+        .expect("promote r3 spans");
+        assert_eq!(promoted_r3.payload.mocks.len(), 5);
+
+        // (a) Headers: {} overwritten by helper headers; body/type/attrs preserved
+        let m_a = &promoted_r3.payload.mocks[0];
+        assert_eq!(m_a.target_request.body.as_deref(), Some("req-empty-obj"));
+        assert_eq!(
+            m_a.target_request.payload_type.as_deref(),
+            Some("com.example.EmptyObjReq")
+        );
+        assert_eq!(
+            m_a.target_request
+                .attributes
+                .get("KeepReq")
+                .and_then(Value::as_str),
+            Some("a")
+        );
+        assert_eq!(
+            m_a.target_request.attributes.get("Headers"),
+            Some(&json!({"x-helper-req": "from-a"}))
+        );
+        assert_eq!(m_a.target_response.body.as_deref(), Some("resp-empty-obj"));
+        assert_eq!(
+            m_a.target_response.payload_type.as_deref(),
+            Some("com.example.EmptyObjResp")
+        );
+        assert_eq!(
+            m_a.target_response
+                .attributes
+                .get("KeepResp")
+                .and_then(Value::as_str),
+            Some("a")
+        );
+        assert_eq!(
+            m_a.target_response.attributes.get("Headers"),
+            Some(&json!({"x-helper-resp": "from-a"}))
+        );
+
+        // (b) Headers: null overwritten by helper headers; body/type/attrs preserved
+        let m_b = &promoted_r3.payload.mocks[1];
+        assert_eq!(m_b.target_request.body.as_deref(), Some("req-null-hdr"));
+        assert_eq!(
+            m_b.target_request.payload_type.as_deref(),
+            Some("com.example.NullHdrReq")
+        );
+        assert_eq!(
+            m_b.target_request
+                .attributes
+                .get("KeepReq")
+                .and_then(Value::as_str),
+            Some("b")
+        );
+        assert_eq!(
+            m_b.target_request.attributes.get("Headers"),
+            Some(&json!({"x-helper-req": "from-b"}))
+        );
+        assert_eq!(m_b.target_response.body.as_deref(), Some("resp-null-hdr"));
+        assert_eq!(
+            m_b.target_response.payload_type.as_deref(),
+            Some("com.example.NullHdrResp")
+        );
+        assert_eq!(
+            m_b.target_response
+                .attributes
+                .get("KeepResp")
+                .and_then(Value::as_str),
+            Some("b")
+        );
+        assert_eq!(
+            m_b.target_response.attributes.get("Headers"),
+            Some(&json!({"x-helper-resp": "from-b"}))
+        );
+
+        // (c) Canonical Event headers overwrite conflicting legacy Headers
+        let m_c = &promoted_r3.payload.mocks[2];
+        assert_eq!(m_c.target_request.body.as_deref(), Some("req-conflict"));
+        assert_eq!(
+            m_c.target_request.payload_type.as_deref(),
+            Some("com.example.ConflictReq")
+        );
+        assert_eq!(
+            m_c.target_request
+                .attributes
+                .get("KeepReq")
+                .and_then(Value::as_str),
+            Some("c")
+        );
+        assert_eq!(
+            m_c.target_request.attributes.get("Headers"),
+            Some(&json!({"x-shared": "canonical-win"}))
+        );
+        assert_eq!(m_c.target_response.body.as_deref(), Some("resp-conflict"));
+        assert_eq!(
+            m_c.target_response.payload_type.as_deref(),
+            Some("com.example.ConflictResp")
+        );
+        assert_eq!(
+            m_c.target_response
+                .attributes
+                .get("KeepResp")
+                .and_then(Value::as_str),
+            Some("c")
+        );
+        assert_eq!(
+            m_c.target_response.attributes.get("Headers"),
+            Some(&json!({"x-shared": "canonical-win"}))
+        );
+
+        // (d1) Explicit header omission strips legacy Headers while preserving body/type/attrs & non-lossless meta
+        let m_d1 = &promoted_r3.payload.mocks[3];
+        assert_eq!(m_d1.target_request.body.as_deref(), Some("req-omitted-hdr"));
+        assert_eq!(
+            m_d1.target_request.payload_type.as_deref(),
+            Some("com.example.OmitHdrReq")
+        );
+        assert_eq!(
+            m_d1.target_request
+                .attributes
+                .get("KeepReq")
+                .and_then(Value::as_str),
+            Some("d1")
+        );
+        assert!(!m_d1.target_request.attributes.contains_key("Headers"));
+        assert_eq!(
+            m_d1.target_response.body.as_deref(),
+            Some("resp-omitted-hdr")
+        );
+        assert_eq!(
+            m_d1.target_response.payload_type.as_deref(),
+            Some("com.example.OmitHdrResp")
+        );
+        assert_eq!(
+            m_d1.target_response
+                .attributes
+                .get("KeepResp")
+                .and_then(Value::as_str),
+            Some("d1")
+        );
+        assert!(!m_d1.target_response.attributes.contains_key("Headers"));
+        assert!(m_d1.payload_capture.as_ref().is_some_and(|pc| !pc.lossless));
+
+        // (d2) Span-level payload.headers.capture="disabled" strips legacy Headers while preserving body/type/attrs
+        let m_d2 = &promoted_r3.payload.mocks[4];
+        assert_eq!(
+            m_d2.target_request.body.as_deref(),
+            Some("req-disabled-hdr")
+        );
+        assert_eq!(
+            m_d2.target_request.payload_type.as_deref(),
+            Some("com.example.DisabledHdrReq")
+        );
+        assert_eq!(
+            m_d2.target_request
+                .attributes
+                .get("KeepReq")
+                .and_then(Value::as_str),
+            Some("d2")
+        );
+        assert!(!m_d2.target_request.attributes.contains_key("Headers"));
+        assert_eq!(
+            m_d2.target_response.body.as_deref(),
+            Some("resp-disabled-hdr")
+        );
+        assert_eq!(
+            m_d2.target_response.payload_type.as_deref(),
+            Some("com.example.DisabledHdrResp")
+        );
+        assert_eq!(
+            m_d2.target_response
+                .attributes
+                .get("KeepResp")
+                .and_then(Value::as_str),
+            Some("d2")
+        );
+        assert!(!m_d2.target_response.attributes.contains_key("Headers"));
+        assert!(m_d2.payload_capture.as_ref().is_some_and(|pc| !pc.lossless));
     }
 }
