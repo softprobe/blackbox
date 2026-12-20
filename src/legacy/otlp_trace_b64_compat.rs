@@ -187,19 +187,27 @@ fn sync_one_side(
     spec: SpanTargetSideSpec<'_>,
 ) -> String {
     let existing_attr = find_kv_str(attrs, spec.attr_key).filter(|s| !s.trim().is_empty());
-    let ev_idx = events.iter().position(|e| e.name == spec.event_name);
-    let existing_ev_body = ev_idx
-        .and_then(|idx| find_kv_str(&events[idx].attributes, spec.body_attr_key))
-        .filter(|s| !s.is_empty());
 
-    // §1.2, §4.1.B, §5.3.2: NEVER re-wrap, transcode, decode+re-encode, or overwrite existing
-    // raw encoded Target bytes already present in an AuthorizedRecording Event.
-    if let Some(raw_ev_body) = existing_ev_body {
-        return raw_ev_body;
+    // §1.2, §1.4.3, §4.1.B, §5.3.2, G15:
+    // Inspect ALL matching same-side Events before synthesizing a body.
+    // Treat ANY existing body key (including explicit empty `""`) on ANY matching Event as
+    // authoritative so we NEVER overwrite `""`, NEVER re-wrap/transcode raw encoded Target bytes,
+    // and NEVER insert a competing Target body into a headers-only sibling Event.
+    let mut first_ev_idx: Option<usize> = None;
+    for (idx, ev) in events.iter().enumerate() {
+        if ev.name != spec.event_name {
+            continue;
+        }
+        if first_ev_idx.is_none() {
+            first_ev_idx = Some(idx);
+        }
+        if let Some(raw_ev_body) = find_kv_str(&ev.attributes, spec.body_attr_key) {
+            return raw_ev_body;
+        }
     }
 
     if let Some(target_str) = existing_attr {
-        if let Some(idx) = ev_idx {
+        if let Some(idx) = first_ev_idx {
             upsert_kv_str(&mut events[idx].attributes, spec.body_attr_key, &target_str);
         } else {
             events.push(OtlpSpanEvent {
@@ -245,5 +253,125 @@ fn upsert_kv_str(kvs: &mut Vec<KeyValue>, key: &str, val: &str) {
                 value: Some(any_value::Value::StringValue(val.to_string())),
             }),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opentelemetry_proto::tonic::common::v1::{any_value, AnyValue, KeyValue};
+    use opentelemetry_proto::tonic::trace::v1::span::Event as OtlpEvent;
+
+    fn str_kv(k: &str, v: &str) -> KeyValue {
+        KeyValue {
+            key: k.to_string(),
+            value: Some(AnyValue {
+                value: Some(any_value::Value::StringValue(v.to_string())),
+            }),
+        }
+    }
+
+    fn get_kv<'a>(kvs: &'a [KeyValue], key: &str) -> Option<&'a str> {
+        kvs.iter().find(|kv| kv.key == key).and_then(|kv| {
+            kv.value.as_ref().and_then(|v| match &v.value {
+                Some(any_value::Value::StringValue(s)) => Some(s.as_str()),
+                _ => None,
+            })
+        })
+    }
+
+    #[test]
+    fn sync_one_side_preserves_second_event_body_without_injecting_into_headers_only_first_event() {
+        let span_attrs = vec![
+            str_kv(
+                "sp_target_request_json",
+                r#"{"body":"ATTR_REQ_MUST_NOT_INJECT"}"#,
+            ),
+            str_kv(
+                "sp_target_response_json",
+                r#"{"body":"ATTR_RESP_MUST_NOT_INJECT"}"#,
+            ),
+        ];
+        let mut events = vec![
+            OtlpEvent {
+                time_unix_nano: 1,
+                name: "http.request".to_string(),
+                attributes: vec![str_kv(
+                    "http.request.headers",
+                    r#"{"content-type":"application/json"}"#,
+                )],
+                dropped_attributes_count: 0,
+            },
+            OtlpEvent {
+                time_unix_nano: 2,
+                name: "http.request".to_string(),
+                attributes: vec![str_kv("http.request.body", "AUTHORITATIVE_REQ_EVENT_2")],
+                dropped_attributes_count: 0,
+            },
+            OtlpEvent {
+                time_unix_nano: 3,
+                name: "http.response".to_string(),
+                attributes: vec![str_kv("http.response.headers", r#"{"x-resp":"1"}"#)],
+                dropped_attributes_count: 0,
+            },
+            OtlpEvent {
+                time_unix_nano: 4,
+                name: "http.response".to_string(),
+                attributes: vec![str_kv("http.response.body", "AUTHORITATIVE_RESP_EVENT_2")],
+                dropped_attributes_count: 0,
+            },
+        ];
+
+        sync_target_attributes_and_events(&span_attrs, &mut events, 10);
+
+        assert_eq!(events.len(), 4);
+        assert_eq!(
+            get_kv(&events[0].attributes, "http.request.body"),
+            None,
+            "headers-only first http.request Event must NOT receive a competing body from sp_target_request_json"
+        );
+        assert_eq!(
+            get_kv(&events[1].attributes, "http.request.body"),
+            Some("AUTHORITATIVE_REQ_EVENT_2")
+        );
+        assert_eq!(
+            get_kv(&events[2].attributes, "http.response.body"),
+            None,
+            "headers-only first http.response Event must NOT receive a competing body from sp_target_response_json"
+        );
+        assert_eq!(
+            get_kv(&events[3].attributes, "http.response.body"),
+            Some("AUTHORITATIVE_RESP_EVENT_2")
+        );
+    }
+
+    #[test]
+    fn sync_one_side_preserves_explicit_empty_string_event_body() {
+        let span_attrs = vec![
+            str_kv("sp_target_request_json", r#"{"body":"NON_EMPTY_ATTR_REQ"}"#),
+            str_kv("sp_target_resp", "NON_EMPTY_ATTR_RESP"),
+        ];
+        let mut events = vec![
+            OtlpEvent {
+                time_unix_nano: 1,
+                name: "http.request".to_string(),
+                attributes: vec![str_kv("http.request.body", "")],
+                dropped_attributes_count: 0,
+            },
+            OtlpEvent {
+                time_unix_nano: 2,
+                name: "http.response".to_string(),
+                attributes: vec![str_kv("http.response.body", "")],
+                dropped_attributes_count: 0,
+            },
+        ];
+
+        sync_target_attributes_and_events(&span_attrs, &mut events, 10);
+
+        assert_eq!(get_kv(&events[0].attributes, "http.request.body"), Some(""));
+        assert_eq!(
+            get_kv(&events[1].attributes, "http.response.body"),
+            Some("")
+        );
     }
 }

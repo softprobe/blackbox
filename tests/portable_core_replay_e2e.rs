@@ -69,6 +69,8 @@ fn scrubbed_cli_command(bin: &Path, home_dir: &Path) -> Command {
         "AREX_DATABASE_URL",
         "WORKSPACE_DATABASE_URL",
         "THELAKE_PG_DSN",
+        "THELAKE_METADATA_SCHEMA",
+        "DUCKLAKE_METADATA_PATH",
         "SUPABASE_JWT_SECRET",
         "SUPABASE_URL",
         "AUTH_MODE",
@@ -206,15 +208,8 @@ async fn portable_core_replay_pull_replay_and_mcp_work_without_postgres() {
     let otlp_http_port = free_tcp_port();
     let ext_path = resolve_ducklake_extension_for_test();
 
-    let pg_dsn = std::env::var("AREX_TEST_DATABASE_URL").unwrap_or_else(|_| {
-        "host=127.0.0.1 port=5432 user=ducklake password=ducklake dbname=ducklake sslmode=disable"
-            .to_string()
-    });
-    let schema = format!("portable_core_local_{}", Uuid::new_v4().simple());
     let mut cmd = scrubbed_cli_command(blackbox_bin, &home_dir);
     cmd.env("DUCKLAKE_EXTENSION_PATH", &ext_path)
-        .env("THELAKE_PG_DSN", &pg_dsn)
-        .env("THELAKE_METADATA_SCHEMA", &schema)
         .args([
             "up",
             "--data-dir",
@@ -255,6 +250,11 @@ async fn portable_core_replay_pull_replay_and_mcp_work_without_postgres() {
         }
     }
     assert!(ready, "blackbox up did not report readiness in 30s");
+    assert!(
+        data_dir.join("catalog.sqlite").is_file(),
+        "expected offline local SQLite catalog at {}",
+        data_dir.join("catalog.sqlite").display()
+    );
 
     let ui_base = format!("http://127.0.0.1:{ui_port}");
     let otlp_base = format!("http://127.0.0.1:{otlp_http_port}");
@@ -877,7 +877,7 @@ async fn cloud_portable_replay_enforces_ssrf() {
         .workspaces
         .provision_scope(softprobe_runtime::workspace::ScopeProvisioningRequest {
             scope_id: ws_id.to_string(),
-            metadata_schema: config.ducklake.metadata_schema.clone(),
+            metadata_schema: config.ducklake.effective_metadata_schema().to_string(),
             data_path: config.ducklake.data_path.clone(),
         })
         .await

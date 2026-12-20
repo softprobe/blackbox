@@ -29,16 +29,6 @@ impl ExtensionSpanHook {
         }
     }
 
-    pub fn enqueue_spans(&self, spans: Vec<Span>) {
-        if spans.is_empty() || !self.host.has_configured_extensions() {
-            return;
-        }
-        let sender = self.ensure_worker();
-        if let Err(err) = sender.try_send(spans) {
-            warn!("extension span hook queue saturated or closed; dropping batch: {err}");
-        }
-    }
-
     fn ensure_worker(&self) -> mpsc::Sender<Vec<Span>> {
         self.tx
             .get_or_init(|| {

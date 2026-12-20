@@ -30,6 +30,15 @@ pub fn is_valid_session_id(raw: &str) -> bool {
             .all(|&b| (SESSION_ID_ASCII_MIN..=SESSION_ID_ASCII_MAX).contains(&b))
 }
 
+/// Validate a raw `session.id` without trimming or normalization, returning `Some(raw)` iff valid.
+pub fn validate_raw_session_id(raw: &str) -> Option<&str> {
+    if is_valid_session_id(raw) {
+        Some(raw)
+    } else {
+        None
+    }
+}
+
 /// Structured capture state for a single telemetry payload field (§3.2, §5.3.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -239,20 +248,19 @@ pub fn parse_json_attr_map(raw: Option<&Value>) -> HashMap<String, Value> {
             let Some(k) = entry.get("key").and_then(Value::as_str) else {
                 continue;
             };
-            let Some(val) = entry.get("value") else {
-                continue;
-            };
-            let normalized = if let Some(s) = val.get("stringValue") {
-                s.clone()
-            } else if let Some(b) = val.get("boolValue") {
-                b.clone()
-            } else if let Some(i) = val.get("intValue") {
-                i.clone()
-            } else if let Some(d) = val.get("doubleValue") {
-                d.clone()
-            } else {
-                val.clone()
-            };
+            let val = entry.get("value").unwrap_or(&Value::Null);
+            let normalized =
+                if let Some(s) = val.get("stringValue").or_else(|| val.get("string_value")) {
+                    s.clone()
+                } else if let Some(b) = val.get("boolValue").or_else(|| val.get("bool_value")) {
+                    b.clone()
+                } else if let Some(i) = val.get("intValue").or_else(|| val.get("int_value")) {
+                    i.clone()
+                } else if let Some(d) = val.get("doubleValue").or_else(|| val.get("double_value")) {
+                    d.clone()
+                } else {
+                    val.clone()
+                };
             map.insert(k.to_string(), normalized);
         }
     }
@@ -1025,18 +1033,51 @@ pub fn resolve_span_payloads(span: &Value) -> ResolvedSpanPayloads {
     }
 }
 
+fn is_replay_env_value(val: &Value) -> bool {
+    if let Some(i) = val.as_i64() {
+        return i == 2;
+    }
+    if let Some(u) = val.as_u64() {
+        return u == 2;
+    }
+    if let Some(f) = val.as_f64() {
+        return f == 2.0;
+    }
+    if let Some(s) = val.as_str() {
+        return s.trim().parse::<i64>().ok() == Some(2);
+    }
+    false
+}
+
 /// Evaluate §1.2 `isObservationVisible` on a JSON span object (checking BOTH `sp.mode` and
-/// `sp_mode`, all replay ID keys, all `env == 2` keys, and strict `sp.obs.mode` across span &
-/// resource attributes).
+/// `sp_mode`, all replay ID keys, all `env == 2` keys, and strict `sp.obs.mode` independently
+/// across span & resource attributes, failing closed on any present non-`"legacy"` value).
 pub fn is_span_observation_visible(span: &Value) -> bool {
-    let attrs = parse_json_attr_map(span.get("attributes"));
-    let res_attrs = parse_json_attr_map(span.get("resource_attributes"));
+    let attrs = parse_json_attr_map(
+        span.get("attributes")
+            .or_else(|| span.get("spanAttributes")),
+    );
+    let res_attrs = parse_json_attr_map(
+        span.get("resource_attributes")
+            .or_else(|| span.get("resourceAttributes")),
+    );
     let sources = [&attrs, &res_attrs];
 
-    // Check strict sp.obs.mode (absent or exact "legacy")
+    // Top-level promoted replay columns (if present on a SpanRow JSON).
+    if non_empty_trimmed_str(span.get("record_replay_id")).is_some() {
+        return false;
+    }
+    if let Some(env_val) = span.get("record_environment") {
+        if is_replay_env_value(env_val) {
+            return false;
+        }
+    }
+
+    // Check strict sp.obs.mode independently across every attribute source:
+    // absent or exact string "legacy" only; ANY present non-string / null / empty / other value fails closed!
     for src in sources {
-        if let Some(raw) = src.get(visibility::OBS_MODE_KEY).and_then(Value::as_str) {
-            if raw != visibility::OBS_MODE_ALLOWED_VISIBLE {
+        if let Some(raw) = src.get(visibility::OBS_MODE_KEY) {
+            if raw.as_str() != Some(visibility::OBS_MODE_ALLOWED_VISIBLE) {
                 return false;
             }
         }
@@ -1062,17 +1103,17 @@ pub fn is_span_observation_visible(span: &Value) -> bool {
         }
     }
 
-    // Check replay environment == 2
+    // Check replay environment == 2 (including numeric strings like "02", "+2", " 2 ")
     for src in sources {
         for &k in visibility::REPLAY_ENVIRONMENT_KEYS {
             if let Some(v) = src.get(k) {
-                if v.as_i64() == Some(2) || v.as_str().is_some_and(|s| s.trim() == "2") {
+                if is_replay_env_value(v) {
                     return false;
                 }
             }
         }
         if let Some(v) = src.get("arex.record.environment") {
-            if v.as_i64() == Some(2) || v.as_str().is_some_and(|s| s.trim() == "2") {
+            if is_replay_env_value(v) {
                 return false;
             }
         }
@@ -1145,7 +1186,12 @@ fn upsert_canonical_event_field(
             .entry("attributes".to_string())
             .or_insert_with(|| Value::Object(Map::new()));
         if !ev_attrs.is_object() {
-            *ev_attrs = Value::Object(Map::new());
+            let parsed = parse_json_attr_map(Some(ev_attrs));
+            let mut converted = Map::new();
+            for (k, v) in parsed {
+                converted.insert(k, v);
+            }
+            *ev_attrs = Value::Object(converted);
         }
         if let Some(map) = ev_attrs.as_object_mut() {
             map.insert(attr_key.to_string(), Value::String(attr_val.to_string()));
@@ -1297,43 +1343,53 @@ pub fn coalesce_http_body_spans(spans: Vec<Value>) -> Vec<Value> {
         }
 
         // Surface opaque canonical HTTP bodies onto `http_request_body`/`http_response_body` and
-        // `input`/`output`, while strictly scrubbing suppressed/omitted fields!
+        // `input`/`output`, while strictly scrubbing suppressed/omitted fields and preserving
+        // `LegacyMockerTarget` provenance (never flattening legacy target payloads into
+        // PhysicalColumn-shaped fields that mask their legacy provenance during mock promotion!).
         if let Some(obj) = sp.as_object_mut() {
             if resolved.request_body.state.is_suppressed_or_omitted() {
                 obj.remove("http_request_body");
                 obj.remove("input");
-            } else if let Some(ref req) = resolved.request_body.value {
-                obj.insert("http_request_body".to_string(), Value::String(req.clone()));
-                obj.insert("input".to_string(), Value::String(req.clone()));
+            } else if resolved.request_body.source != PayloadSourceKind::LegacyMockerTarget {
+                if let Some(ref req) = resolved.request_body.value {
+                    obj.insert("http_request_body".to_string(), Value::String(req.clone()));
+                    obj.insert("input".to_string(), Value::String(req.clone()));
+                }
             }
 
             if resolved.request_headers.state.is_suppressed_or_omitted() {
                 obj.remove("http_request_headers");
-            } else if let Some(ref req_h) = resolved.request_headers.value {
-                obj.insert(
-                    "http_request_headers".to_string(),
-                    Value::String(req_h.clone()),
-                );
+            } else if resolved.request_headers.source != PayloadSourceKind::LegacyMockerTarget {
+                if let Some(ref req_h) = resolved.request_headers.value {
+                    obj.insert(
+                        "http_request_headers".to_string(),
+                        Value::String(req_h.clone()),
+                    );
+                }
             }
 
             if resolved.response_body.state.is_suppressed_or_omitted() {
                 obj.remove("http_response_body");
                 obj.remove("output");
-            } else if let Some(ref resp) = resolved.response_body.value {
-                obj.insert(
-                    "http_response_body".to_string(),
-                    Value::String(resp.clone()),
-                );
-                obj.insert("output".to_string(), Value::String(resp.clone()));
+            } else if resolved.response_body.source != PayloadSourceKind::LegacyMockerTarget {
+                if let Some(ref resp) = resolved.response_body.value {
+                    obj.insert(
+                        "http_response_body".to_string(),
+                        Value::String(resp.clone()),
+                    );
+                    obj.insert("output".to_string(), Value::String(resp.clone()));
+                }
             }
 
             if resolved.response_headers.state.is_suppressed_or_omitted() {
                 obj.remove("http_response_headers");
-            } else if let Some(ref resp_h) = resolved.response_headers.value {
-                obj.insert(
-                    "http_response_headers".to_string(),
-                    Value::String(resp_h.clone()),
-                );
+            } else if resolved.response_headers.source != PayloadSourceKind::LegacyMockerTarget {
+                if let Some(ref resp_h) = resolved.response_headers.value {
+                    obj.insert(
+                        "http_response_headers".to_string(),
+                        Value::String(resp_h.clone()),
+                    );
+                }
             }
         }
     }
@@ -1615,13 +1671,186 @@ mod tests {
     #[test]
     fn session_id_strict_raw_grammar_matches_contract() {
         assert!(is_valid_session_id("sess+abc=123"));
+        assert_eq!(
+            validate_raw_session_id("sess+abc=123"),
+            Some("sess+abc=123")
+        );
         assert!(is_valid_session_id("a"));
         assert!(is_valid_session_id(&"x".repeat(128)));
         assert!(!is_valid_session_id(""));
         assert!(!is_valid_session_id(" bad"));
         assert!(!is_valid_session_id("bad "));
+        assert_eq!(validate_raw_session_id(" session+1 "), None);
         assert!(!is_valid_session_id("bad space"));
         assert!(!is_valid_session_id("bad\ttab"));
         assert!(!is_valid_session_id(&"x".repeat(129)));
+    }
+
+    #[test]
+    fn is_span_observation_visible_matches_strict_cross_repo_matrix() {
+        // Row 1: conflicting span sp.obs.mode="legacy" + resource sp.obs.mode="obs_disabled" -> hidden!
+        let conflicting = json!({
+            "attributes": { "sp.obs.mode": "legacy" },
+            "resource_attributes": { "sp.obs.mode": "obs_disabled" }
+        });
+        assert!(!is_span_observation_visible(&conflicting));
+
+        // Symmetric conflict: resource="legacy", span="direct_obs" -> hidden!
+        let conflicting_rev = json!({
+            "attributes": { "sp.obs.mode": "direct_obs" },
+            "resource_attributes": { "sp.obs.mode": "legacy" }
+        });
+        assert!(!is_span_observation_visible(&conflicting_rev));
+
+        // Row 2: numeric string replay environment values ("02", "+2", " 2 ", 2) -> hidden!
+        for env_val in [json!("02"), json!("+2"), json!(" 2 "), json!(2)] {
+            assert!(
+                !is_span_observation_visible(&json!({
+                    "attributes": { "record_environment": env_val }
+                })),
+                "expected hidden for record_environment={env_val}"
+            );
+            assert!(
+                !is_span_observation_visible(&json!({
+                    "resource_attributes": { "sp.record.environment": env_val }
+                })),
+                "expected hidden for resource sp.record.environment={env_val}"
+            );
+            assert!(
+                !is_span_observation_visible(&json!({
+                    "record_environment": env_val
+                })),
+                "expected hidden for top-level record_environment={env_val}"
+            );
+        }
+        assert!(is_span_observation_visible(&json!({
+            "attributes": { "record_environment": "0" }
+        })));
+        assert!(is_span_observation_visible(&json!({
+            "attributes": { "record_environment": "1" }
+        })));
+
+        // Row 3: present non-string / null / empty / non-"legacy" sp.obs.mode fails closed!
+        for bad_mode in [
+            Value::Null,
+            json!(""),
+            json!("LEGACY"),
+            json!(123),
+            json!(true),
+            json!("direct_obs"),
+            json!("obs_disabled"),
+        ] {
+            assert!(
+                !is_span_observation_visible(&json!({
+                    "attributes": { "sp.obs.mode": bad_mode }
+                })),
+                "expected fail-closed hidden for sp.obs.mode={bad_mode}"
+            );
+            assert!(
+                !is_span_observation_visible(&json!({
+                    "resource_attributes": [{ "key": "sp.obs.mode", "value": bad_mode }]
+                })),
+                "expected fail-closed hidden for KV-array resource sp.obs.mode={bad_mode}"
+            );
+        }
+        // KeyValue entry with omitted value field also fails closed
+        assert!(!is_span_observation_visible(&json!({
+            "attributes": [{ "key": "sp.obs.mode" }]
+        })));
+
+        // Absent or exact "legacy" is visible
+        assert!(is_span_observation_visible(&json!({ "attributes": {} })));
+        assert!(is_span_observation_visible(&json!({
+            "attributes": { "sp.obs.mode": "legacy" },
+            "resource_attributes": { "sp.obs.mode": "legacy" }
+        })));
+    }
+
+    #[test]
+    fn coalesce_preserves_keyvalue_array_event_attributes_when_merging_helper_headers() {
+        let parent = json!({
+            "span_id": "kv-parent",
+            "name": "POST /upload-kv",
+            "attributes": {
+                "http.request.method": "POST",
+                "sp_target_request_json": "{\"body\":\"LEGACY_LEAK_MUST_STAY_BLOCKED\"}"
+            },
+            "events": [
+                {
+                    "name": "http.request",
+                    "attributes": [
+                        { "key": "payload.omitted_reason", "value": { "stringValue": "binary" } }
+                    ]
+                }
+            ]
+        });
+        let helper = json!({
+            "span_id": "kv-helper",
+            "parent_span_id": "kv-parent",
+            "name": "softprobe.http.body.capture",
+            "attributes": { "sp.span.type": "http_body" },
+            "events": [
+                {
+                    "name": "http.request",
+                    "attributes": {
+                        "http.request.body": "HELPER_BODY_MUST_STAY_BLOCKED",
+                        "http.request.headers": "{\"content-type\":\"application/octet-stream\"}"
+                    }
+                }
+            ]
+        });
+
+        let coalesced = coalesce_http_body_spans(vec![parent, helper]);
+        assert_eq!(coalesced.len(), 1);
+        let resolved = resolve_span_payloads(&coalesced[0]);
+        assert_eq!(resolved.request_body.value, None);
+        assert_eq!(
+            resolved.request_body.state,
+            PayloadFieldState::Omitted {
+                reason: "binary".to_string()
+            },
+            "merging helper headers into a KeyValue-array parent Event must preserve payload.omitted_reason"
+        );
+        assert_eq!(
+            resolved
+                .request_headers_map
+                .get("content-type")
+                .map(String::as_str),
+            Some("application/octet-stream")
+        );
+        assert!(!resolved.is_http_lossless());
+    }
+
+    #[test]
+    fn coalesce_preserves_legacy_mocker_target_provenance() {
+        let legacy_span = json!({
+            "span_id": "legacy-1",
+            "name": "POST /legacy",
+            "attributes": {
+                "sp_category_type": "Servlet",
+                "http.request.method": "POST",
+                "sp_target_request_json": "{\"body\":\"SGVsbG8=\",\"attributes\":{\"HttpMethod\":\"POST\"},\"type\":\"java.lang.String\"}",
+                "sp_target_response_json": "{\"body\":\"{\\\"ok\\\":true}\",\"attributes\":{\"httpStatus\":200},\"type\":\"com.example.Resp\"}"
+            }
+        });
+        let coalesced = coalesce_http_body_spans(vec![legacy_span]);
+        assert_eq!(coalesced.len(), 1);
+        assert!(
+            coalesced[0].get("http_request_body").is_none(),
+            "coalescing must not flatten LegacyMockerTarget into PhysicalColumn http_request_body"
+        );
+        assert!(
+            coalesced[0].get("http_response_body").is_none(),
+            "coalescing must not flatten LegacyMockerTarget into PhysicalColumn http_response_body"
+        );
+        let resolved = resolve_span_payloads(&coalesced[0]);
+        assert_eq!(
+            resolved.request_body.source,
+            PayloadSourceKind::LegacyMockerTarget
+        );
+        assert_eq!(
+            resolved.response_body.source,
+            PayloadSourceKind::LegacyMockerTarget
+        );
     }
 }

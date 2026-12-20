@@ -10,17 +10,26 @@ import {
   UNAUTHORIZED_TARGET_ATTRIBUTES,
   canFillFieldFromHelper,
   describePayloadFieldStatus,
+  extractValidSessionIdFromAttrs,
   formatDomainInputPayload,
   formatDomainOutputPayload,
+  isValidRawSessionId,
   isValidSessionId,
   normalizeSpanPayloads,
   parseCompatBoolean,
   parseCompatInteger,
   sanitizeObservationSpanDetail,
+  validateRawSessionId,
 } from "./payloadNormalizer";
+import { nodeDetailContent, type TrajectoryNode } from "./sessionTrajectory";
 import { coalesceHttpBodySpans, normalizeSpanPayload } from "./spanSemantics";
 import { isObservationVisible } from "./spUnifiedTrace";
-import { parseTempoTraceResponse, tempoSpansToE2eInputs } from "./tempoApi";
+import {
+  diagnoseTraceCorrelation,
+  parseTempoSearchResponse,
+  parseTempoTraceResponse,
+  tempoSpansToE2eInputs,
+} from "./tempoApi";
 
 const GOLDEN_DIR = path.resolve(__dirname, "../../docs/protocol-v1-golden");
 const GOLDEN_CONSTANTS = JSON.parse(
@@ -424,5 +433,396 @@ describe("payloadNormalizer v3.1 contract parity & G13 equivalence", () => {
     for (const span of replayTrace.spans) {
       expect(isObservationVisible(span)).toBe(false);
     }
+  });
+
+  it("R1 P1-08: rejects untrimmed/invalid session.id values at every Explorer boundary without trimming", () => {
+    expect(isValidRawSessionId("session+1=ok")).toBe(true);
+    expect(validateRawSessionId("session+1=ok")).toBe("session+1=ok");
+    expect(isValidRawSessionId(" session+1 ")).toBe(false);
+    expect(validateRawSessionId(" session+1 ")).toBeNull();
+    expect(extractValidSessionIdFromAttrs({ "sp.session.id": " session+1 " })).toBeNull();
+    expect(extractValidSessionIdFromAttrs({ "session.id": "session+1=ok" })).toBe("session+1=ok");
+
+    // Tempo search summary must NOT trim `" session+1 "` into `"session+1"`
+    const searchSummaries = parseTempoSearchResponse({
+      traces: [
+        {
+          traceID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          rootServiceName: "api",
+          rootTraceName: "GET /invalid-sid",
+          startTimeUnixNano: "1710000000000000000",
+          durationMs: 10,
+          spanSet: {
+            matched: 1,
+            spans: [
+              {
+                spanID: "1111111111111111",
+                attributes: [
+                  { key: "sp.session.id", value: { stringValue: " session+1 " } },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          traceID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          rootServiceName: "api",
+          rootTraceName: "GET /valid-sid",
+          startTimeUnixNano: "1710000000000000000",
+          durationMs: 10,
+          spanSet: {
+            matched: 1,
+            spans: [
+              {
+                spanID: "2222222222222222",
+                attributes: [
+                  { key: "session.id", value: { stringValue: "session+1=ok" } },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(searchSummaries[0]!.sessionId).toBeNull();
+    expect(searchSummaries[1]!.sessionId).toBe("session+1=ok");
+
+    // Trace correlation diagnostic must reject `" session+1 "` and preserve valid raw bytes
+    const invalidTrace = parseTempoTraceResponse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", {
+      batches: [
+        {
+          resource: { attributes: [{ key: "service.name", value: { stringValue: "api" } }] },
+          scopeSpans: [
+            {
+              spans: [
+                {
+                  traceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  spanId: "1111111111111111",
+                  name: "GET /x",
+                  kind: 2,
+                  startTimeUnixNano: "1710000000000000000",
+                  endTimeUnixNano: "1710000000010000000",
+                  attributes: [
+                    { key: "sp.session.id", value: { stringValue: " session+1 " } },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(diagnoseTraceCorrelation(invalidTrace.spans)).toEqual({ kind: "unassigned" });
+
+    const validTrace = parseTempoTraceResponse("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", {
+      batches: [
+        {
+          resource: {
+            attributes: [
+              { key: "service.name", value: { stringValue: "api" } },
+              { key: "session.id", value: { stringValue: "session+1=ok" } },
+            ],
+          },
+          scopeSpans: [
+            {
+              spans: [
+                {
+                  traceId: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  spanId: "2222222222222222",
+                  name: "GET /y",
+                  kind: 2,
+                  startTimeUnixNano: "1710000000000000000",
+                  endTimeUnixNano: "1710000000010000000",
+                  attributes: [],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(diagnoseTraceCorrelation(validTrace.spans)).toEqual({
+      kind: "correlated",
+      sessionId: "session+1=ok",
+      source: "explicit_or_inferred",
+    });
+  });
+
+  it("R1 P1-10A: strips suppressed/omitted values from ALL raw display containers including golden POST /secret", () => {
+    const secretCase = getGoldenCase("independent_body_headers_omission_and_suppression");
+    const parsed = parseTempoTraceResponse("cccccccccccccccccccccccccccccccc", secretCase.otlp);
+    const secretSpan = parsed.spans.find((s) => s.name === "POST /secret");
+    expect(secretSpan).toBeDefined();
+    expect(secretSpan!.httpRequestBody).toBeNull();
+    expect(secretSpan!.payloads.http.requestBody.status).toBe("policy_suppressed");
+    expect(secretSpan!.spanAttributes["sp.http.request.body"]).toBeUndefined();
+    expect(JSON.stringify(secretSpan!.spanAttributes)).not.toContain("ENCRYPTED_NEVER_SHOW");
+    expect(JSON.stringify(secretSpan!.resourceAttributes)).not.toContain("ENCRYPTED_NEVER_SHOW");
+    expect(JSON.stringify(secretSpan!.events)).not.toContain("ENCRYPTED_NEVER_SHOW");
+
+    const e2eInputs = tempoSpansToE2eInputs(parsed.spans);
+    const secretE2e = e2eInputs.find((s) => s.name === "POST /secret");
+    expect(secretE2e).toBeDefined();
+    expect(JSON.stringify(secretE2e)).not.toContain("ENCRYPTED_NEVER_SHOW");
+
+    // sanitizeObservationSpanDetail cleans attributes, spanAttributes, resource_attributes, events, AND physical columns
+    const dirtySpan: SpanDetail = {
+      span_id: "dirty-1",
+      trace_id: "t-dirty",
+      parent_span_id: null,
+      name: "POST /secret",
+      span_type: "http.server",
+      start_time: "2026-12-20T00:00:00Z",
+      end_time: "2026-12-20T00:00:01Z",
+      status_code: "OK",
+      http_request_body: "PHYSICAL_REQ_LEAK",
+      http_response_body: "PHYSICAL_RESP_LEAK",
+      http_request_headers: '{"authorization":"PHYSICAL_HDR_LEAK"}',
+      http_response_headers: '{"set-cookie":"PHYSICAL_RESP_HDR_LEAK"}',
+      attributes: {
+        "payload.capture": "policy_suppressed",
+        "sp.http.request.body": "ATTR_REQ_LEAK",
+        "http.request.header.authorization": "ATTR_HDR_LEAK",
+        sp_target_req: "TARGET_LEAK",
+      },
+      resource_attributes: {
+        "sp.http.request.body": "RES_REQ_LEAK",
+      },
+      events: [
+        {
+          name: "http.request",
+          attributes: {
+            "http.request.body": "EVENT_REQ_LEAK",
+            "http.request.headers": '{"x-secret":"EVENT_HDR_LEAK"}',
+          },
+        },
+      ],
+    };
+    const cleaned = sanitizeObservationSpanDetail(dirtySpan);
+    const serialized = JSON.stringify(cleaned);
+    for (const leaked of [
+      "PHYSICAL_REQ_LEAK",
+      "PHYSICAL_RESP_LEAK",
+      "PHYSICAL_HDR_LEAK",
+      "PHYSICAL_RESP_HDR_LEAK",
+      "ATTR_REQ_LEAK",
+      "ATTR_HDR_LEAK",
+      "TARGET_LEAK",
+      "RES_REQ_LEAK",
+      "EVENT_REQ_LEAK",
+      "EVENT_HDR_LEAK",
+    ]) {
+      expect(serialized).not.toContain(leaked);
+    }
+    expect(cleaned.http_request_body).toBeNull();
+    expect(cleaned.http_response_body).toBeNull();
+    expect(cleaned.http_request_headers).toBeNull();
+    expect(cleaned.http_response_headers).toBeNull();
+    expect(cleaned.attributes["payload.capture"]).toBe("policy_suppressed");
+  });
+
+  it("R1 P1-10C: helper payload.capture='disabled' never overrides parent canonical body, and helper truncation/redaction metadata is preserved", () => {
+    // 1. coalesceHttpBodySpans: helper carrying payload.capture="disabled" must NOT turn parent "keep" into disabled
+    const parentSpan: SpanDetail = {
+      span_id: "p1",
+      trace_id: "t1",
+      parent_span_id: null,
+      name: "POST /orders",
+      span_type: "http.server",
+      start_time: "2026-12-20T00:00:00Z",
+      end_time: "2026-12-20T00:00:01Z",
+      status_code: "OK",
+      attributes: { "http.request.method": "POST" },
+      events: [{ name: "http.request", attributes: { "http.request.body": "keep" } }],
+    };
+    const disabledHelper: SpanDetail = {
+      span_id: "h1",
+      trace_id: "t1",
+      parent_span_id: "p1",
+      name: "softprobe.http.body.capture",
+      span_type: "http_body",
+      start_time: "2026-12-20T00:00:00Z",
+      end_time: "2026-12-20T00:00:01Z",
+      status_code: "OK",
+      attributes: {
+        "sp.observation.type": "http_body",
+        "payload.capture": "disabled",
+        "payload.headers.capture": "disabled",
+        "http.request.body": "SHOULD_NOT_WIN",
+      },
+      events: [],
+    };
+    const { spans: mergedSpans, details: mergedDetails } = coalesceHttpBodySpans([
+      parentSpan,
+      disabledHelper,
+    ]);
+    expect(mergedSpans).toHaveLength(1);
+    const mergedParent = mergedDetails.get("p1")!;
+    expect(mergedParent.attributes["payload.capture"]).toBeUndefined();
+    expect(mergedParent.attributes["payload.headers.capture"]).toBeUndefined();
+    const resolvedParent = normalizeSpanPayloads(mergedParent);
+    expect(resolvedParent.http.requestBody.status).toBe("present");
+    expect(resolvedParent.http.requestBody.value).toBe("keep");
+
+    // 2. parseTempoTraceResponse: merges only eligible absent fields together with helper truncated/redacted flags
+    const trace = parseTempoTraceResponse("dddddddddddddddddddddddddddddddd", {
+      batches: [
+        {
+          resource: { attributes: [{ key: "service.name", value: { stringValue: "api" } }] },
+          scopeSpans: [
+            {
+              spans: [
+                {
+                  traceId: "dddddddddddddddddddddddddddddddd",
+                  spanId: "1111111111111111",
+                  name: "POST /upload",
+                  kind: 2,
+                  startTimeUnixNano: "1710000000000000000",
+                  endTimeUnixNano: "1710000000050000000",
+                  attributes: [{ key: "http.request.method", value: { stringValue: "POST" } }],
+                  events: [
+                    {
+                      name: "http.response",
+                      timeUnixNano: "1710000000040000000",
+                      attributes: [
+                        { key: "payload.omitted_reason", value: { stringValue: "binary" } },
+                      ],
+                    },
+                  ],
+                },
+                {
+                  traceId: "dddddddddddddddddddddddddddddddd",
+                  spanId: "2222222222222222",
+                  parentSpanId: "1111111111111111",
+                  name: "softprobe.http.body.capture",
+                  kind: 1,
+                  startTimeUnixNano: "1710000000010000000",
+                  endTimeUnixNano: "1710000000020000000",
+                  attributes: [{ key: "sp.observation.type", value: { stringValue: "http_body" } }],
+                  events: [
+                    {
+                      name: "http.request",
+                      timeUnixNano: "1710000000015000000",
+                      attributes: [
+                        { key: "http.request.body", value: { stringValue: '{"part":"redacted"}' } },
+                        { key: "payload.truncated", value: { stringValue: "true" } },
+                        { key: "payload.redacted", value: { boolValue: true } },
+                      ],
+                    },
+                    {
+                      name: "http.response",
+                      timeUnixNano: "1710000000018000000",
+                      attributes: [
+                        { key: "http.response.body", value: { stringValue: "HELPER_RESP_BLOCKED" } },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(trace.spans).toHaveLength(1);
+    const upload = trace.spans[0]!;
+    expect(upload.payloads.http.requestBody.status).toBe("present");
+    expect(upload.payloads.http.requestBody.value).toBe('{"part":"redacted"}');
+    expect(upload.payloads.http.requestBody.truncated).toBe(true);
+    expect(upload.payloads.http.requestBody.redacted).toBe(true);
+    // Parent response omission MUST NOT be overwritten by helper
+    expect(upload.payloads.http.responseBody.status).toBe("omitted");
+    expect(upload.payloads.http.responseBody.omittedReason).toBe("binary");
+    expect(upload.httpResponseBody).toBeNull();
+    expect(
+      JSON.stringify({
+        spanAttributes: upload.spanAttributes,
+        resourceAttributes: upload.resourceAttributes,
+        events: upload.events,
+      }),
+    ).not.toContain("HELPER_RESP_BLOCKED");
+  });
+
+  it("R1 P2-01: preserves explicit empty string '' in sessionTrajectory and scopes suppression notices by protocol", () => {
+    const emptyBodyDetail: SpanDetail = {
+      span_id: "s-empty",
+      trace_id: "t-empty",
+      parent_span_id: null,
+      name: "POST /ping",
+      span_type: "http.server",
+      start_time: "2026-12-20T00:00:00Z",
+      end_time: "2026-12-20T00:00:01Z",
+      status_code: "OK",
+      attributes: { "http.request.method": "POST" },
+      events: [
+        { name: "http.request", attributes: { "http.request.body": "" } },
+        { name: "http.response", attributes: { "http.response.body": "" } },
+      ],
+    };
+    const staleNode: TrajectoryNode = {
+      id: "s-empty",
+      kind: "system",
+      label: "POST /ping",
+      input: "stale",
+      output: "stale-out",
+    };
+    const content = nodeDetailContent(staleNode, emptyBodyDetail);
+    expect(content.input).toBe("");
+    expect(content.output).toBe("");
+
+    // Globally suppressed HTTP span must NOT emit DB/RPC suppression notices
+    const suppressedHttpDetail: SpanDetail = {
+      span_id: "s-http-sup",
+      trace_id: "t-http-sup",
+      parent_span_id: null,
+      name: "POST /secret",
+      span_type: "http.server",
+      start_time: "2026-12-20T00:00:00Z",
+      end_time: "2026-12-20T00:00:01Z",
+      status_code: "OK",
+      attributes: {
+        "http.request.method": "POST",
+        "payload.capture": "policy_suppressed",
+      },
+      events: [],
+    };
+    const httpPayloads = normalizeSpanPayloads(suppressedHttpDetail);
+    expect(httpPayloads.db.queryText.status).toBe("absent");
+    expect(httpPayloads.rpc.requestBody.status).toBe("absent");
+    expect(httpPayloads.rpc.responseBody.status).toBe("absent");
+    expect(formatDomainInputPayload(httpPayloads)).toBeNull();
+    expect(formatDomainOutputPayload(httpPayloads)).toBeNull();
+
+    const httpNode: TrajectoryNode = {
+      id: "s-http-sup",
+      kind: "system",
+      label: "POST /secret",
+    };
+    const httpContent = nodeDetailContent(httpNode, suppressedHttpDetail);
+    expect(httpContent.input).not.toContain("Database query");
+    expect(httpContent.output).not.toContain("RPC response");
+    expect(httpContent.input).toContain("Request body suppressed");
+    expect(httpContent.output).toContain("Response body suppressed");
+
+    // Actual DB span under global suppression DOES emit Database query notice
+    const suppressedDbDetail: SpanDetail = {
+      span_id: "s-db-sup",
+      trace_id: "t-db-sup",
+      parent_span_id: null,
+      name: "SELECT users",
+      span_type: "span",
+      start_time: "2026-12-20T00:00:00Z",
+      end_time: "2026-12-20T00:00:01Z",
+      status_code: "OK",
+      attributes: {
+        "db.system.name": "postgresql",
+        "payload.capture": "policy_suppressed",
+      },
+      events: [],
+    };
+    const dbPayloads = normalizeSpanPayloads(suppressedDbDetail);
+    expect(dbPayloads.db.queryText.status).toBe("policy_suppressed");
+    expect(formatDomainInputPayload(dbPayloads)).toBe("Database query suppressed by capture policy.");
+    expect(formatDomainOutputPayload(dbPayloads)).toBeNull();
   });
 });

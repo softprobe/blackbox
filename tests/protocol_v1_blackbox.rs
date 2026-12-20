@@ -50,6 +50,37 @@ fn pg_test_dsn() -> String {
     })
 }
 
+fn build_local_sqlite_config(temp: &TempDir) -> Config {
+    let data_dir = temp.path().join("data");
+    std::fs::create_dir_all(&data_dir).expect("create local data dir");
+    let mut config = Config::local_sqlite(temp.path().join("catalog.sqlite"), &data_dir);
+    config.ingest.flush_interval_seconds = 0;
+    config.maintenance.enabled = false;
+    config.maintenance.metadata_enabled = false;
+    config.shrink_pools_for_tests();
+    config.query.cache_dir = Some(temp.path().join("cache").to_string_lossy().into_owned());
+    config.ducklake.extension_path = resolve_ducklake_extension_for_test()
+        .to_string_lossy()
+        .into_owned();
+    config
+}
+
+fn build_nonuniform_over_1mib_target(tag: &str) -> String {
+    let mut s = String::with_capacity(1_180_000);
+    s.push_str(&format!("HEAD:{tag}:v1|"));
+    for idx in 0..64_000u32 {
+        let mixed = idx.wrapping_mul(2654435761) ^ 0x5A5A_A5A5;
+        s.push_str(&format!("blk{idx:05x}={mixed:08x};"));
+    }
+    s.push_str(&format!("|TAIL:{tag}:END"));
+    assert!(
+        s.len() > 1_100_000,
+        "expected >1 MiB payload, got {}",
+        s.len()
+    );
+    s
+}
+
 fn build_test_config(temp: &TempDir, pg_dsn: &str, schema: &str) -> Config {
     let mut config = Config::default();
     config.ingest.flush_interval_seconds = 0;
@@ -216,8 +247,9 @@ async fn protocol_v1_recording_auth_provenance_golden_vectors_and_version_e2e() 
     assert_eq!(wrong_bearer_resp.status(), StatusCode::UNAUTHORIZED);
 
     // 2e. Valid Backend X-Softprobe-Assertion (`iss=sp-backend`, `aud=thelake`, `capabilities=[recording:ingest]`)
-    //     with >1 MiB raw encoded Event Target -> 200 and lossless persistence!
-    let large_target = "R".repeat(1_100_000);
+    //     with nonuniform >1 MiB raw encoded request & response Event Targets -> 200 and EXACT full byte-for-byte persistence!
+    let large_req_target = build_nonuniform_over_1mib_target("E2E-REQ");
+    let large_resp_target = build_nonuniform_over_1mib_target("E2E-RESP");
     let rec_trace_with_big_target = json!({
         "resourceSpans": [{
             "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "rec-svc" } }] },
@@ -233,16 +265,34 @@ async fn protocol_v1_recording_auth_provenance_golden_vectors_and_version_e2e() 
                         { "key": "sp.category.type", "value": { "stringValue": "Servlet" } },
                         { "key": "sp.mode", "value": { "stringValue": "record" } },
                         { "key": "sp.obs.mode", "value": { "stringValue": "obs_disabled" } },
+                        { "key": "sp_target_req", "value": { "stringValue": "SMALL_ATTR_MUST_NOT_OVERWRITE_BIG_REQ_EVENT" } },
+                        { "key": "sp_target_resp", "value": { "stringValue": "SMALL_ATTR_MUST_NOT_OVERWRITE_BIG_RESP_EVENT" } },
                         { "key": "http.request.method", "value": { "stringValue": "POST" } },
                         { "key": "url.path", "value": { "stringValue": "/orders/big-recording" } }
                     ],
-                    "events": [{
-                        "timeUnixNano": "1734681600001000000",
-                        "name": "http.request",
-                        "attributes": [
-                            { "key": "http.request.body", "value": { "stringValue": large_target } }
-                        ]
-                    }]
+                    "events": [
+                        {
+                            "timeUnixNano": "1734681600000500000",
+                            "name": "http.request",
+                            "attributes": [
+                                { "key": "http.request.headers", "value": { "stringValue": "{\"x-rec-part\":\"1\"}" } }
+                            ]
+                        },
+                        {
+                            "timeUnixNano": "1734681600001000000",
+                            "name": "http.request",
+                            "attributes": [
+                                { "key": "http.request.body", "value": { "stringValue": large_req_target } }
+                            ]
+                        },
+                        {
+                            "timeUnixNano": "1734681600002000000",
+                            "name": "http.response",
+                            "attributes": [
+                                { "key": "http.response.body", "value": { "stringValue": large_resp_target } }
+                            ]
+                        }
+                    ]
                 }]
             }]
         }]
@@ -296,31 +346,242 @@ async fn protocol_v1_recording_auth_provenance_golden_vectors_and_version_e2e() 
         .unwrap();
     assert_eq!(rec_bearer_ok.status(), StatusCode::OK);
 
-    // 3. Observation `/v1/traces` rejects sp.rec.* and sp.internal.* with HTTP 400
-    let forbidden_obs = json!({
-        "resourceSpans": [{
-            "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "bad-obs" } }] },
-            "scopeSpans": [{
-                "spans": [{
-                    "traceId": "99999999999999999999999999999999",
-                    "spanId": "8888888888888888",
-                    "name": "GET /forbidden",
-                    "startTimeUnixNano": "1734681600000000000",
-                    "endTimeUnixNano": "1734681600010000000",
-                    "attributes": [
-                        { "key": "sp.rec.category", "value": { "stringValue": "Servlet" } }
-                    ]
-                }]
-            }]
-        }]
-    });
-    let forbidden_resp = client
-        .post(format!("{base}/v1/traces"))
-        .json(&forbidden_obs)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(forbidden_resp.status(), StatusCode::BAD_REQUEST);
+    // 3. Observation `/v1/traces` rejects sp.rec.* and sp.internal.* across ALL 5 OTLP attribute
+    //    containers (resource, scope, span, event, link) for BOTH JSON and Protobuf with HTTP 400!
+    {
+        use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+        use opentelemetry_proto::tonic::common::v1::{
+            any_value, AnyValue, InstrumentationScope, KeyValue,
+        };
+        use opentelemetry_proto::tonic::resource::v1::Resource;
+        use opentelemetry_proto::tonic::trace::v1::{
+            span::{Event as OtlpEvent, Link as OtlpLink},
+            ResourceSpans, ScopeSpans, Span as OtlpSpan,
+        };
+        use prost::Message;
+
+        let kv = |k: &str, v: &str| KeyValue {
+            key: k.to_string(),
+            value: Some(AnyValue {
+                value: Some(any_value::Value::StringValue(v.to_string())),
+            }),
+        };
+        let trace_id_bytes = [0x99u8; 16].to_vec();
+        let span_id_bytes = [0x88u8; 8].to_vec();
+
+        let five_cases: Vec<(&str, Value, ExportTraceServiceRequest)> = vec![
+            (
+                "resource",
+                json!({
+                    "resourceSpans": [{
+                        "resource": { "attributes": [{ "key": "sp.internal.res", "value": { "stringValue": "x" } }] },
+                        "scopeSpans": [{ "spans": [{ "traceId": "99999999999999999999999999999999", "spanId": "8888888888888881", "name": "GET /r" }] }]
+                    }]
+                }),
+                ExportTraceServiceRequest {
+                    resource_spans: vec![ResourceSpans {
+                        resource: Some(Resource {
+                            attributes: vec![kv("sp.internal.res", "x")],
+                            ..Default::default()
+                        }),
+                        scope_spans: vec![ScopeSpans {
+                            spans: vec![OtlpSpan {
+                                trace_id: trace_id_bytes.clone(),
+                                span_id: span_id_bytes.clone(),
+                                name: "GET /r".to_string(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                },
+            ),
+            (
+                "scope",
+                json!({
+                    "resourceSpans": [{
+                        "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "bad-obs" } }] },
+                        "scopeSpans": [{
+                            "scope": { "name": "s", "attributes": [{ "key": "sp.rec.scope", "value": { "stringValue": "1" } }] },
+                            "spans": [{ "traceId": "99999999999999999999999999999999", "spanId": "8888888888888882", "name": "GET /sc" }]
+                        }]
+                    }]
+                }),
+                ExportTraceServiceRequest {
+                    resource_spans: vec![ResourceSpans {
+                        resource: Some(Resource {
+                            attributes: vec![kv("service.name", "bad-obs")],
+                            ..Default::default()
+                        }),
+                        scope_spans: vec![ScopeSpans {
+                            scope: Some(InstrumentationScope {
+                                name: "s".to_string(),
+                                attributes: vec![kv("sp.rec.scope", "1")],
+                                ..Default::default()
+                            }),
+                            spans: vec![OtlpSpan {
+                                trace_id: trace_id_bytes.clone(),
+                                span_id: span_id_bytes.clone(),
+                                name: "GET /sc".to_string(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                },
+            ),
+            (
+                "span",
+                json!({
+                    "resourceSpans": [{
+                        "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "bad-obs" } }] },
+                        "scopeSpans": [{
+                            "spans": [{
+                                "traceId": "99999999999999999999999999999999",
+                                "spanId": "8888888888888883",
+                                "name": "GET /sp",
+                                "attributes": [{ "key": "sp.rec.category", "value": { "stringValue": "Servlet" } }]
+                            }]
+                        }]
+                    }]
+                }),
+                ExportTraceServiceRequest {
+                    resource_spans: vec![ResourceSpans {
+                        resource: Some(Resource {
+                            attributes: vec![kv("service.name", "bad-obs")],
+                            ..Default::default()
+                        }),
+                        scope_spans: vec![ScopeSpans {
+                            spans: vec![OtlpSpan {
+                                trace_id: trace_id_bytes.clone(),
+                                span_id: span_id_bytes.clone(),
+                                name: "GET /sp".to_string(),
+                                attributes: vec![kv("sp.rec.category", "Servlet")],
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                },
+            ),
+            (
+                "event",
+                json!({
+                    "resourceSpans": [{
+                        "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "bad-obs" } }] },
+                        "scopeSpans": [{
+                            "spans": [{
+                                "traceId": "99999999999999999999999999999999",
+                                "spanId": "8888888888888884",
+                                "name": "GET /ev",
+                                "events": [{
+                                    "name": "http.request",
+                                    "attributes": [{ "key": "sp.internal.ev", "value": { "stringValue": "secret" } }]
+                                }]
+                            }]
+                        }]
+                    }]
+                }),
+                ExportTraceServiceRequest {
+                    resource_spans: vec![ResourceSpans {
+                        resource: Some(Resource {
+                            attributes: vec![kv("service.name", "bad-obs")],
+                            ..Default::default()
+                        }),
+                        scope_spans: vec![ScopeSpans {
+                            spans: vec![OtlpSpan {
+                                trace_id: trace_id_bytes.clone(),
+                                span_id: span_id_bytes.clone(),
+                                name: "GET /ev".to_string(),
+                                events: vec![OtlpEvent {
+                                    name: "http.request".to_string(),
+                                    attributes: vec![kv("sp.internal.ev", "secret")],
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                },
+            ),
+            (
+                "link",
+                json!({
+                    "resourceSpans": [{
+                        "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "bad-obs" } }] },
+                        "scopeSpans": [{
+                            "spans": [{
+                                "traceId": "99999999999999999999999999999999",
+                                "spanId": "8888888888888885",
+                                "name": "GET /lk",
+                                "links": [{
+                                    "traceId": "77777777777777777777777777777777",
+                                    "spanId": "6666666666666666",
+                                    "attributes": [{ "key": "sp.rec.link", "value": { "stringValue": "1" } }]
+                                }]
+                            }]
+                        }]
+                    }]
+                }),
+                ExportTraceServiceRequest {
+                    resource_spans: vec![ResourceSpans {
+                        resource: Some(Resource {
+                            attributes: vec![kv("service.name", "bad-obs")],
+                            ..Default::default()
+                        }),
+                        scope_spans: vec![ScopeSpans {
+                            spans: vec![OtlpSpan {
+                                trace_id: trace_id_bytes.clone(),
+                                span_id: span_id_bytes.clone(),
+                                name: "GET /lk".to_string(),
+                                links: vec![OtlpLink {
+                                    trace_id: [0x77u8; 16].to_vec(),
+                                    span_id: [0x66u8; 8].to_vec(),
+                                    attributes: vec![kv("sp.rec.link", "1")],
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                },
+            ),
+        ];
+
+        for (container, json_body, proto_req) in five_cases {
+            let r_json = client
+                .post(format!("{base}/v1/traces"))
+                .json(&json_body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                r_json.status(),
+                StatusCode::BAD_REQUEST,
+                "HTTP JSON /v1/traces must reject forbidden attr in `{container}`"
+            );
+
+            let r_proto = client
+                .post(format!("{base}/v1/traces"))
+                .header("content-type", "application/x-protobuf")
+                .body(proto_req.encode_to_vec())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                r_proto.status(),
+                StatusCode::BAD_REQUEST,
+                "HTTP Protobuf /v1/traces must reject forbidden attr in `{container}`"
+            );
+        }
+    }
 
     // 4. Ingest ALL 6 golden OTLP JSON vectors from docs/protocol-v1-golden/golden_otlp_spans.json on `/v1/traces`!
     let golden_path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -427,10 +688,44 @@ async fn protocol_v1_recording_auth_provenance_golden_vectors_and_version_e2e() 
         "AuthorizedRecording must preserve dotted sp.mode: {}",
         rec_row["attributes"]
     );
-    let rec_events_str = rec_row["events"].as_str().unwrap_or("");
-    assert!(
-        rec_events_str.contains(&"R".repeat(1_050_000)),
-        "AuthorizedRecording >1 MiB raw Target bytes must survive losslessly"
+    let rec_events_json: Value =
+        serde_json::from_str(rec_row["events"].as_str().unwrap_or("[]")).expect("parse events");
+    let rec_events_arr = rec_events_json.as_array().expect("events array");
+    let persisted_req_bodies: Vec<&str> = rec_events_arr
+        .iter()
+        .filter(|e| e.get("name").and_then(Value::as_str) == Some("http.request"))
+        .filter_map(|e| {
+            e.pointer("/attributes/http.request.body")
+                .and_then(Value::as_str)
+        })
+        .collect();
+    let persisted_resp_bodies: Vec<&str> = rec_events_arr
+        .iter()
+        .filter(|e| e.get("name").and_then(Value::as_str) == Some("http.response"))
+        .filter_map(|e| {
+            e.pointer("/attributes/http.response.body")
+                .and_then(Value::as_str)
+        })
+        .collect();
+    assert_eq!(
+        persisted_req_bodies,
+        vec![large_req_target.as_str()],
+        "AuthorizedRecording >1 MiB nonuniform request Event Target must survive EXACT full-string equality (and headers-only partial Event must not get competing body)"
+    );
+    assert_eq!(
+        persisted_resp_bodies,
+        vec![large_resp_target.as_str()],
+        "AuthorizedRecording >1 MiB nonuniform response Event Target must survive EXACT full-string equality"
+    );
+    assert_eq!(
+        rec_row["http_request_body"].as_str(),
+        Some(large_req_target.as_str()),
+        "AuthorizedRecording >1 MiB nonuniform request physical column must match byte-for-byte"
+    );
+    assert_eq!(
+        rec_row["http_response_body"].as_str(),
+        Some(large_resp_target.as_str()),
+        "AuthorizedRecording >1 MiB nonuniform response physical column must match byte-for-byte"
     );
 
     // 5b. Spoofed Observation row (4444444444444441): physical ingest_provenance='OBSERVATION',
@@ -529,7 +824,434 @@ async fn protocol_v1_recording_auth_provenance_golden_vectors_and_version_e2e() 
         "replay trace with resource sp.mode=full-replay must be excluded from observation Tempo detail"
     );
 
+    // 5h. MCP get_span & search_spans reject invalid padded raw session_id (" session+1 ")
+    for (tool_name, args) in [
+        (
+            "get_span",
+            json!({ "span_id": "2020202020202020", "session_id": " session+1 " }),
+        ),
+        ("search_spans", json!({ "session_id": " session+1 " })),
+    ] {
+        let mcp_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 91,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": args }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            mcp_resp["result"]["isError"],
+            json!(true),
+            "MCP `{tool_name}` must reject padded session_id ` session+1 `: {mcp_resp}"
+        );
+    }
+
     // Clean up server task and schema references.
     drop(thelake_state);
     server_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn protocol_v1_recording_route_fails_closed_on_local_default_with_dev_assertion_secret() {
+    use softprobe_server::crypto::DEV_ASSERTION_SECRET;
+
+    let temp = TempDir::new().expect("tempdir");
+    let ws_id = WorkspaceId::from_str(DEFAULT_LOCAL_WORKSPACE_UUID).unwrap();
+    let config = Arc::new(build_local_sqlite_config(&temp));
+    let auth_cfg = ArexAuthConfig::local_with(ws_id);
+    // Unmodified GatewayConfig::local_default — uses DEV_ASSERTION_SECRET and no recording credentials!
+    let gw_state = GatewayState::new(
+        GatewayConfig::local_default(ws_id),
+        default_replay_http_client().unwrap(),
+    );
+
+    let (app, _thelake, _) = create_unified_app_with_gateway_and_roles(
+        config,
+        None,
+        auth_cfg,
+        Some(gw_state),
+        &ServerRoleSet::all(),
+    )
+    .await
+    .expect("create local SQLite app");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let forged_dev_rec = mint_assertion(
+        "sp-backend",
+        "thelake",
+        &ws_id.to_string(),
+        vec!["recording:ingest"],
+        DEV_ASSERTION_SECRET,
+    );
+    let body = json!({
+        "resourceSpans": [{
+            "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "forged" } }] },
+            "scopeSpans": [{
+                "spans": [{
+                    "traceId": "11112222333344445555666677778888",
+                    "spanId": "1111222233334444",
+                    "name": "POST /forged"
+                }]
+            }]
+        }]
+    });
+
+    let r_hdr = client
+        .post(format!("{base}/v1/traces/recording"))
+        .header(ASSERTION_HEADER, &forged_dev_rec)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r_hdr.status(),
+        StatusCode::UNAUTHORIZED,
+        "local_default MUST reject DEV_ASSERTION_SECRET X-Softprobe-Assertion on /v1/traces/recording"
+    );
+
+    let r_bearer = client
+        .post(format!("{base}/v1/traces/recording"))
+        .header("authorization", format!("Bearer {forged_dev_rec}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r_bearer.status(),
+        StatusCode::UNAUTHORIZED,
+        "local_default MUST reject DEV_ASSERTION_SECRET Bearer JWT on /v1/traces/recording"
+    );
+
+    server_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn protocol_v1_grpc_pre_ingest_enforces_5_container_guard_and_promotion_readiness() {
+    use opentelemetry_proto::tonic::collector::trace::v1::trace_service_client::TraceServiceClient;
+    use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+    use opentelemetry_proto::tonic::common::v1::{
+        any_value, AnyValue, InstrumentationScope, KeyValue,
+    };
+    use opentelemetry_proto::tonic::resource::v1::Resource;
+    use opentelemetry_proto::tonic::trace::v1::{
+        span::{Event as OtlpEvent, Link as OtlpLink},
+        ResourceSpans, ScopeSpans, Span as OtlpSpan,
+    };
+    use softprobe_runtime::grpc_otlp::run_trace_grpc_server_local_with_hook;
+    use softprobe_server::auth::local_workspace_auth;
+    use softprobe_server::otlp_bridge::blackbox_grpc_trace_pre_ingest_hook;
+
+    let temp = TempDir::new().expect("tempdir");
+    let ws_id = WorkspaceId::from_str(DEFAULT_LOCAL_WORKSPACE_UUID).unwrap();
+    let config = Arc::new(build_local_sqlite_config(&temp));
+    let auth_cfg = ArexAuthConfig::local_with(ws_id);
+    let gw_state = GatewayState::new(
+        GatewayConfig::local_default(ws_id),
+        default_replay_http_client().unwrap(),
+    );
+
+    let (app, thelake_state, _) = create_unified_app_with_gateway_and_roles(
+        config,
+        None,
+        auth_cfg,
+        Some(gw_state),
+        &ServerRoleSet::all(),
+    )
+    .await
+    .expect("create SQLite app for gRPC test");
+
+    let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_base = format!("http://{}", http_listener.local_addr().unwrap());
+    let http_task = tokio::spawn(async move {
+        let _ = axum::serve(http_listener, app).await;
+    });
+
+    let grpc_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let grpc_addr = grpc_listener.local_addr().unwrap();
+    let local_auth = local_workspace_auth(ws_id);
+    let hook = blackbox_grpc_trace_pre_ingest_hook(thelake_state.clone(), Some(local_auth.clone()));
+    let grpc_task = tokio::spawn(async move {
+        let _ = run_trace_grpc_server_local_with_hook(
+            grpc_listener,
+            thelake_state.clone(),
+            local_auth,
+            Some(hook),
+        )
+        .await;
+    });
+
+    let mut grpc_client = TraceServiceClient::connect(format!("http://{grpc_addr}"))
+        .await
+        .expect("connect gRPC");
+    let kv = |k: &str, v: &str| KeyValue {
+        key: k.to_string(),
+        value: Some(AnyValue {
+            value: Some(any_value::Value::StringValue(v.to_string())),
+        }),
+    };
+    let now_ns = chrono::Utc::now().timestamp_nanos_opt().unwrap() as u64;
+
+    // 1. All 5 attribute containers with sp.rec.* / sp.internal.* MUST be rejected with InvalidArgument!
+    let bad_reqs: Vec<(&str, ExportTraceServiceRequest)> = vec![
+        (
+            "resource",
+            ExportTraceServiceRequest {
+                resource_spans: vec![ResourceSpans {
+                    resource: Some(Resource {
+                        attributes: vec![kv("sp.internal.r", "1")],
+                        ..Default::default()
+                    }),
+                    scope_spans: vec![ScopeSpans {
+                        spans: vec![OtlpSpan {
+                            trace_id: [0xA1u8; 16].to_vec(),
+                            span_id: [0xB1u8; 8].to_vec(),
+                            name: "GET /bad-res".to_string(),
+                            start_time_unix_nano: now_ns,
+                            end_time_unix_nano: now_ns + 1000,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+            },
+        ),
+        (
+            "scope",
+            ExportTraceServiceRequest {
+                resource_spans: vec![ResourceSpans {
+                    scope_spans: vec![ScopeSpans {
+                        scope: Some(InstrumentationScope {
+                            name: "bad".to_string(),
+                            attributes: vec![kv("sp.rec.scope", "1")],
+                            ..Default::default()
+                        }),
+                        spans: vec![OtlpSpan {
+                            trace_id: [0xA2u8; 16].to_vec(),
+                            span_id: [0xB2u8; 8].to_vec(),
+                            name: "GET /bad-scope".to_string(),
+                            start_time_unix_nano: now_ns,
+                            end_time_unix_nano: now_ns + 1000,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+            },
+        ),
+        (
+            "span",
+            ExportTraceServiceRequest {
+                resource_spans: vec![ResourceSpans {
+                    scope_spans: vec![ScopeSpans {
+                        spans: vec![OtlpSpan {
+                            trace_id: [0xA3u8; 16].to_vec(),
+                            span_id: [0xB3u8; 8].to_vec(),
+                            name: "GET /bad-span".to_string(),
+                            start_time_unix_nano: now_ns,
+                            end_time_unix_nano: now_ns + 1000,
+                            attributes: vec![kv("sp.rec.span", "1")],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+            },
+        ),
+        (
+            "event",
+            ExportTraceServiceRequest {
+                resource_spans: vec![ResourceSpans {
+                    scope_spans: vec![ScopeSpans {
+                        spans: vec![OtlpSpan {
+                            trace_id: [0xA4u8; 16].to_vec(),
+                            span_id: [0xB4u8; 8].to_vec(),
+                            name: "GET /bad-ev".to_string(),
+                            start_time_unix_nano: now_ns,
+                            end_time_unix_nano: now_ns + 1000,
+                            events: vec![OtlpEvent {
+                                name: "http.request".to_string(),
+                                attributes: vec![kv("sp.internal.ev", "1")],
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+            },
+        ),
+        (
+            "link",
+            ExportTraceServiceRequest {
+                resource_spans: vec![ResourceSpans {
+                    scope_spans: vec![ScopeSpans {
+                        spans: vec![OtlpSpan {
+                            trace_id: [0xA5u8; 16].to_vec(),
+                            span_id: [0xB5u8; 8].to_vec(),
+                            name: "GET /bad-link".to_string(),
+                            start_time_unix_nano: now_ns,
+                            end_time_unix_nano: now_ns + 1000,
+                            links: vec![OtlpLink {
+                                trace_id: [0xC5u8; 16].to_vec(),
+                                span_id: [0xD5u8; 8].to_vec(),
+                                attributes: vec![kv("sp.rec.link", "1")],
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+            },
+        ),
+    ];
+
+    for (container, req) in bad_reqs {
+        let status = grpc_client
+            .export(req)
+            .await
+            .expect_err("gRPC must reject forbidden observation attr");
+        assert_eq!(
+            status.code(),
+            tonic::Code::InvalidArgument,
+            "gRPC must return InvalidArgument for forbidden attr in `{container}`, got {status:?}"
+        );
+    }
+
+    // 2. Clean gRPC Observation span with db.operation.name -> succeeds AND gets promoted db_operation!
+    let good_trace_bytes = [0x31u8; 16];
+    let good_span_bytes = [0x41u8; 8];
+    grpc_client
+        .export(ExportTraceServiceRequest {
+            resource_spans: vec![ResourceSpans {
+                resource: Some(Resource {
+                    attributes: vec![kv("service.name", "grpc-obs-svc")],
+                    ..Default::default()
+                }),
+                scope_spans: vec![ScopeSpans {
+                    spans: vec![OtlpSpan {
+                        trace_id: good_trace_bytes.to_vec(),
+                        span_id: good_span_bytes.to_vec(),
+                        name: "DELETE orders".to_string(),
+                        kind: 3,
+                        start_time_unix_nano: now_ns,
+                        end_time_unix_nano: now_ns + 5_000_000,
+                        attributes: vec![
+                            kv("session.id", "grpc+sess=1"),
+                            kv("db.system.name", "postgresql"),
+                            kv("db.operation.name", "DELETE"),
+                        ],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        })
+        .await
+        .expect("clean gRPC observation span must succeed");
+
+    let http_client = reqwest::Client::new();
+    let sql_resp: Value = http_client
+        .post(format!("{http_base}/v1/query/sql"))
+        .json(&json!({
+            "sql": "SELECT span_id, ingest_provenance, db_operation, session_id FROM traces ORDER BY span_id"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sql_rows = sql_resp["rows"].as_array().expect("sql rows");
+    assert_eq!(
+        sql_rows.len(),
+        1,
+        "only the 1 clean gRPC span should commit (all 5 forbidden spans rejected): {sql_resp}"
+    );
+    assert_eq!(
+        sql_rows[0][0].as_str(),
+        Some(hex::encode(good_span_bytes).as_str())
+    );
+    assert_eq!(sql_rows[0][1].as_str(), Some("OBSERVATION"));
+    assert_eq!(sql_rows[0][2].as_str(), Some("DELETE"));
+    assert_eq!(sql_rows[0][3].as_str(), Some("grpc+sess=1"));
+
+    // 3. Unready / failing promotion fails closed BEFORE ingest with tonic::Code::Unavailable (0 rows added)!
+    let unready_temp = TempDir::new().expect("unready tempdir");
+    let (_, unready_thelake, _) = create_unified_app_with_gateway_and_roles(
+        Arc::new(build_local_sqlite_config(&unready_temp)),
+        None,
+        ArexAuthConfig::local_with(ws_id),
+        None,
+        &ServerRoleSet::all(),
+    )
+    .await
+    .expect("create unready SQLite app");
+    let unready_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unready_addr = unready_listener.local_addr().unwrap();
+    let unready_auth = local_workspace_auth(ws_id);
+    let unready_hook = softprobe_server::otlp_bridge::blackbox_grpc_trace_pre_ingest_hook_with_yaml(
+        unready_thelake.clone(),
+        Some(unready_auth.clone()),
+        "invalid: [unterminated_yaml",
+    );
+    let unready_task = tokio::spawn(async move {
+        let _ = run_trace_grpc_server_local_with_hook(
+            unready_listener,
+            unready_thelake,
+            unready_auth,
+            Some(unready_hook),
+        )
+        .await;
+    });
+    let mut unready_client = TraceServiceClient::connect(format!("http://{unready_addr}"))
+        .await
+        .expect("connect unready gRPC");
+    let unready_err = unready_client
+        .export(ExportTraceServiceRequest {
+            resource_spans: vec![ResourceSpans {
+                scope_spans: vec![ScopeSpans {
+                    spans: vec![OtlpSpan {
+                        trace_id: [0x51u8; 16].to_vec(),
+                        span_id: [0x61u8; 8].to_vec(),
+                        name: "GET /unready".to_string(),
+                        start_time_unix_nano: now_ns,
+                        end_time_unix_nano: now_ns + 1000,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        })
+        .await
+        .expect_err("unready promotion must fail closed before gRPC ingest");
+    assert_eq!(
+        unready_err.code(),
+        tonic::Code::Unavailable,
+        "expected Unavailable when promotion is not ready, got {unready_err:?}"
+    );
+
+    unready_task.abort();
+    grpc_task.abort();
+    http_task.abort();
 }

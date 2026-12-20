@@ -1076,10 +1076,11 @@ pub async fn execute_mcp_tool(
             {
                 return invalid_arg("from_time/to_time must be valid RFC3339 UTC timestamps");
             }
-            let sid_arg = args.get("session_id").and_then(Value::as_str);
-            if sid_arg.is_some_and(|s| !is_valid_canonical_session_id(s)) {
-                return invalid_arg("Invalid session_id");
-            }
+            let sid_arg = match args.get("session_id") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if is_valid_canonical_session_id(s) => Some(s.as_str()),
+                _ => return invalid_arg("Invalid session_id"),
+            };
             if args
                 .get("trace_id")
                 .and_then(Value::as_str)
@@ -1124,7 +1125,10 @@ pub async fn execute_mcp_tool(
             if !span_types.is_empty() {
                 req.insert("span_types".to_string(), json!(span_types));
             }
-            for k in ["session_id", "trace_id", "model_name", "user_id", "cursor"] {
+            if let Some(sid) = sid_arg {
+                req.insert("session_id".to_string(), json!(sid));
+            }
+            for k in ["trace_id", "model_name", "user_id", "cursor"] {
                 if let Some(v) = args
                     .get(k)
                     .and_then(Value::as_str)
@@ -1170,7 +1174,11 @@ pub async fn execute_mcp_tool(
                 return invalid_arg("Invalid span_id");
             }
             let trace_id = args.get("trace_id").and_then(Value::as_str);
-            let session_id = args.get("session_id").and_then(Value::as_str);
+            let session_id = match args.get("session_id") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if is_valid_canonical_session_id(s) => Some(s.as_str()),
+                _ => return invalid_arg("Invalid session_id"),
+            };
             if let Some(tid) = trace_id {
                 if !is_valid_safe_telemetry_id(tid) {
                     return invalid_arg("Invalid trace_id");

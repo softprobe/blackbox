@@ -10,7 +10,7 @@
  *   - Dev fixture proxy (`thelakeProxy.ts`)
  */
 
-import type { SpanDetail, SpanEvent } from "./api";
+import type { SpanEvent } from "./api";
 
 export const HTTP_REQUEST_BODY_ALIASES = [
   "http.request.body",
@@ -84,11 +84,55 @@ export const PAYLOAD_STATUS_KEYS = {
   redacted: "payload.redacted",
 } as const;
 
+/**
+ * Policy & capture-control keys that MUST NEVER be blindly copied from a helper span
+ * onto a parent span (prevents helper `payload.capture="disabled"` from overriding parent policy).
+ */
+export const PAYLOAD_CONTROL_KEYS = [
+  PAYLOAD_STATUS_KEYS.capture,
+  PAYLOAD_STATUS_KEYS.headersCapture,
+  PAYLOAD_STATUS_KEYS.omittedReason,
+  PAYLOAD_STATUS_KEYS.headersOmittedReason,
+  PAYLOAD_STATUS_KEYS.truncated,
+  PAYLOAD_STATUS_KEYS.redacted,
+  "sp.obs.mode",
+  "ingest_provenance",
+] as const;
+
 /** Strict §2 raw `session.id` grammar: printable non-space ASCII `0x21..=0x7E`, 1..=128 bytes, no trimming. */
 export const SESSION_ID_REGEX = /^[\x21-\x7E]{1,128}$/;
 
 export function isValidSessionId(raw: unknown): raw is string {
   return typeof raw === "string" && SESSION_ID_REGEX.test(raw);
+}
+
+/** Alias making the raw (non-trimming) §2 session.id validation explicit at call sites. */
+export const isValidRawSessionId = isValidSessionId;
+
+/**
+ * Validate a raw `session.id` / `sp.session.id` without trimming.
+ * Returns the exact raw string byte-for-byte when valid, or `null` when invalid/absent.
+ */
+export function validateRawSessionId(raw: unknown): string | null {
+  return isValidSessionId(raw) ? raw : null;
+}
+
+/**
+ * Extract the first valid raw session ID (`sp.session.id` > `session.id`) across attribute sources
+ * WITHOUT trimming. Invalid raw values such as `" session+1 "` are rejected rather than trimmed.
+ */
+export function extractValidSessionIdFromAttrs(
+  ...sources: readonly (Record<string, unknown> | null | undefined)[]
+): string | null {
+  for (const source of sources) {
+    if (!source) continue;
+    for (const key of ["sp.session.id", "session.id"] as const) {
+      if (!Object.prototype.hasOwnProperty.call(source, key)) continue;
+      const valid = validateRawSessionId(source[key]);
+      if (valid !== null) return valid;
+    }
+  }
+  return null;
 }
 
 export type PayloadFieldStatus =
@@ -538,6 +582,7 @@ function resolveEventBodyField(
   eventName: string,
   eventBodyKeys: readonly string[],
   legacyAttrKeys: readonly string[],
+  hasDomainContext: boolean,
 ): ResolvedPayloadField {
   const matchingEvents = events.filter((ev) => ev?.name === eventName);
   let eventOmittedReason: string | null = null;
@@ -559,7 +604,10 @@ function resolveEventBodyField(
   }
 
   if (suppression.bodySuppressed !== null) {
-    return suppressedField(suppression.bodySuppressed, truncated, redacted);
+    // Only report a domain suppression status when the span actually belongs to that protocol domain.
+    return hasDomainContext
+      ? suppressedField(suppression.bodySuppressed, truncated, redacted)
+      : absentField();
   }
   if (eventOmittedReason !== null) {
     return omittedField(eventOmittedReason, truncated, redacted);
@@ -699,6 +747,24 @@ export function normalizeSpanPayloads(
     span?.http_response_headers,
   );
 
+  const dbSystem =
+    trimmedNonEmptyString(spanAttrs["db.system.name"]) ??
+    trimmedNonEmptyString(spanAttrs["db.system"]);
+  const dbOperation =
+    trimmedNonEmptyString(spanAttrs["db.operation.name"]) ??
+    trimmedNonEmptyString(spanAttrs["db.operation"]);
+  const dbNamespace =
+    trimmedNonEmptyString(spanAttrs["db.namespace"]) ??
+    trimmedNonEmptyString(spanAttrs["db.name"]);
+  const dbCollection =
+    trimmedNonEmptyString(spanAttrs["db.collection.name"]) ??
+    trimmedNonEmptyString(spanAttrs["db.sql.table"]);
+  const hasDbContext =
+    Boolean(dbSystem || dbOperation || dbNamespace || dbCollection) ||
+    Object.prototype.hasOwnProperty.call(spanAttrs, CANONICAL_EVENTS.dbQuery.bodyKey) ||
+    Object.prototype.hasOwnProperty.call(spanAttrs, "db.statement") ||
+    events.some((ev) => ev?.name === CANONICAL_EVENTS.dbQuery.name);
+
   const dbQuery = resolveEventBodyField(
     events,
     spanAttrs,
@@ -706,7 +772,23 @@ export function normalizeSpanPayloads(
     CANONICAL_EVENTS.dbQuery.name,
     [CANONICAL_EVENTS.dbQuery.bodyKey, "db.statement"],
     [CANONICAL_EVENTS.dbQuery.bodyKey, "db.statement"],
+    hasDbContext,
   );
+
+  const rpcSystem =
+    trimmedNonEmptyString(spanAttrs["rpc.system.name"]) ??
+    trimmedNonEmptyString(spanAttrs["rpc.system"]);
+  const rpcService = trimmedNonEmptyString(spanAttrs["rpc.service"]);
+  const rpcMethod = trimmedNonEmptyString(spanAttrs["rpc.method"]);
+  const hasRpcContext =
+    Boolean(rpcSystem || rpcService || rpcMethod) ||
+    Object.prototype.hasOwnProperty.call(spanAttrs, CANONICAL_EVENTS.rpcRequest.bodyKey) ||
+    Object.prototype.hasOwnProperty.call(spanAttrs, CANONICAL_EVENTS.rpcResponse.bodyKey) ||
+    events.some(
+      (ev) =>
+        ev?.name === CANONICAL_EVENTS.rpcRequest.name ||
+        ev?.name === CANONICAL_EVENTS.rpcResponse.name,
+    );
 
   const rpcReq = resolveEventBodyField(
     events,
@@ -715,6 +797,7 @@ export function normalizeSpanPayloads(
     CANONICAL_EVENTS.rpcRequest.name,
     [CANONICAL_EVENTS.rpcRequest.bodyKey],
     [CANONICAL_EVENTS.rpcRequest.bodyKey],
+    hasRpcContext,
   );
   const rpcResp = resolveEventBodyField(
     events,
@@ -723,6 +806,7 @@ export function normalizeSpanPayloads(
     CANONICAL_EVENTS.rpcResponse.name,
     [CANONICAL_EVENTS.rpcResponse.bodyKey],
     [CANONICAL_EVENTS.rpcResponse.bodyKey],
+    hasRpcContext,
   );
 
   const messaging = resolveMessagingPayloads(events, spanAttrs, suppression);
@@ -740,27 +824,17 @@ export function normalizeSpanPayloads(
     },
     db: {
       queryText: dbQuery,
-      system:
-        trimmedNonEmptyString(spanAttrs["db.system.name"]) ??
-        trimmedNonEmptyString(spanAttrs["db.system"]),
-      operation:
-        trimmedNonEmptyString(spanAttrs["db.operation.name"]) ??
-        trimmedNonEmptyString(spanAttrs["db.operation"]),
-      namespace:
-        trimmedNonEmptyString(spanAttrs["db.namespace"]) ??
-        trimmedNonEmptyString(spanAttrs["db.name"]),
-      collection:
-        trimmedNonEmptyString(spanAttrs["db.collection.name"]) ??
-        trimmedNonEmptyString(spanAttrs["db.sql.table"]),
+      system: dbSystem,
+      operation: dbOperation,
+      namespace: dbNamespace,
+      collection: dbCollection,
     },
     rpc: {
       requestBody: rpcReq,
       responseBody: rpcResp,
-      system:
-        trimmedNonEmptyString(spanAttrs["rpc.system.name"]) ??
-        trimmedNonEmptyString(spanAttrs["rpc.system"]),
-      service: trimmedNonEmptyString(spanAttrs["rpc.service"]),
-      method: trimmedNonEmptyString(spanAttrs["rpc.method"]),
+      system: rpcSystem,
+      service: rpcService,
+      method: rpcMethod,
     },
     messaging,
   };
@@ -798,20 +872,83 @@ export function describePayloadFieldStatus(
 }
 
 /**
- * Formats an optional non-empty summary for DB / RPC / MQ canonical payloads for display panes.
+ * Returns true if the span carries HTTP semantics (method, URL, route, status, HTTP events, or HTTP columns).
+ * Used to scope HTTP suppression notices to HTTP spans and prevent misleading cross-protocol messages.
+ */
+export function hasHttpProtocolContext(span: PayloadNormalizableSpan | null | undefined): boolean {
+  if (!span) return false;
+  if (
+    typeof span.http_request_body === "string" ||
+    typeof span.http_response_body === "string" ||
+    typeof span.http_request_headers === "string" ||
+    typeof span.http_response_headers === "string"
+  ) {
+    return true;
+  }
+  const events = Array.isArray(span.events) ? span.events : [];
+  if (
+    events.some(
+      (ev) =>
+        ev?.name === CANONICAL_EVENTS.httpRequest.name ||
+        ev?.name === CANONICAL_EVENTS.httpResponse.name,
+    )
+  ) {
+    return true;
+  }
+  const attrs = mergedSpanAttributes(span);
+  for (const k of Object.keys(attrs)) {
+    if (
+      k === "http.request.method" ||
+      k === "http.method" ||
+      k === "http.response.status_code" ||
+      k === "http.status_code" ||
+      k === "http.route" ||
+      k === "http.target" ||
+      k === "url.full" ||
+      k === "url.path" ||
+      HTTP_REQUEST_BODY_ALIASES.includes(k as (typeof HTTP_REQUEST_BODY_ALIASES)[number]) ||
+      HTTP_RESPONSE_BODY_ALIASES.includes(k as (typeof HTTP_RESPONSE_BODY_ALIASES)[number]) ||
+      k === HTTP_REQUEST_HEADERS_KEY ||
+      k === HTTP_RESPONSE_HEADERS_KEY
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Formats an optional summary for DB / RPC / MQ canonical payloads for display panes.
+ * Preserves explicit empty string `""` when present and only emits protocol-scoped suppression notices
+ * when the span actually belongs to that protocol domain.
  */
 export function formatDomainInputPayload(payloads: NormalizedSpanPayloads): string | null {
-  if (payloads.db.queryText.status === "present" && payloads.db.queryText.value !== null) {
-    return payloads.db.queryText.value;
+  const hasDb =
+    Boolean(
+      payloads.db.system ||
+        payloads.db.operation ||
+        payloads.db.namespace ||
+        payloads.db.collection,
+    ) || payloads.db.queryText.status !== "absent";
+  if (hasDb) {
+    if (payloads.db.queryText.status === "present" && payloads.db.queryText.value !== null) {
+      return payloads.db.queryText.value;
+    }
+    const dbNotice = describePayloadFieldStatus(payloads.db.queryText, "Database query");
+    if (dbNotice) return dbNotice;
   }
-  const dbNotice = describePayloadFieldStatus(payloads.db.queryText, "Database query");
-  if (dbNotice) return dbNotice;
 
-  if (payloads.rpc.requestBody.status === "present" && payloads.rpc.requestBody.value !== null) {
-    return payloads.rpc.requestBody.value;
+  const hasRpc =
+    Boolean(payloads.rpc.system || payloads.rpc.service || payloads.rpc.method) ||
+    payloads.rpc.requestBody.status !== "absent" ||
+    payloads.rpc.responseBody.status !== "absent";
+  if (hasRpc) {
+    if (payloads.rpc.requestBody.status === "present" && payloads.rpc.requestBody.value !== null) {
+      return payloads.rpc.requestBody.value;
+    }
+    const rpcNotice = describePayloadFieldStatus(payloads.rpc.requestBody, "RPC request");
+    if (rpcNotice) return rpcNotice;
   }
-  const rpcNotice = describePayloadFieldStatus(payloads.rpc.requestBody, "RPC request");
-  if (rpcNotice) return rpcNotice;
 
   if (payloads.messaging.messages.length > 0) {
     const lines: string[] = [];
@@ -833,117 +970,415 @@ export function formatDomainInputPayload(payloads: NormalizedSpanPayloads): stri
 }
 
 export function formatDomainOutputPayload(payloads: NormalizedSpanPayloads): string | null {
-  if (payloads.rpc.responseBody.status === "present" && payloads.rpc.responseBody.value !== null) {
-    return payloads.rpc.responseBody.value;
+  const hasRpc =
+    Boolean(payloads.rpc.system || payloads.rpc.service || payloads.rpc.method) ||
+    payloads.rpc.requestBody.status !== "absent" ||
+    payloads.rpc.responseBody.status !== "absent";
+  if (hasRpc) {
+    if (payloads.rpc.responseBody.status === "present" && payloads.rpc.responseBody.value !== null) {
+      return payloads.rpc.responseBody.value;
+    }
+    const rpcNotice = describePayloadFieldStatus(payloads.rpc.responseBody, "RPC response");
+    if (rpcNotice) return rpcNotice;
   }
-  const rpcNotice = describePayloadFieldStatus(payloads.rpc.responseBody, "RPC response");
-  if (rpcNotice) return rpcNotice;
   return null;
 }
 
+function isFieldHidden(field: ResolvedPayloadField): boolean {
+  return field.status !== "present" && field.status !== "absent";
+}
+
+function isGlobalBodySuppressed(payloads: NormalizedSpanPayloads): boolean {
+  return (
+    payloads.http.requestBody.status === "disabled" ||
+    payloads.http.requestBody.status === "policy_suppressed"
+  );
+}
+
+function isGlobalHeadersSuppressed(payloads: NormalizedSpanPayloads): boolean {
+  return (
+    payloads.http.requestHeaders.status === "disabled" ||
+    payloads.http.requestHeaders.status === "policy_suppressed"
+  );
+}
+
 /**
- * Normalizes a `SpanDetail` list by ensuring canonical Event payloads and physical columns
- * are resolved consistently across windowed and unwindowed session paths.
- *
- * Strips unauthorized `sp_target_*` attributes from observation display views and ensures
- * suppressed/omitted legacy body/header attributes cannot leak through raw consumers.
+ * Strip unauthorized `sp_target_*` attributes and any suppressed/omitted payload/header keys
+ * from a displayable attribute map (`spanAttributes`, `attributes`, `resourceAttributes`, `resource_attributes`).
  */
-export function sanitizeObservationSpanDetail<T extends Partial<SpanDetail>>(span: T): T {
-  const attrs = span.attributes;
-  if (!attrs) return span;
-  const payloads = normalizeSpanPayloads(span);
+export function sanitizeAttributeMapForPayloads<T extends Record<string, unknown>>(
+  attrs: T,
+  payloads: NormalizedSpanPayloads,
+): T {
+  const globalBodySuppressed = isGlobalBodySuppressed(payloads);
+  const hideReqBody = isFieldHidden(payloads.http.requestBody);
+  const hideRespBody = isFieldHidden(payloads.http.responseBody);
+  const hideReqHeaders = isFieldHidden(payloads.http.requestHeaders);
+  const hideRespHeaders = isFieldHidden(payloads.http.responseHeaders);
+  const hideDb = globalBodySuppressed || isFieldHidden(payloads.db.queryText);
+  const hideRpcReq = globalBodySuppressed || isFieldHidden(payloads.rpc.requestBody);
+  const hideRpcResp = globalBodySuppressed || isFieldHidden(payloads.rpc.responseBody);
+  const hideMq =
+    globalBodySuppressed ||
+    payloads.messaging.messages.some((m) => isFieldHidden(m.body));
+
   let mutated = false;
-  const nextAttrs: Record<string, string> = { ...attrs };
+  const next: Record<string, unknown> = { ...attrs };
 
   for (const forbidden of UNAUTHORIZED_TARGET_ATTRIBUTES) {
-    if (forbidden in nextAttrs) {
-      delete nextAttrs[forbidden];
+    if (Object.prototype.hasOwnProperty.call(next, forbidden)) {
+      delete next[forbidden];
       mutated = true;
     }
   }
-  if (payloads.http.requestBody.status !== "present" && payloads.http.requestBody.status !== "absent") {
+  if (hideReqBody) {
     for (const k of HTTP_BODY_ALIASES.request) {
-      if (k in nextAttrs) {
-        delete nextAttrs[k];
+      if (Object.prototype.hasOwnProperty.call(next, k)) {
+        delete next[k];
+        mutated = true;
+      }
+    }
+    for (const k of Object.keys(next)) {
+      if (k.startsWith("http.request.body.")) {
+        delete next[k];
         mutated = true;
       }
     }
   }
-  if (payloads.http.responseBody.status !== "present" && payloads.http.responseBody.status !== "absent") {
+  if (hideRespBody) {
     for (const k of HTTP_BODY_ALIASES.response) {
-      if (k in nextAttrs) {
-        delete nextAttrs[k];
+      if (Object.prototype.hasOwnProperty.call(next, k)) {
+        delete next[k];
+        mutated = true;
+      }
+    }
+    for (const k of Object.keys(next)) {
+      if (k.startsWith("http.response.body.")) {
+        delete next[k];
         mutated = true;
       }
     }
   }
-  if (payloads.http.requestHeaders.status !== "present" && payloads.http.requestHeaders.status !== "absent") {
-    if (HTTP_REQUEST_HEADERS_KEY in nextAttrs) {
-      delete nextAttrs[HTTP_REQUEST_HEADERS_KEY];
+  if (hideReqHeaders) {
+    if (Object.prototype.hasOwnProperty.call(next, HTTP_REQUEST_HEADERS_KEY)) {
+      delete next[HTTP_REQUEST_HEADERS_KEY];
       mutated = true;
     }
-    for (const k of Object.keys(nextAttrs)) {
+    for (const k of Object.keys(next)) {
       if (k.startsWith("http.request.header.")) {
-        delete nextAttrs[k];
+        delete next[k];
         mutated = true;
       }
     }
   }
-  if (payloads.http.responseHeaders.status !== "present" && payloads.http.responseHeaders.status !== "absent") {
-    if (HTTP_RESPONSE_HEADERS_KEY in nextAttrs) {
-      delete nextAttrs[HTTP_RESPONSE_HEADERS_KEY];
+  if (hideRespHeaders) {
+    if (Object.prototype.hasOwnProperty.call(next, HTTP_RESPONSE_HEADERS_KEY)) {
+      delete next[HTTP_RESPONSE_HEADERS_KEY];
       mutated = true;
     }
-    for (const k of Object.keys(nextAttrs)) {
+    for (const k of Object.keys(next)) {
       if (k.startsWith("http.response.header.")) {
-        delete nextAttrs[k];
+        delete next[k];
         mutated = true;
       }
     }
+  }
+  if (hideDb) {
+    for (const k of [CANONICAL_EVENTS.dbQuery.bodyKey, "db.statement"]) {
+      if (Object.prototype.hasOwnProperty.call(next, k)) {
+        delete next[k];
+        mutated = true;
+      }
+    }
+  }
+  if (hideRpcReq && Object.prototype.hasOwnProperty.call(next, CANONICAL_EVENTS.rpcRequest.bodyKey)) {
+    delete next[CANONICAL_EVENTS.rpcRequest.bodyKey];
+    mutated = true;
+  }
+  if (hideRpcResp && Object.prototype.hasOwnProperty.call(next, CANONICAL_EVENTS.rpcResponse.bodyKey)) {
+    delete next[CANONICAL_EVENTS.rpcResponse.bodyKey];
+    mutated = true;
+  }
+  if (hideMq && Object.prototype.hasOwnProperty.call(next, CANONICAL_EVENTS.messagingMessage.bodyKey)) {
+    delete next[CANONICAL_EVENTS.messagingMessage.bodyKey];
+    mutated = true;
   }
 
-  return mutated ? { ...span, attributes: nextAttrs } : span;
+  return mutated ? (next as T) : attrs;
+}
+
+/**
+ * Strip unauthorized `sp_target_*` keys and any suppressed/omitted body or header keys
+ * from every Span Event container while preserving non-payload metadata and omission markers.
+ */
+export function sanitizeEventsForPayloads<E extends PayloadNormalizableEvent>(
+  events: readonly E[],
+  payloads: NormalizedSpanPayloads,
+): E[] {
+  const globalBodySuppressed = isGlobalBodySuppressed(payloads);
+  const globalHeadersSuppressed = isGlobalHeadersSuppressed(payloads);
+  const hideReqBody = isFieldHidden(payloads.http.requestBody);
+  const hideRespBody = isFieldHidden(payloads.http.responseBody);
+  const hideReqHeaders = isFieldHidden(payloads.http.requestHeaders);
+  const hideRespHeaders = isFieldHidden(payloads.http.responseHeaders);
+  const hideDb = globalBodySuppressed || isFieldHidden(payloads.db.queryText);
+  const hideRpcReq = globalBodySuppressed || isFieldHidden(payloads.rpc.requestBody);
+  const hideRpcResp = globalBodySuppressed || isFieldHidden(payloads.rpc.responseBody);
+
+  return events.map((ev) => {
+    const rawAttrs = ev.attributes;
+    if (!rawAttrs || typeof rawAttrs !== "object") return ev;
+    const nextAttrs: Record<string, unknown> = { ...rawAttrs };
+    let mutated = false;
+
+    const del = (key: string) => {
+      if (Object.prototype.hasOwnProperty.call(nextAttrs, key)) {
+        delete nextAttrs[key];
+        mutated = true;
+      }
+    };
+    const delPrefix = (prefix: string) => {
+      for (const k of Object.keys(nextAttrs)) {
+        if (k.startsWith(prefix)) {
+          delete nextAttrs[k];
+          mutated = true;
+        }
+      }
+    };
+
+    for (const forbidden of UNAUTHORIZED_TARGET_ATTRIBUTES) del(forbidden);
+
+    if (ev.name === CANONICAL_EVENTS.httpRequest.name) {
+      if (hideReqBody) {
+        for (const k of HTTP_BODY_ALIASES.request) del(k);
+        delPrefix("http.request.body.");
+      }
+      if (hideReqHeaders) {
+        del(HTTP_REQUEST_HEADERS_KEY);
+        delPrefix("http.request.header.");
+      }
+    } else if (ev.name === CANONICAL_EVENTS.httpResponse.name) {
+      if (hideRespBody) {
+        for (const k of HTTP_BODY_ALIASES.response) del(k);
+        delPrefix("http.response.body.");
+      }
+      if (hideRespHeaders) {
+        del(HTTP_RESPONSE_HEADERS_KEY);
+        delPrefix("http.response.header.");
+      }
+    } else if (ev.name === CANONICAL_EVENTS.dbQuery.name) {
+      if (hideDb) {
+        del(CANONICAL_EVENTS.dbQuery.bodyKey);
+        del("db.statement");
+      }
+    } else if (ev.name === CANONICAL_EVENTS.rpcRequest.name) {
+      if (hideRpcReq) del(CANONICAL_EVENTS.rpcRequest.bodyKey);
+    } else if (ev.name === CANONICAL_EVENTS.rpcResponse.name) {
+      if (hideRpcResp) del(CANONICAL_EVENTS.rpcResponse.bodyKey);
+    } else if (ev.name === CANONICAL_EVENTS.messagingMessage.name) {
+      const evOmitted = trimmedNonEmptyString(nextAttrs[PAYLOAD_STATUS_KEYS.omittedReason]) !== null;
+      if (globalBodySuppressed || evOmitted) {
+        del(CANONICAL_EVENTS.messagingMessage.bodyKey);
+      }
+    } else {
+      if (globalBodySuppressed || hideReqBody) {
+        for (const k of HTTP_BODY_ALIASES.request) del(k);
+        delPrefix("http.request.body.");
+      }
+      if (globalBodySuppressed || hideRespBody) {
+        for (const k of HTTP_BODY_ALIASES.response) del(k);
+        delPrefix("http.response.body.");
+      }
+      if (globalHeadersSuppressed || hideReqHeaders) {
+        del(HTTP_REQUEST_HEADERS_KEY);
+        delPrefix("http.request.header.");
+      }
+      if (globalHeadersSuppressed || hideRespHeaders) {
+        del(HTTP_RESPONSE_HEADERS_KEY);
+        delPrefix("http.response.header.");
+      }
+      if (hideDb) {
+        del(CANONICAL_EVENTS.dbQuery.bodyKey);
+        del("db.statement");
+      }
+      if (hideRpcReq) del(CANONICAL_EVENTS.rpcRequest.bodyKey);
+      if (hideRpcResp) del(CANONICAL_EVENTS.rpcResponse.bodyKey);
+      if (globalBodySuppressed) del(CANONICAL_EVENTS.messagingMessage.bodyKey);
+    }
+
+    return mutated ? ({ ...ev, attributes: nextAttrs } as E) : ev;
+  });
+}
+
+/**
+ * Normalizes and sanitizes EVERY displayable container on a span (`attributes`, `spanAttributes`,
+ * `resource_attributes`, `resourceAttributes`, `events`, and physical HTTP body/header columns)
+ * according to the resolved 4-way + domain payload states so suppressed/omitted values and
+ * unauthorized `sp_target_*` attributes can NEVER leak through raw evidence views.
+ */
+export function sanitizeObservationSpanDetail<T extends PayloadNormalizableSpan>(span: T): T {
+  const payloads = normalizeSpanPayloads(span);
+  let mutated = false;
+  const out: Record<string, unknown> = { ...(span as Record<string, unknown>) };
+
+  if (span.attributes && typeof span.attributes === "object") {
+    const cleaned = sanitizeAttributeMapForPayloads(span.attributes, payloads);
+    if (cleaned !== span.attributes) {
+      out.attributes = cleaned;
+      mutated = true;
+    }
+  }
+  if (span.spanAttributes && typeof span.spanAttributes === "object") {
+    const cleaned = sanitizeAttributeMapForPayloads(span.spanAttributes, payloads);
+    if (cleaned !== span.spanAttributes) {
+      out.spanAttributes = cleaned;
+      mutated = true;
+    }
+  }
+  if (span.resource_attributes && typeof span.resource_attributes === "object") {
+    const cleaned = sanitizeAttributeMapForPayloads(span.resource_attributes, payloads);
+    if (cleaned !== span.resource_attributes) {
+      out.resource_attributes = cleaned;
+      mutated = true;
+    }
+  }
+  if (span.resourceAttributes && typeof span.resourceAttributes === "object") {
+    const cleaned = sanitizeAttributeMapForPayloads(span.resourceAttributes, payloads);
+    if (cleaned !== span.resourceAttributes) {
+      out.resourceAttributes = cleaned;
+      mutated = true;
+    }
+  }
+  if (Array.isArray(span.events)) {
+    const cleanedEvents = sanitizeEventsForPayloads(span.events, payloads);
+    const changed =
+      cleanedEvents.length !== span.events.length ||
+      cleanedEvents.some((ev, idx) => ev !== span.events![idx]);
+    if (changed) {
+      out.events = cleanedEvents;
+      mutated = true;
+    }
+  }
+  if (isFieldHidden(payloads.http.requestBody) && span.http_request_body != null) {
+    out.http_request_body = null;
+    mutated = true;
+  }
+  if (isFieldHidden(payloads.http.responseBody) && span.http_response_body != null) {
+    out.http_response_body = null;
+    mutated = true;
+  }
+  if (isFieldHidden(payloads.http.requestHeaders) && span.http_request_headers != null) {
+    out.http_request_headers = null;
+    mutated = true;
+  }
+  if (isFieldHidden(payloads.http.responseHeaders) && span.http_response_headers != null) {
+    out.http_response_headers = null;
+    mutated = true;
+  }
+
+  return mutated ? (out as T) : span;
+}
+
+/**
+ * Build canonical HTTP Span Events carrying ONLY eligible `present` fields from a legacy OBI
+ * `http_body` helper span (where the parent's corresponding field is strictly `absent`),
+ * preserving per-side `payload.truncated` / `payload.redacted` capture metadata without ever
+ * leaking helper capture-policy overrides (`payload.capture`, `payload.headers.capture`, or
+ * omission markers) onto the parent span.
+ */
+export function buildEligibleHelperHttpEvents(
+  parentPayloads: NormalizedSpanPayloads,
+  helperPayloads: NormalizedSpanPayloads,
+): Array<{ readonly name: string; readonly attributes: Record<string, string> }> {
+  const out: Array<{ readonly name: string; readonly attributes: Record<string, string> }> = [];
+
+  const reqAttrs: Record<string, string> = {};
+  let reqTruncated = false;
+  let reqRedacted = false;
+  if (
+    canFillFieldFromHelper(parentPayloads.http.requestBody) &&
+    helperPayloads.http.requestBody.status === "present" &&
+    helperPayloads.http.requestBody.value !== null
+  ) {
+    reqAttrs[CANONICAL_EVENTS.httpRequest.bodyKey] = helperPayloads.http.requestBody.value;
+    reqTruncated = reqTruncated || helperPayloads.http.requestBody.truncated;
+    reqRedacted = reqRedacted || helperPayloads.http.requestBody.redacted;
+  }
+  if (
+    canFillFieldFromHelper(parentPayloads.http.requestHeaders) &&
+    helperPayloads.http.requestHeaders.status === "present" &&
+    helperPayloads.http.requestHeaders.value !== null
+  ) {
+    reqAttrs[CANONICAL_EVENTS.httpRequest.headersKey] = helperPayloads.http.requestHeaders.value;
+    reqTruncated = reqTruncated || helperPayloads.http.requestHeaders.truncated;
+    reqRedacted = reqRedacted || helperPayloads.http.requestHeaders.redacted;
+  }
+  if (Object.keys(reqAttrs).length > 0) {
+    if (reqTruncated) reqAttrs[PAYLOAD_STATUS_KEYS.truncated] = "true";
+    if (reqRedacted) reqAttrs[PAYLOAD_STATUS_KEYS.redacted] = "true";
+    out.push({ name: CANONICAL_EVENTS.httpRequest.name, attributes: reqAttrs });
+  }
+
+  const respAttrs: Record<string, string> = {};
+  let respTruncated = false;
+  let respRedacted = false;
+  if (
+    canFillFieldFromHelper(parentPayloads.http.responseBody) &&
+    helperPayloads.http.responseBody.status === "present" &&
+    helperPayloads.http.responseBody.value !== null
+  ) {
+    respAttrs[CANONICAL_EVENTS.httpResponse.bodyKey] = helperPayloads.http.responseBody.value;
+    respTruncated = respTruncated || helperPayloads.http.responseBody.truncated;
+    respRedacted = respRedacted || helperPayloads.http.responseBody.redacted;
+  }
+  if (
+    canFillFieldFromHelper(parentPayloads.http.responseHeaders) &&
+    helperPayloads.http.responseHeaders.status === "present" &&
+    helperPayloads.http.responseHeaders.value !== null
+  ) {
+    respAttrs[CANONICAL_EVENTS.httpResponse.headersKey] = helperPayloads.http.responseHeaders.value;
+    respTruncated = respTruncated || helperPayloads.http.responseHeaders.truncated;
+    respRedacted = respRedacted || helperPayloads.http.responseHeaders.redacted;
+  }
+  if (Object.keys(respAttrs).length > 0) {
+    if (respTruncated) respAttrs[PAYLOAD_STATUS_KEYS.truncated] = "true";
+    if (respRedacted) respAttrs[PAYLOAD_STATUS_KEYS.redacted] = "true";
+    out.push({ name: CANONICAL_EVENTS.httpResponse.name, attributes: respAttrs });
+  }
+
+  return out;
 }
 
 /**
  * Helper used to project normalized HTTP fields onto a `SpanEvent` array when folding
  * a legacy OBI `http_body` helper span onto a parent span whose fields are `absent`.
+ * Strips helper capture/omission controls and only carries eligible `present` helper fields
+ * together with their truncation/redaction metadata.
  */
 export function mergeHelperEventsRespectingParent(
   parentEvents: readonly SpanEvent[],
   helperEvents: readonly SpanEvent[],
   parentPayloads: NormalizedSpanPayloads,
+  helperPayloads?: NormalizedSpanPayloads,
 ): SpanEvent[] {
   const out = [...parentEvents];
+  const resolvedHelper =
+    helperPayloads ??
+    normalizeSpanPayloads({
+      events: helperEvents,
+    });
+  const eligibleHttpEvents = buildEligibleHelperHttpEvents(parentPayloads, resolvedHelper);
+  for (const ev of eligibleHttpEvents) {
+    out.push({
+      name: ev.name,
+      attributes: ev.attributes,
+    });
+  }
   for (const ev of helperEvents) {
-    if (ev.name === CANONICAL_EVENTS.httpRequest.name) {
-      const evAttrs = { ...(ev.attributes ?? {}) };
-      if (!canFillFieldFromHelper(parentPayloads.http.requestBody)) {
-        for (const k of HTTP_BODY_ALIASES.request) delete evAttrs[k];
-        delete evAttrs[PAYLOAD_STATUS_KEYS.omittedReason];
-      }
-      if (!canFillFieldFromHelper(parentPayloads.http.requestHeaders)) {
-        delete evAttrs[HTTP_REQUEST_HEADERS_KEY];
-        delete evAttrs[PAYLOAD_STATUS_KEYS.headersOmittedReason];
-      }
-      if (Object.keys(evAttrs).length > 0) {
-        out.push({ ...ev, attributes: evAttrs });
-      }
-      continue;
-    }
-    if (ev.name === CANONICAL_EVENTS.httpResponse.name) {
-      const evAttrs = { ...(ev.attributes ?? {}) };
-      if (!canFillFieldFromHelper(parentPayloads.http.responseBody)) {
-        for (const k of HTTP_BODY_ALIASES.response) delete evAttrs[k];
-        delete evAttrs[PAYLOAD_STATUS_KEYS.omittedReason];
-      }
-      if (!canFillFieldFromHelper(parentPayloads.http.responseHeaders)) {
-        delete evAttrs[HTTP_RESPONSE_HEADERS_KEY];
-        delete evAttrs[PAYLOAD_STATUS_KEYS.headersOmittedReason];
-      }
-      if (Object.keys(evAttrs).length > 0) {
-        out.push({ ...ev, attributes: evAttrs });
-      }
+    if (
+      ev.name === CANONICAL_EVENTS.httpRequest.name ||
+      ev.name === CANONICAL_EVENTS.httpResponse.name
+    ) {
       continue;
     }
     out.push(ev);

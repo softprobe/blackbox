@@ -930,8 +930,7 @@ pub fn promote_trace_spans_to_test_case(
             detected_session = span
                 .get("session_id")
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .and_then(crate::payload_resolver::validate_raw_session_id)
                 .map(str::to_string);
         }
         let attrs = span.get("attributes").and_then(Value::as_object);
@@ -1891,6 +1890,199 @@ mod tests {
         assert_eq!(
             hd_meta.request_headers,
             crate::payload_resolver::PayloadFieldState::Disabled
+        );
+    }
+
+    #[test]
+    fn prepare_then_promote_preserves_legacy_target_provenance_kv_array_omission_and_raw_session_id(
+    ) {
+        use base64::Engine as _;
+
+        // 1) Legacy Servlet entry (base64 sp_target_request_json) + legacy outbound client mock
+        //    with custom payload_type & attributes + invalid padded session_id (" session+1 ")
+        let b64_req = base64::engine::general_purpose::STANDARD.encode(r#"{"order":42}"#);
+        let legacy_spans = vec![
+            json!({
+                "span_id": "1111111111111111",
+                "name": "POST /legacy-orders",
+                "start_time": "2026-12-20T00:00:00Z",
+                "session_id": " session+1 ",
+                "service_name": "orders-legacy",
+                "attributes": {
+                    "sp_category_type": "Servlet",
+                    "http.request.method": "POST",
+                    "url.path": "/legacy-orders",
+                    "sp_target_request_json": json!({
+                        "body": b64_req,
+                        "attributes": { "HttpMethod": "POST", "RequestPath": "/legacy-orders" },
+                        "type": "java.lang.String"
+                    }).to_string(),
+                    "sp_target_response_json": json!({
+                        "body": "{\"created\":true}",
+                        "attributes": { "httpStatus": 201 },
+                        "type": "com.example.OrderResp"
+                    }).to_string()
+                }
+            }),
+            json!({
+                "span_id": "2222222222222222",
+                "name": "POST /downstream",
+                "start_time": "2026-12-20T00:00:01Z",
+                "service_name": "orders-legacy",
+                "attributes": {
+                    "sp_category_type": "HttpClient",
+                    "sp_operation_name": "POST https://pay.internal/charge",
+                    "sp_target_request_json": json!({
+                        "body": "{\"amt\":42}",
+                        "attributes": { "CustomReqAttr": "keep-req" },
+                        "type": "com.example.ChargeReq"
+                    }).to_string(),
+                    "sp_target_response_json": json!({
+                        "body": "{\"paid\":true}",
+                        "attributes": { "CustomRespAttr": "keep-resp", "httpStatus": 200 },
+                        "type": "com.example.ChargeResp"
+                    }).to_string()
+                }
+            }),
+        ];
+
+        let prepared = prepare_trace_spans_for_promotion(legacy_spans);
+        let ws = WorkspaceId::from_uuid(uuid::Uuid::new_v4());
+        let promoted = promote_trace_spans_to_test_case(
+            PromoteTraceInput {
+                workspace_id: ws,
+                case_id: "tc-legacy-prov".to_string(),
+                trace_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+                title: "Legacy provenance check".to_string(),
+                description: String::new(),
+                labels: Vec::new(),
+                suite_name: None,
+                service_override: None,
+            },
+            &prepared,
+        )
+        .expect("promote legacy spans");
+
+        assert_eq!(
+            promoted.source_session_id, None,
+            "padded session_id ` session+1 ` must be rejected without trimming"
+        );
+        assert_eq!(
+            promoted.payload.entry.request_body.as_deref(),
+            Some(r#"{"order":42}"#),
+            "LegacyMockerTarget provenance must survive prepare_trace_spans_for_promotion so Servlet base64 decodes"
+        );
+        assert_eq!(promoted.payload.entry.recorded_status, 201);
+        assert_eq!(promoted.payload.mocks.len(), 1);
+        let mock = &promoted.payload.mocks[0];
+        assert_eq!(
+            mock.target_request.payload_type.as_deref(),
+            Some("com.example.ChargeReq")
+        );
+        assert_eq!(
+            mock.target_request
+                .attributes
+                .get("CustomReqAttr")
+                .and_then(Value::as_str),
+            Some("keep-req")
+        );
+        assert_eq!(
+            mock.target_response.payload_type.as_deref(),
+            Some("com.example.ChargeResp")
+        );
+        assert_eq!(
+            mock.target_response
+                .attributes
+                .get("CustomRespAttr")
+                .and_then(Value::as_str),
+            Some("keep-resp")
+        );
+
+        // 2) KeyValue-array parent Event with omitted body + helper supplying headers + valid raw session_id
+        let kv_spans = vec![
+            json!({
+                "span_id": "3333333333333333",
+                "name": "POST /upload-kv",
+                "span_kind": "SERVER",
+                "start_time": "2026-12-20T00:00:00Z",
+                "session_id": "session+1",
+                "service_name": "upload-svc",
+                "attributes": {
+                    "http.request.method": "POST",
+                    "url.path": "/upload-kv",
+                    "http.response.status_code": 200,
+                    "sp_target_request_json": "{\"body\":\"TARGET_LEAK\"}"
+                },
+                "events": [
+                    {
+                        "name": "http.request",
+                        "attributes": [
+                            { "key": "payload.omitted_reason", "value": { "stringValue": "binary" } }
+                        ]
+                    },
+                    {
+                        "name": "http.response",
+                        "attributes": {
+                            "http.response.body": "{\"saved\":true}"
+                        }
+                    }
+                ]
+            }),
+            json!({
+                "span_id": "4444444444444444",
+                "parent_span_id": "3333333333333333",
+                "name": "softprobe.http.body.capture",
+                "span_type": "http_body",
+                "events": [
+                    {
+                        "name": "http.request",
+                        "attributes": {
+                            "http.request.body": "HELPER_LEAK_BLOCKED",
+                            "http.request.headers": "{\"content-type\":\"application/octet-stream\"}"
+                        }
+                    }
+                ]
+            }),
+        ];
+
+        let prepared_kv = prepare_trace_spans_for_promotion(kv_spans);
+        let promoted_kv = promote_trace_spans_to_test_case(
+            PromoteTraceInput {
+                workspace_id: ws,
+                case_id: "tc-kv-omitted".to_string(),
+                trace_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
+                title: "KV array omission check".to_string(),
+                description: String::new(),
+                labels: Vec::new(),
+                suite_name: None,
+                service_override: None,
+            },
+            &prepared_kv,
+        )
+        .expect("promote kv spans");
+
+        assert_eq!(promoted_kv.source_session_id.as_deref(), Some("session+1"));
+        assert_eq!(promoted_kv.payload.entry.request_body, None);
+        assert_eq!(
+            promoted_kv
+                .payload
+                .entry
+                .headers
+                .get("content-type")
+                .map(String::as_str),
+            Some("application/octet-stream")
+        );
+        let meta = promoted_kv
+            .payload
+            .entry
+            .payload_capture
+            .expect("omitted KV-array Event must emit non-lossless payload_capture metadata");
+        assert!(!meta.lossless);
+        assert_eq!(
+            meta.request_body,
+            crate::payload_resolver::PayloadFieldState::Omitted {
+                reason: "binary".to_string()
+            }
         );
     }
 }

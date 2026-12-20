@@ -2,11 +2,14 @@ import { z } from "zod";
 import { requestThelakeJson, type ExplorerConfig } from "./api";
 import type { E2eSpanInput } from "./e2eForest";
 import {
-  canFillFieldFromHelper,
-  HTTP_BODY_ALIASES,
+  buildEligibleHelperHttpEvents,
+  extractValidSessionIdFromAttrs,
   HTTP_REQUEST_HEADERS_KEY,
   HTTP_RESPONSE_HEADERS_KEY,
   normalizeSpanPayloads,
+  sanitizeAttributeMapForPayloads,
+  sanitizeEventsForPayloads,
+  sanitizeObservationSpanDetail,
   type NormalizedSpanPayloads,
 } from "./payloadNormalizer";
 import {
@@ -201,7 +204,7 @@ export function parseTempoSearchResponse(raw: unknown): TempoSearchSummary[] {
     let orphanParentSpanId: string | null = null;
     for (const span of item.spanSet?.spans ?? []) {
       const attrs = parseAttributes(span.attributes);
-      const sid = (attrs["sp.session.id"] || attrs["session.id"] || "").trim();
+      const sid = extractValidSessionIdFromAttrs(attrs);
       if (sid && !sessionId) sessionId = sid;
       const aName = (attrs["agent.name"] || attrs["sp.agent.name"] || "").trim();
       if (aName && !agentName) agentName = aName;
@@ -526,14 +529,8 @@ export function diagnoseTraceCorrelation(
   },
 ): TraceCorrelationDiagnostic {
   for (const span of spans) {
-    const sid = (
-      span.spanAttributes["sp.session.id"] ||
-      span.spanAttributes["session.id"] ||
-      span.resourceAttributes["sp.session.id"] ||
-      span.resourceAttributes["session.id"] ||
-      ""
-    ).trim();
-    if (sid) {
+    const sid = extractValidSessionIdFromAttrs(span.spanAttributes, span.resourceAttributes);
+    if (sid !== null) {
       return { kind: "correlated", sessionId: sid, source: "explicit_or_inferred" };
     }
   }
@@ -610,6 +607,15 @@ export function parseTempoTraceResponse(
           resourceAttributes,
           events,
         });
+        const sanitizedSpanAttributes = sanitizeAttributeMapForPayloads(
+          spanAttributes,
+          payloads,
+        );
+        const sanitizedResourceAttributes = sanitizeAttributeMapForPayloads(
+          resourceAttributes,
+          payloads,
+        );
+        const sanitizedEvents = sanitizeEventsForPayloads(events, payloads);
         rawSpans.push({
           traceId,
           spanId,
@@ -626,10 +632,10 @@ export function parseTempoTraceResponse(
           durationMs,
           statusCode: normalizeStatusCode(s.status?.code),
           statusMessage: s.status?.message || "",
-          spanAttributes,
-          resourceAttributes,
+          spanAttributes: sanitizedSpanAttributes,
+          resourceAttributes: sanitizedResourceAttributes,
           scopeAttributes,
-          events,
+          events: sanitizedEvents,
           links,
           httpRequestBody: payloads.http.requestBody.value,
           httpResponseBody: payloads.http.responseBody.value,
@@ -655,51 +661,37 @@ export function parseTempoTraceResponse(
     // and never fold a replay helper onto a non-replay visible parent.
     if (!isObsModeVisibleSpan(span)) continue;
     if (isTempoSpanReplay(span) && !isTempoSpanReplay(parent)) continue;
-    // v3.1 §2 / §5.3.5: only fill fields that are strictly `absent` on parent
-    // (never overwrite canonical Event, explicit `""`, omitted, or suppressed fields).
-    let updated = false;
-    if (
-      span.payloads.http.requestBody.status === "present" &&
-      span.payloads.http.requestBody.value !== null &&
-      canFillFieldFromHelper(parent.payloads.http.requestBody)
-    ) {
-      parent.spanAttributes[HTTP_BODY_ALIASES.request[0]] =
-        span.payloads.http.requestBody.value;
-      updated = true;
-    }
-    if (
-      span.payloads.http.responseBody.status === "present" &&
-      span.payloads.http.responseBody.value !== null &&
-      canFillFieldFromHelper(parent.payloads.http.responseBody)
-    ) {
-      parent.spanAttributes[HTTP_BODY_ALIASES.response[0]] =
-        span.payloads.http.responseBody.value;
-      updated = true;
-    }
-    if (
-      span.payloads.http.requestHeaders.status === "present" &&
-      span.payloads.http.requestHeaders.value !== null &&
-      canFillFieldFromHelper(parent.payloads.http.requestHeaders)
-    ) {
-      parent.spanAttributes[HTTP_REQUEST_HEADERS_KEY] =
-        span.payloads.http.requestHeaders.value;
-      updated = true;
-    }
-    if (
-      span.payloads.http.responseHeaders.status === "present" &&
-      span.payloads.http.responseHeaders.value !== null &&
-      canFillFieldFromHelper(parent.payloads.http.responseHeaders)
-    ) {
-      parent.spanAttributes[HTTP_RESPONSE_HEADERS_KEY] =
-        span.payloads.http.responseHeaders.value;
-      updated = true;
-    }
-    if (updated) {
+    // v3.1 §2 / §5.3.5: merge ONLY eligible `present` helper fields where parent is strictly `absent`,
+    // carrying helper `payload.truncated` / `payload.redacted` capture metadata via canonical Events
+    // without letting helper capture controls (`payload.capture`, `payload.headers.capture`) override parent policy.
+    const eligibleEvents = buildEligibleHelperHttpEvents(parent.payloads, span.payloads);
+    if (eligibleEvents.length > 0) {
+      const offsetMs =
+        span.startTimeUnixNano >= parent.startTimeUnixNano
+          ? Number((span.startTimeUnixNano - parent.startTimeUnixNano) / 1000n) / 1000
+          : 0;
+      for (const ev of eligibleEvents) {
+        parent.events.push({
+          name: ev.name,
+          timeIso: span.startTimeIso,
+          offsetMs,
+          attributes: ev.attributes,
+        });
+      }
       parent.payloads = normalizeSpanPayloads({
         spanAttributes: parent.spanAttributes,
         resourceAttributes: parent.resourceAttributes,
         events: parent.events,
       });
+      parent.spanAttributes = sanitizeAttributeMapForPayloads(
+        parent.spanAttributes,
+        parent.payloads,
+      );
+      parent.resourceAttributes = sanitizeAttributeMapForPayloads(
+        parent.resourceAttributes,
+        parent.payloads,
+      );
+      parent.events = sanitizeEventsForPayloads(parent.events, parent.payloads);
       parent.httpRequestBody = parent.payloads.http.requestBody.value;
       parent.httpResponseBody = parent.payloads.http.responseBody.value;
       parent.httpRequestHeaders = parent.payloads.http.requestHeaders.value;
@@ -993,37 +985,36 @@ export function buildWaterfallRows(
 
 export function tempoSpansToE2eInputs(spans: readonly TempoSpan[]): E2eSpanInput[] {
   return spans.map((span) => {
+    const safeResAttrs = sanitizeAttributeMapForPayloads(span.resourceAttributes, span.payloads);
+    const safeSpanAttrs = sanitizeAttributeMapForPayloads(span.spanAttributes, span.payloads);
+    const safeEvents = sanitizeEventsForPayloads(span.events, span.payloads);
     const mergedAttrs: Record<string, string> = {
-      ...span.resourceAttributes,
-      ...span.spanAttributes,
+      ...safeResAttrs,
+      ...safeSpanAttrs,
       "service.name": span.serviceName,
       "sp.span.kind": span.kind,
     };
     if (
       span.payloads.http.requestBody.status === "present" &&
-      span.httpRequestBody !== null &&
-      !mergedAttrs["http.request.body.content"]
+      span.httpRequestBody !== null
     ) {
       mergedAttrs["http.request.body.content"] = span.httpRequestBody;
     }
     if (
       span.payloads.http.responseBody.status === "present" &&
-      span.httpResponseBody !== null &&
-      !mergedAttrs["http.response.body.content"]
+      span.httpResponseBody !== null
     ) {
       mergedAttrs["http.response.body.content"] = span.httpResponseBody;
     }
     if (
       span.payloads.http.requestHeaders.status === "present" &&
-      span.httpRequestHeaders !== null &&
-      !mergedAttrs[HTTP_REQUEST_HEADERS_KEY]
+      span.httpRequestHeaders !== null
     ) {
       mergedAttrs[HTTP_REQUEST_HEADERS_KEY] = span.httpRequestHeaders;
     }
     if (
       span.payloads.http.responseHeaders.status === "present" &&
-      span.httpResponseHeaders !== null &&
-      !mergedAttrs[HTTP_RESPONSE_HEADERS_KEY]
+      span.httpResponseHeaders !== null
     ) {
       mergedAttrs[HTTP_RESPONSE_HEADERS_KEY] = span.httpResponseHeaders;
     }
@@ -1035,7 +1026,7 @@ export function tempoSpansToE2eInputs(spans: readonly TempoSpan[]): E2eSpanInput
           ? "http.client"
           : "http.server"
         : "span");
-    return {
+    const e2eSpan: E2eSpanInput = {
       trace_id: span.traceId,
       span_id: span.spanId,
       parent_span_id: span.parentSpanId,
@@ -1045,11 +1036,13 @@ export function tempoSpansToE2eInputs(spans: readonly TempoSpan[]): E2eSpanInput
       end_time: span.endTimeIso,
       status_code: span.statusCode,
       attributes: mergedAttrs,
-      events: span.events.map((ev) => ({
+      resource_attributes: safeResAttrs,
+      events: safeEvents.map((ev) => ({
         name: ev.name,
         attributes: ev.attributes,
       })),
     };
+    return sanitizeObservationSpanDetail(e2eSpan);
   });
 }
 

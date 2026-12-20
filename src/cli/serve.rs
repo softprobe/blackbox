@@ -183,8 +183,16 @@ pub async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         };
         let grpc_addr = SocketAddr::from(([0, 0, 0, 0], grpc_port));
         let st = state.clone();
+        let pre_ingest = crate::otlp_bridge::blackbox_grpc_trace_pre_ingest_hook(st.clone(), None);
         tokio::spawn(async move {
-            if let Err(e) = grpc_otlp::run_trace_grpc_server(grpc_addr, st).await {
+            if let Err(e) = grpc_otlp::run_trace_grpc_server_with_hook(
+                grpc_addr,
+                st,
+                Some(pre_ingest),
+                std::future::pending(),
+            )
+            .await
+            {
                 tracing::error!("gRPC server exited: {e}");
             }
         });

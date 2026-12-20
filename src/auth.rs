@@ -1,6 +1,6 @@
 //! Workspace identity extraction, guest JWT helpers, and Cloud vs Local auth enforcement.
 
-use crate::crypto::{verify_jwt_hs256, JwtAudience};
+use crate::crypto::{verify_jwt_hs256, JwtAudience, DEV_ASSERTION_SECRET};
 use crate::domain::WorkspaceId;
 use crate::gateway::middleware::{extract_bearer_token, GatewayIdentity};
 use axum::extract::FromRequestParts;
@@ -597,9 +597,21 @@ fn recording_bearer_token_matches(presented: &str, configured: &str) -> bool {
     std::hint::black_box(diff) == 0
 }
 
+fn non_dev_recording_secret(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == DEV_ASSERTION_SECRET {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 /// Fail-closed authenticator for `POST /v1/traces/recording` (§1.2, §5.3.2).
 ///
-/// Strictly rejects:
+/// Strictly enforces explicit recording trust configuration and rejects:
+/// - implicit development secrets (`DEV_ASSERTION_SECRET`) in ALL modes (including Local & Fixture!),
+/// - unconfigured defaults where no explicit recording secret or recording bearer token is set,
+/// - implicit shared assertion fallback when a dedicated recording bearer token is configured,
 /// - missing credentials (even in Local mode!),
 /// - ordinary observation `spk_*` ingestion keys (HTTP 403),
 /// - assertions lacking the explicit `"recording:ingest"` capability (HTTP 403),
@@ -609,18 +621,41 @@ pub fn resolve_recording_ingest_workspace_from_headers(
     auth_config: &ArexAuthConfig,
     gateway: Option<&crate::gateway::middleware::GatewayAppState>,
 ) -> Result<RecordingIngestWorkspace, StatusCode> {
-    let env_rec_secret = std::env::var("SOFTPROBE_RECORDING_ASSERTION_SECRET")
-        .or_else(|_| std::env::var("RECORDING_ASSERTION_SECRET"))
+    resolve_recording_ingest_workspace_with_config(
+        headers,
+        auth_config,
+        gateway.map(|gw| &gw.gateway.config),
+    )
+}
+
+pub fn resolve_recording_ingest_workspace_with_config(
+    headers: &HeaderMap,
+    auth_config: &ArexAuthConfig,
+    gateway_config: Option<&crate::gateway::GatewayConfig>,
+) -> Result<RecordingIngestWorkspace, StatusCode> {
+    let env_rec_token = std::env::var("SOFTPROBE_RECORDING_INGEST_TOKEN")
+        .or_else(|_| std::env::var("SP_THELAKE_RECORDING_BEARER_TOKEN"))
+        .or_else(|_| std::env::var("RECORDING_INGEST_TOKEN"))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let cfg_rec_secret = gateway
-        .and_then(|gw| gw.gateway.config.recording_assertion_secret.as_deref())
+    let configured_rec_token = gateway_config
+        .and_then(|cfg| cfg.recording_ingest_token.as_deref())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let gw_assertion_secret = gateway.and_then(|gw| gw.try_assertion_secret());
-    let env_assertion_secret = assertion_hmac_secret();
+        .filter(|s| !s.is_empty())
+        .or(env_rec_token.as_deref());
 
+    let env_rec_secret = std::env::var("SOFTPROBE_RECORDING_ASSERTION_SECRET")
+        .or_else(|_| std::env::var("RECORDING_ASSERTION_SECRET"))
+        .ok()
+        .and_then(|s| non_dev_recording_secret(&s).map(str::to_string));
+    let cfg_rec_secret = gateway_config
+        .and_then(|cfg| cfg.recording_assertion_secret.as_deref())
+        .and_then(non_dev_recording_secret);
+
+    // P0-01: NEVER trust DEV_ASSERTION_SECRET (even via GatewayAppState::try_assertion_secret in
+    // local/fixture modes) and NEVER implicitly enable assertion auth when only a dedicated
+    // recording bearer token is configured.
     let mut assertion_secrets: Vec<&str> = Vec::new();
     if let Some(s) = cfg_rec_secret {
         assertion_secrets.push(s);
@@ -630,30 +665,20 @@ pub fn resolve_recording_ingest_workspace_from_headers(
             assertion_secrets.push(s.as_str());
         }
     }
-    // Only fall back to shared gateway assertion secret when no dedicated recording secret overrides it,
-    // or include it for mixed assertions signed with ASSERTION_HMAC_SECRET carrying `recording:ingest`.
-    if assertion_secrets.is_empty() {
-        if let Some(s) = gw_assertion_secret {
+    let gw_explicit_non_dev_secret =
+        gateway_config.and_then(|cfg| non_dev_recording_secret(&cfg.assertion_hmac_secret));
+    let env_explicit_non_dev_secret =
+        assertion_hmac_secret().and_then(|s| non_dev_recording_secret(&s).map(str::to_string));
+    if assertion_secrets.is_empty() && configured_rec_token.is_none() {
+        if let Some(s) = gw_explicit_non_dev_secret {
             assertion_secrets.push(s);
         }
-        if let Some(ref s) = env_assertion_secret {
+        if let Some(ref s) = env_explicit_non_dev_secret {
             if !assertion_secrets.contains(&s.as_str()) {
                 assertion_secrets.push(s.as_str());
             }
         }
     }
-
-    let env_rec_token = std::env::var("SOFTPROBE_RECORDING_INGEST_TOKEN")
-        .or_else(|_| std::env::var("SP_THELAKE_RECORDING_BEARER_TOKEN"))
-        .or_else(|_| std::env::var("RECORDING_INGEST_TOKEN"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let configured_rec_token = gateway
-        .and_then(|gw| gw.gateway.config.recording_ingest_token.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(env_rec_token.as_deref());
 
     let raw_assertion = headers
         .get(ASSERTION_HEADER)
@@ -705,8 +730,8 @@ pub fn resolve_recording_ingest_workspace_from_headers(
         return Err(StatusCode::UNAUTHORIZED);
     }
 
-    let ws_id = gateway
-        .and_then(|gw| gw.gateway.config.recording_workspace_id)
+    let ws_id = gateway_config
+        .and_then(|cfg| cfg.recording_workspace_id)
         .or_else(|| {
             std::env::var("SOFTPROBE_RECORDING_WORKSPACE_ID")
                 .ok()
@@ -877,5 +902,193 @@ mod tests {
             resolve_bound_workspace_from_parts(&parts_with_hdr, &ArexAuthConfig::local_with(ws))
                 .expect("local mode with bearer");
         assert!(bw_explicit.has_explicit_token);
+    }
+
+    fn sign_test_recording_jwt(ws: WorkspaceId, capabilities: Vec<&str>, secret: &str) -> String {
+        let now = chrono::Utc::now().timestamp();
+        crate::crypto::sign_jwt_hs256(
+            &serde_json::json!({
+                "iss": "sp-backend",
+                "aud": "thelake",
+                "sub": "rec-test",
+                "workspace_id": ws.to_string(),
+                "capabilities": capabilities,
+                "roles": ["owner"],
+                "iat": now,
+                "exp": now + 600,
+            }),
+            secret,
+        )
+        .expect("sign recording jwt")
+    }
+
+    #[test]
+    fn recording_auth_never_trusts_dev_assertion_secret_in_any_mode() {
+        use crate::crypto::DEV_ASSERTION_SECRET;
+        use crate::gateway::config::GatewayConfig;
+
+        let ws = WorkspaceId::from_str(DEFAULT_LOCAL_WORKSPACE_UUID).unwrap();
+        let gw_local = GatewayConfig::local_default(ws);
+        assert_eq!(gw_local.assertion_hmac_secret, DEV_ASSERTION_SECRET);
+        let mut gw_fixture = GatewayConfig::local_default(ws);
+        gw_fixture.dev_fixtures = true;
+
+        let dev_jwt = sign_test_recording_jwt(ws, vec!["recording:ingest"], DEV_ASSERTION_SECRET);
+        let mut h_assert = HeaderMap::new();
+        h_assert.insert(
+            softprobe_runtime::softprobe_assertion::ASSERTION_HEADER,
+            HeaderValue::from_str(&dev_jwt).unwrap(),
+        );
+        let mut h_bearer = HeaderMap::new();
+        h_bearer.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {dev_jwt}")).unwrap(),
+        );
+
+        for (auth_cfg, gw_cfg) in [
+            (ArexAuthConfig::local_with(ws), &gw_local),
+            (ArexAuthConfig::local_with(ws), &gw_fixture),
+            (ArexAuthConfig::cloud_default(), &gw_local),
+            (ArexAuthConfig::cloud_default(), &gw_fixture),
+        ] {
+            assert_eq!(
+                resolve_recording_ingest_workspace_with_config(&h_assert, &auth_cfg, Some(gw_cfg))
+                    .expect_err("DEV_ASSERTION_SECRET assertion must be rejected"),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                resolve_recording_ingest_workspace_with_config(&h_bearer, &auth_cfg, Some(gw_cfg))
+                    .expect_err("DEV_ASSERTION_SECRET bearer jwt must be rejected"),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+    }
+
+    #[test]
+    fn recording_auth_token_only_mode_rejects_dev_and_shared_assertion_secrets() {
+        use crate::crypto::DEV_ASSERTION_SECRET;
+        use crate::gateway::config::GatewayConfig;
+
+        let ws = WorkspaceId::from_str(DEFAULT_LOCAL_WORKSPACE_UUID).unwrap();
+        let mut gw_cfg = GatewayConfig::local_default(ws);
+        gw_cfg.assertion_hmac_secret = "shared-observation-hmac-secret-32b".to_string();
+        gw_cfg.recording_assertion_secret = None;
+        gw_cfg.recording_ingest_token = Some("rec-dedicated-token-abc".to_string());
+        gw_cfg.recording_workspace_id = Some(ws);
+        let cfg = ArexAuthConfig::local_with(ws);
+
+        // DEV_ASSERTION_SECRET signed JWT -> 401
+        let dev_jwt = sign_test_recording_jwt(ws, vec!["recording:ingest"], DEV_ASSERTION_SECRET);
+        let mut h_dev = HeaderMap::new();
+        h_dev.insert(
+            softprobe_runtime::softprobe_assertion::ASSERTION_HEADER,
+            HeaderValue::from_str(&dev_jwt).unwrap(),
+        );
+        assert_eq!(
+            resolve_recording_ingest_workspace_with_config(&h_dev, &cfg, Some(&gw_cfg))
+                .unwrap_err(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Shared non-recording assertion_hmac_secret JWT must NOT authorize recording when only recording_ingest_token is set -> 401
+        let shared_jwt = sign_test_recording_jwt(
+            ws,
+            vec!["recording:ingest"],
+            "shared-observation-hmac-secret-32b",
+        );
+        let mut h_shared = HeaderMap::new();
+        h_shared.insert(
+            softprobe_runtime::softprobe_assertion::ASSERTION_HEADER,
+            HeaderValue::from_str(&shared_jwt).unwrap(),
+        );
+        assert_eq!(
+            resolve_recording_ingest_workspace_with_config(&h_shared, &cfg, Some(&gw_cfg))
+                .unwrap_err(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Ordinary spk_* observation key -> 403
+        let mut h_spk = HeaderMap::new();
+        h_spk.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer spk_obs_key"),
+        );
+        assert_eq!(
+            resolve_recording_ingest_workspace_with_config(&h_spk, &cfg, Some(&gw_cfg))
+                .unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
+
+        // Dedicated recording bearer token -> Ok
+        let mut h_ok = HeaderMap::new();
+        h_ok.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer rec-dedicated-token-abc"),
+        );
+        let resolved =
+            resolve_recording_ingest_workspace_with_config(&h_ok, &cfg, Some(&gw_cfg)).unwrap();
+        assert_eq!(resolved.workspace_id, ws);
+    }
+
+    #[test]
+    fn recording_auth_explicit_non_dev_secret_accepts_recording_and_rejects_dev_override() {
+        use crate::crypto::DEV_ASSERTION_SECRET;
+        use crate::gateway::config::GatewayConfig;
+
+        let ws = WorkspaceId::from_str(DEFAULT_LOCAL_WORKSPACE_UUID).unwrap();
+
+        // Even if someone explicitly passes DEV_ASSERTION_SECRET as recording_assertion_secret, reject it!
+        let mut bad_cfg = GatewayConfig::local_default(ws);
+        bad_cfg.recording_assertion_secret = Some(DEV_ASSERTION_SECRET.to_string());
+        let dev_jwt = sign_test_recording_jwt(ws, vec!["recording:ingest"], DEV_ASSERTION_SECRET);
+        let mut h_dev = HeaderMap::new();
+        h_dev.insert(
+            softprobe_runtime::softprobe_assertion::ASSERTION_HEADER,
+            HeaderValue::from_str(&dev_jwt).unwrap(),
+        );
+        assert_eq!(
+            resolve_recording_ingest_workspace_with_config(
+                &h_dev,
+                &ArexAuthConfig::cloud_default(),
+                Some(&bad_cfg)
+            )
+            .unwrap_err(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Explicit non-dev recording_assertion_secret accepts recording:ingest and forbids obs-only ingest.
+        let rec_secret = "explicit-recording-assertion-secret-32b";
+        let mut ok_cfg = GatewayConfig::local_default(ws);
+        ok_cfg.recording_assertion_secret = Some(rec_secret.to_string());
+
+        let rec_jwt = sign_test_recording_jwt(ws, vec!["recording:ingest"], rec_secret);
+        let mut h_rec = HeaderMap::new();
+        h_rec.insert(
+            softprobe_runtime::softprobe_assertion::ASSERTION_HEADER,
+            HeaderValue::from_str(&rec_jwt).unwrap(),
+        );
+        let verified = resolve_recording_ingest_workspace_with_config(
+            &h_rec,
+            &ArexAuthConfig::cloud_default(),
+            Some(&ok_cfg),
+        )
+        .expect("explicit non-dev recording assertion must succeed");
+        assert_eq!(verified.workspace_id, ws);
+
+        let obs_jwt = sign_test_recording_jwt(ws, vec!["ingest"], rec_secret);
+        let mut h_obs = HeaderMap::new();
+        h_obs.insert(
+            softprobe_runtime::softprobe_assertion::ASSERTION_HEADER,
+            HeaderValue::from_str(&obs_jwt).unwrap(),
+        );
+        assert_eq!(
+            resolve_recording_ingest_workspace_with_config(
+                &h_obs,
+                &ArexAuthConfig::cloud_default(),
+                Some(&ok_cfg)
+            )
+            .unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
     }
 }

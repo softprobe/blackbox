@@ -158,7 +158,7 @@ pub async fn ensure_workspace_mocker_promotion_with_yaml(
 ) -> Result<()> {
     let thelake_ptr = std::sync::Arc::as_ptr(&thelake.workspaces) as usize;
     let ducklake_cfg = &thelake.workspaces.config().ducklake;
-    let metadata_schema = ducklake_cfg.metadata_schema.clone();
+    let metadata_schema = ducklake_cfg.effective_metadata_schema().to_string();
     let is_shared = ducklake_cfg.workspace_scope_mode
         == softprobe_runtime::workspace_scope::WorkspaceScopeMode::Shared;
     let manifest_hash = promotion_manifest_hash(manifest_yaml);
@@ -205,7 +205,9 @@ fn is_forbidden_observation_attr_key(key: &str) -> bool {
     lower.starts_with("sp.rec.") || lower.starts_with("sp.internal.")
 }
 
-fn find_forbidden_observation_attr(request: &ExportTraceServiceRequest) -> Option<String> {
+/// Inspect ALL 5 OTLP attribute containers (`resource`, `instrumentation scope`, `span`, `event`,
+/// `link`) for reserved `sp.rec.*` or `sp.internal.*` keys (§1.2, §4.1.A, §5.3.2).
+pub fn find_forbidden_observation_attr(request: &ExportTraceServiceRequest) -> Option<String> {
     for rs in &request.resource_spans {
         if let Some(res) = rs.resource.as_ref() {
             for kv in &res.attributes {
@@ -215,6 +217,13 @@ fn find_forbidden_observation_attr(request: &ExportTraceServiceRequest) -> Optio
             }
         }
         for ss in &rs.scope_spans {
+            if let Some(scope) = ss.scope.as_ref() {
+                for kv in &scope.attributes {
+                    if is_forbidden_observation_attr_key(&kv.key) {
+                        return Some(kv.key.clone());
+                    }
+                }
+            }
             for span in &ss.spans {
                 for kv in &span.attributes {
                     if is_forbidden_observation_attr_key(&kv.key) {
@@ -228,10 +237,112 @@ fn find_forbidden_observation_attr(request: &ExportTraceServiceRequest) -> Optio
                         }
                     }
                 }
+                for link in &span.links {
+                    for kv in &link.attributes {
+                        if is_forbidden_observation_attr_key(&kv.key) {
+                            return Some(kv.key.clone());
+                        }
+                    }
+                }
             }
         }
     }
     None
+}
+
+fn is_workspace_promotion_cached(
+    thelake: &AppState,
+    workspace_id: &str,
+    manifest_yaml: &str,
+) -> bool {
+    let thelake_ptr = std::sync::Arc::as_ptr(&thelake.workspaces) as usize;
+    let ducklake_cfg = &thelake.workspaces.config().ducklake;
+    let metadata_schema = ducklake_cfg.effective_metadata_schema().to_string();
+    let manifest_hash = promotion_manifest_hash(manifest_yaml);
+    let cache_key = (
+        thelake_ptr,
+        metadata_schema,
+        workspace_id.to_string(),
+        manifest_hash,
+    );
+    PROMOTED_WORKSPACES_IN_PROCESS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&cache_key)
+}
+
+/// Shared OTLP/gRPC pre-ingest hook enforcing identical observation reserved-attribute rejection
+/// (all 5 containers) AND fail-closed workspace promotion readiness across both deployed (`serve`)
+/// and local (`up`) gRPC trace servers (§1.2, §4.1.A, §5.3.2).
+pub fn blackbox_grpc_trace_pre_ingest_hook(
+    thelake: AppState,
+    local_auth: Option<WorkspaceAuth>,
+) -> softprobe_runtime::grpc_otlp::OtlpTracePreIngestHook {
+    blackbox_grpc_trace_pre_ingest_hook_with_yaml(
+        thelake,
+        local_auth,
+        EMBEDDED_SOFTPROBE_PROMOTION_YAML,
+    )
+}
+
+pub fn blackbox_grpc_trace_pre_ingest_hook_with_yaml(
+    thelake: AppState,
+    local_auth: Option<WorkspaceAuth>,
+    manifest_yaml: &'static str,
+) -> softprobe_runtime::grpc_otlp::OtlpTracePreIngestHook {
+    std::sync::Arc::new(
+        move |request: &ExportTraceServiceRequest,
+              metadata: &tonic::metadata::MetadataMap|
+              -> std::result::Result<(), tonic::Status> {
+            if let Some(bad_key) = find_forbidden_observation_attr(request) {
+                return Err(tonic::Status::invalid_argument(format!(
+                    "Observation ingest rejected forbidden reserved attribute `{bad_key}` (sp.rec.* and sp.internal.* are forbidden on observation routes)"
+                )));
+            }
+
+            if let Some(ref auth) = local_auth {
+                if is_workspace_promotion_cached(&thelake, &auth.workspace_id, manifest_yaml) {
+                    return Ok(());
+                }
+            }
+
+            let handle = tokio::runtime::Handle::current();
+            if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
+                return Err(tonic::Status::unavailable(
+                    "Workspace mocker promotion is not ready on single-threaded runtime",
+                ));
+            }
+
+            let state_clone = thelake.clone();
+            let local_clone = local_auth.clone();
+            let metadata_clone = metadata.clone();
+            tokio::task::block_in_place(move || {
+                handle.block_on(async move {
+                    let ws_auth = match local_clone {
+                        Some(auth) => auth,
+                        None => {
+                            softprobe_runtime::grpc_otlp::extract_grpc_workspace_auth(
+                                &state_clone,
+                                &metadata_clone,
+                            )
+                            .await?
+                        }
+                    };
+                    ensure_workspace_mocker_promotion_with_yaml(
+                        &state_clone,
+                        &ws_auth,
+                        manifest_yaml,
+                    )
+                    .await
+                    .map_err(|err| {
+                        tonic::Status::unavailable(format!(
+                            "Workspace mocker promotion failed: {err}"
+                        ))
+                    })
+                })
+            })
+        },
+    )
 }
 
 /// Handle `POST /v1/traces` (Protobuf or JSON) with `IngestProvenance::Observation` (§1.2, §4.1.A, §5.3.2).
@@ -520,12 +631,6 @@ pub async fn handle_otlp_traces_http_with_provenance(
         .filter_map(|v| v.to_str().ok().map(str::to_owned))
         .collect();
 
-    let hook_request = if state.extensions.has_configured_extensions() {
-        Some(request.clone())
-    } else {
-        None
-    };
-
     let ingest_res = softprobe_runtime::api::ingest::process_traces_with_baggage(
         state.thelake.clone(),
         request,
@@ -538,27 +643,6 @@ pub async fn handle_otlp_traces_http_with_provenance(
 
     match ingest_res {
         Ok(count) => {
-            if let Some(req_for_hook) = hook_request {
-                let span_hook = state.span_hook.clone();
-                let ws_id = workspace_auth.workspace_id.clone();
-                let agent_id = workspace_auth.agent_id.clone();
-                let agent_name = workspace_auth.agent_name.clone();
-                let baggage_owned = baggage_headers;
-                tokio::spawn(async move {
-                    if let Ok((spans, _)) =
-                        softprobe_runtime::api::ingest::decode_and_normalize_otlp_traces(
-                            req_for_hook,
-                            &ws_id,
-                            agent_id,
-                            agent_name,
-                            &baggage_owned,
-                            provenance,
-                        )
-                    {
-                        span_hook.enqueue_spans(spans);
-                    }
-                });
-            }
             if is_protobuf {
                 protobuf_ok_response(&ExportTraceServiceResponse {
                     partial_success: None,
@@ -1600,6 +1684,7 @@ fn decode_otlp_logs_value(mut root: Value) -> serde_json::Result<ExportLogsServi
                     .get("droppedAttributesCount")
                     .and_then(Value::as_u64)
                     .unwrap_or(0) as u32,
+                ..Default::default()
             });
             let mut scope_logs = Vec::new();
             if let Some(sl_arr) = rl.get_mut("scopeLogs").and_then(Value::as_array_mut) {
@@ -1670,6 +1755,7 @@ fn decode_otlp_logs_value(mut root: Value) -> serde_json::Result<ExportLogsServi
                                     as u32,
                                 trace_id: json_hex_id_field(lr_obj, "traceId", 16),
                                 span_id: json_hex_id_field(lr_obj, "spanId", 8),
+                                ..Default::default()
                             });
                         }
                     }
@@ -2349,7 +2435,7 @@ mod otlp_json_tests {
     }
 
     #[test]
-    fn embedded_thelake_sha_is_recorded_and_valid_40_hex() {
+    fn embedded_thelake_sha_is_recorded_and_matches_active_dependency_source() {
         let sha = crate::EMBEDDED_THELAKE_SHA;
         assert_eq!(
             sha.len(),
@@ -2360,10 +2446,74 @@ mod otlp_json_tests {
             sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
             "EMBEDDED_THELAKE_SHA must be lowercase hex, got `{sha}`"
         );
+
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let cargo_toml =
+            std::fs::read_to_string(manifest_dir.join("Cargo.toml")).expect("read Cargo.toml");
+        let runtime_line = cargo_toml
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("softprobe_runtime") && line.contains('='))
+            .expect("softprobe_runtime dependency in Cargo.toml");
+
+        if let Some(after_path) = runtime_line.split("path").nth(1) {
+            let quoted = after_path
+                .split('"')
+                .nth(1)
+                .expect("path dependency string");
+            let dep_dir = manifest_dir.join(quoted);
+            let out = std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&dep_dir)
+                .output()
+                .expect("git rev-parse HEAD in thelake path dependency");
+            assert!(out.status.success(), "git rev-parse HEAD failed");
+            let expected = String::from_utf8(out.stdout).unwrap().trim().to_string();
+            assert_eq!(
+                sha, expected,
+                "EMBEDDED_THELAKE_SHA must exactly match thelake path dependency HEAD"
+            );
+        } else {
+            let cargo_lock =
+                std::fs::read_to_string(manifest_dir.join("Cargo.lock")).expect("read Cargo.lock");
+            let expected = cargo_lock
+                .split("[[package]]")
+                .find(|block| block.contains("name = \"thelake\""))
+                .and_then(|block| {
+                    block.lines().find_map(|line| {
+                        let t = line.trim();
+                        t.strip_prefix("source = \"git+")
+                            .and_then(|s| s.strip_suffix('"'))
+                            .and_then(|s| s.rsplit_once('#'))
+                            .map(|(_, rev)| rev.to_string())
+                    })
+                })
+                .expect("thelake git revision in Cargo.lock");
+            assert_eq!(
+                sha, expected,
+                "EMBEDDED_THELAKE_SHA must match Cargo.lock git revision"
+            );
+        }
+    }
+
+    fn build_nonuniform_over_1mib_target(tag: &str) -> String {
+        let mut s = String::with_capacity(1_180_000);
+        s.push_str(&format!("HEAD:{tag}:v1|"));
+        for idx in 0..64_000u32 {
+            let mixed = idx.wrapping_mul(2654435761) ^ 0xA5A5_5A5A;
+            s.push_str(&format!("blk{idx:05x}={mixed:08x};"));
+        }
+        s.push_str(&format!("|TAIL:{tag}:END"));
+        assert!(
+            s.len() > 1_100_000,
+            "expected >1 MiB payload, got {}",
+            s.len()
+        );
+        s
     }
 
     #[test]
-    fn authorized_recording_preserves_sp_mode_and_over_1mib_raw_event_target() {
+    fn authorized_recording_preserves_sp_mode_and_over_1mib_nonuniform_raw_targets_byte_for_byte() {
         use opentelemetry_proto::tonic::trace::v1::{span::Event as OtlpEvent, Span as OtlpSpan};
 
         let mut attrs = vec![
@@ -2390,28 +2540,68 @@ mod otlp_json_tests {
             "legacy dotted category attr must still normalize for AuthorizedRecording"
         );
 
-        let large_opaque_target = "X".repeat(1_200_000);
+        let big_req_ev = build_nonuniform_over_1mib_target("REQ-EVENT");
+        let big_resp_ev = build_nonuniform_over_1mib_target("RESP-EVENT");
+
+        // 1) Duplicate partial Events + sp_target_req / sp_target_resp: second Event's >1 MiB payload
+        //    survives exact byte-for-byte without injecting competing body into headers-only Event.
         let mut span = OtlpSpan {
             name: "POST /big".to_string(),
-            attributes: vec![KeyValue {
-                key: "sp_target_req".to_string(),
-                value: Some(AnyValue {
-                    value: Some(any_value::Value::StringValue(
-                        "SMALL_ATTR_MUST_NOT_OVERWRITE_EVENT".to_string(),
-                    )),
-                }),
-            }],
-            events: vec![OtlpEvent {
-                time_unix_nano: 1,
-                name: "http.request".to_string(),
-                attributes: vec![KeyValue {
-                    key: "http.request.body".to_string(),
+            attributes: vec![
+                KeyValue {
+                    key: "sp_target_req".to_string(),
                     value: Some(AnyValue {
-                        value: Some(any_value::Value::StringValue(large_opaque_target.clone())),
+                        value: Some(any_value::Value::StringValue(
+                            "SMALL_ATTR_MUST_NOT_OVERWRITE_EVENT".to_string(),
+                        )),
                     }),
-                }],
-                dropped_attributes_count: 0,
-            }],
+                },
+                KeyValue {
+                    key: "sp_target_resp".to_string(),
+                    value: Some(AnyValue {
+                        value: Some(any_value::Value::StringValue(
+                            "SMALL_RESP_ATTR_MUST_NOT_OVERWRITE_EVENT".to_string(),
+                        )),
+                    }),
+                },
+            ],
+            events: vec![
+                OtlpEvent {
+                    time_unix_nano: 1,
+                    name: "http.request".to_string(),
+                    attributes: vec![KeyValue {
+                        key: "http.request.headers".to_string(),
+                        value: Some(AnyValue {
+                            value: Some(any_value::Value::StringValue(
+                                r#"{"x-hdr":"keep"}"#.to_string(),
+                            )),
+                        }),
+                    }],
+                    dropped_attributes_count: 0,
+                },
+                OtlpEvent {
+                    time_unix_nano: 2,
+                    name: "http.request".to_string(),
+                    attributes: vec![KeyValue {
+                        key: "http.request.body".to_string(),
+                        value: Some(AnyValue {
+                            value: Some(any_value::Value::StringValue(big_req_ev.clone())),
+                        }),
+                    }],
+                    dropped_attributes_count: 0,
+                },
+                OtlpEvent {
+                    time_unix_nano: 3,
+                    name: "http.response".to_string(),
+                    attributes: vec![KeyValue {
+                        key: "http.response.body".to_string(),
+                        value: Some(AnyValue {
+                            value: Some(any_value::Value::StringValue(big_resp_ev.clone())),
+                        }),
+                    }],
+                    dropped_attributes_count: 0,
+                },
+            ],
             ..Default::default()
         };
         sync_target_attributes_and_events(
@@ -2419,78 +2609,186 @@ mod otlp_json_tests {
             &mut span.events,
             span.start_time_unix_nano,
         );
-        let req_ev = span
+        assert!(
+            span.events[0]
+                .attributes
+                .iter()
+                .all(|kv| kv.key != "http.request.body"),
+            "headers-only partial Event must not get competing body injected"
+        );
+        let extract_ev_body = |ev: &OtlpEvent, key: &str| -> Option<String> {
+            ev.attributes
+                .iter()
+                .find(|kv| kv.key == key)
+                .and_then(|kv| kv.value.as_ref())
+                .and_then(|v| match &v.value {
+                    Some(any_value::Value::StringValue(s)) => Some(s.clone()),
+                    _ => None,
+                })
+        };
+        assert_eq!(
+            extract_ev_body(&span.events[1], "http.request.body").as_deref(),
+            Some(big_req_ev.as_str()),
+            "exact full-string equality for >1 MiB request Event Target"
+        );
+        assert_eq!(
+            extract_ev_body(&span.events[2], "http.response.body").as_deref(),
+            Some(big_resp_ev.as_str()),
+            "exact full-string equality for >1 MiB response Event Target"
+        );
+
+        // 2) Attribute-only sp_target_request_json / sp_target_response_json (>1 MiB nonuniform)
+        //    synthesizes exact byte-for-byte Events when no Events exist.
+        let big_req_json =
+            serde_json::json!({ "body": build_nonuniform_over_1mib_target("REQ-JSON") })
+                .to_string();
+        let big_resp_json =
+            serde_json::json!({ "body": build_nonuniform_over_1mib_target("RESP-JSON") })
+                .to_string();
+        let mut attr_only_span = OtlpSpan {
+            name: "POST /big-attr-only".to_string(),
+            attributes: vec![
+                KeyValue {
+                    key: "sp_target_request_json".to_string(),
+                    value: Some(AnyValue {
+                        value: Some(any_value::Value::StringValue(big_req_json.clone())),
+                    }),
+                },
+                KeyValue {
+                    key: "sp_target_response_json".to_string(),
+                    value: Some(AnyValue {
+                        value: Some(any_value::Value::StringValue(big_resp_json.clone())),
+                    }),
+                },
+            ],
+            events: Vec::new(),
+            ..Default::default()
+        };
+        sync_target_attributes_and_events(
+            &attr_only_span.attributes,
+            &mut attr_only_span.events,
+            attr_only_span.start_time_unix_nano,
+        );
+        let synced_req = attr_only_span
             .events
             .iter()
             .find(|ev| ev.name == "http.request")
-            .expect("http.request event preserved");
-        let req_body = req_ev
-            .attributes
+            .and_then(|ev| extract_ev_body(ev, "http.request.body"));
+        let synced_resp = attr_only_span
+            .events
             .iter()
-            .find(|kv| kv.key == "http.request.body")
-            .and_then(|kv| kv.value.as_ref())
-            .and_then(|v| match &v.value {
-                Some(any_value::Value::StringValue(s)) => Some(s.as_str()),
-                _ => None,
-            });
-        assert_eq!(
-            req_body,
-            Some(large_opaque_target.as_str()),
-            ">1 MiB raw encoded Target bytes already in Event must survive losslessly"
-        );
-        assert!(
-            !span.events.iter().any(|ev| ev.name == "http.response"),
-            "absent response Target must not synthesize an empty http.response Event"
-        );
+            .find(|ev| ev.name == "http.response")
+            .and_then(|ev| extract_ev_body(ev, "http.response.body"));
+        assert_eq!(synced_req.as_deref(), Some(big_req_json.as_str()));
+        assert_eq!(synced_resp.as_deref(), Some(big_resp_json.as_str()));
     }
 
     #[test]
-    fn observation_rejects_sp_rec_and_sp_internal_attributes() {
-        let with_rec = decode_otlp_traces_json(
-            json!({
-                "resourceSpans": [{
-                    "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "svc" } }] },
-                    "scopeSpans": [{
-                        "spans": [{
-                            "traceId": "11111111111111111111111111111111",
-                            "spanId": "2222222222222222",
-                            "name": "GET /bad",
-                            "attributes": [
-                                { "key": "sp.rec.category", "value": { "stringValue": "Servlet" } }
-                            ]
-                        }]
-                    }]
-                }]
-            })
-            .to_string()
-            .as_bytes(),
-        )
-        .unwrap();
-        assert_eq!(
-            find_forbidden_observation_attr(&with_rec).as_deref(),
-            Some("sp.rec.category")
-        );
+    fn observation_rejects_sp_rec_and_sp_internal_across_all_five_otlp_containers() {
+        use prost::Message;
 
-        let with_internal = decode_otlp_traces_json(
-            json!({
-                "resourceSpans": [{
-                    "resource": { "attributes": [{ "key": "sp.internal.token", "value": { "stringValue": "x" } }] },
-                    "scopeSpans": [{
-                        "spans": [{
-                            "traceId": "11111111111111111111111111111111",
-                            "spanId": "2222222222222222",
-                            "name": "GET /bad2"
+        let containers: &[(&str, &str, Value)] = &[
+            (
+                "resource",
+                "sp.internal.token",
+                json!({
+                    "resourceSpans": [{
+                        "resource": { "attributes": [{ "key": "sp.internal.token", "value": { "stringValue": "x" } }] },
+                        "scopeSpans": [{ "spans": [{ "traceId": "11111111111111111111111111111111", "spanId": "2222222222222222", "name": "GET /r" }] }]
+                    }]
+                }),
+            ),
+            (
+                "scope",
+                "sp.rec.scope_flag",
+                json!({
+                    "resourceSpans": [{
+                        "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "svc" } }] },
+                        "scopeSpans": [{
+                            "scope": { "name": "bad-scope", "attributes": [{ "key": "sp.rec.scope_flag", "value": { "stringValue": "1" } }] },
+                            "spans": [{ "traceId": "11111111111111111111111111111111", "spanId": "2222222222222222", "name": "GET /sc" }]
                         }]
                     }]
-                }]
-            })
-            .to_string()
-            .as_bytes(),
-        )
-        .unwrap();
-        assert_eq!(
-            find_forbidden_observation_attr(&with_internal).as_deref(),
-            Some("sp.internal.token")
-        );
+                }),
+            ),
+            (
+                "span",
+                "sp.rec.category",
+                json!({
+                    "resourceSpans": [{
+                        "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "svc" } }] },
+                        "scopeSpans": [{
+                            "spans": [{
+                                "traceId": "11111111111111111111111111111111",
+                                "spanId": "2222222222222222",
+                                "name": "GET /sp",
+                                "attributes": [{ "key": "sp.rec.category", "value": { "stringValue": "Servlet" } }]
+                            }]
+                        }]
+                    }]
+                }),
+            ),
+            (
+                "event",
+                "sp.internal.event_secret",
+                json!({
+                    "resourceSpans": [{
+                        "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "svc" } }] },
+                        "scopeSpans": [{
+                            "spans": [{
+                                "traceId": "11111111111111111111111111111111",
+                                "spanId": "2222222222222222",
+                                "name": "GET /ev",
+                                "events": [{
+                                    "name": "http.request",
+                                    "attributes": [{ "key": "sp.internal.event_secret", "value": { "stringValue": "s" } }]
+                                }]
+                            }]
+                        }]
+                    }]
+                }),
+            ),
+            (
+                "link",
+                "sp.rec.link_ref",
+                json!({
+                    "resourceSpans": [{
+                        "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "svc" } }] },
+                        "scopeSpans": [{
+                            "spans": [{
+                                "traceId": "11111111111111111111111111111111",
+                                "spanId": "2222222222222222",
+                                "name": "GET /lk",
+                                "links": [{
+                                    "traceId": "33333333333333333333333333333333",
+                                    "spanId": "4444444444444444",
+                                    "attributes": [{ "key": "sp.rec.link_ref", "value": { "stringValue": "ref" } }]
+                                }]
+                            }]
+                        }]
+                    }]
+                }),
+            ),
+        ];
+
+        for (container, expected_key, payload) in containers {
+            let decoded_json =
+                decode_otlp_traces_json(payload.to_string().as_bytes()).expect("decode json");
+            assert_eq!(
+                find_forbidden_observation_attr(&decoded_json).as_deref(),
+                Some(*expected_key),
+                "JSON observation guard failed for container `{container}`"
+            );
+
+            // Protobuf round-trip must also detect the forbidden key identically.
+            let proto_bytes = decoded_json.encode_to_vec();
+            let decoded_proto =
+                ExportTraceServiceRequest::decode(proto_bytes.as_slice()).expect("decode proto");
+            assert_eq!(
+                find_forbidden_observation_attr(&decoded_proto).as_deref(),
+                Some(*expected_key),
+                "Protobuf observation guard failed for container `{container}`"
+            );
+        }
     }
 }

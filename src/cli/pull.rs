@@ -105,12 +105,10 @@ pub async fn run_pull(target: &ClientTarget, args: PullArgs, json_out: bool) -> 
         ("to", to_dt.to_rfc3339()),
         ("limit", "1000".to_string()),
     ];
-    if let Some(sid) = args
-        .session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(raw_sid) = args.session_id.as_deref() {
+        let Some(sid) = crate::payload_resolver::validate_raw_session_id(raw_sid) else {
+            bail!("invalid --session-id: must be 1..=128 printable non-whitespace ASCII bytes");
+        };
         query_params.push(("session_id", sid.to_string()));
     }
     let detail = send_json_request(client.get(url).query(&query_params), target).await?;

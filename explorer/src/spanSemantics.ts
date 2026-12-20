@@ -8,6 +8,7 @@ import {
   HTTP_RESPONSE_HEADERS_KEY,
   mergeHelperEventsRespectingParent,
   normalizeSpanPayloads,
+  PAYLOAD_CONTROL_KEYS,
   UNAUTHORIZED_TARGET_ATTRIBUTES,
 } from "./payloadNormalizer";
 
@@ -2431,6 +2432,7 @@ export function resolveSpanIdentities<T extends SpanSummary>(
 const SKIP_BODY_MERGE_KEYS = new Set<string>([
   "sp.observation.type",
   "observation_type",
+  ...PAYLOAD_CONTROL_KEYS,
   ...UNAUTHORIZED_TARGET_ATTRIBUTES,
 ]);
 
@@ -2523,12 +2525,29 @@ export function coalesceHttpBodySpans<T extends SpanSummary>(
     const parentDetail = details.get(parentSpan.span_id)!;
     const parentPayloads = normalizeSpanPayloads(parentDetail);
     const bodyAttrs = mergedAttributes(s, d);
+    const bodyEvents = mergedEvents(s, d);
+    const helperPayloads = normalizeSpanPayloads({
+      attributes: bodyAttrs,
+      events: bodyEvents,
+      http_request_body: d?.http_request_body,
+      http_response_body: d?.http_response_body,
+      http_request_headers: d?.http_request_headers,
+      http_response_headers: d?.http_response_headers,
+    });
     const nextParentAttrs: Record<string, string> = { ...(parentDetail.attributes ?? {}) };
 
-    const allowReqBody = canFillFieldFromHelper(parentPayloads.http.requestBody);
-    const allowRespBody = canFillFieldFromHelper(parentPayloads.http.responseBody);
-    const allowReqHeaders = canFillFieldFromHelper(parentPayloads.http.requestHeaders);
-    const allowRespHeaders = canFillFieldFromHelper(parentPayloads.http.responseHeaders);
+    const allowReqBody =
+      canFillFieldFromHelper(parentPayloads.http.requestBody) &&
+      helperPayloads.http.requestBody.status === "present";
+    const allowRespBody =
+      canFillFieldFromHelper(parentPayloads.http.responseBody) &&
+      helperPayloads.http.responseBody.status === "present";
+    const allowReqHeaders =
+      canFillFieldFromHelper(parentPayloads.http.requestHeaders) &&
+      helperPayloads.http.requestHeaders.status === "present";
+    const allowRespHeaders =
+      canFillFieldFromHelper(parentPayloads.http.responseHeaders) &&
+      helperPayloads.http.responseHeaders.status === "present";
 
     for (const [k, v] of Object.entries(bodyAttrs)) {
       if (SKIP_BODY_MERGE_KEYS.has(k)) continue;
@@ -2553,11 +2572,11 @@ export function coalesceHttpBodySpans<T extends SpanSummary>(
       }
     }
 
-    const bodyEvents = mergedEvents(s, d);
     const nextParentEvents: SpanEvent[] = mergeHelperEventsRespectingParent(
       parentDetail.events ?? [],
       bodyEvents,
       parentPayloads,
+      helperPayloads,
     );
 
     const updatedDetail: SpanDetail = {

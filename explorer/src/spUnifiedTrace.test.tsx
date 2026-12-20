@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  EXCLUDE_REPLAY_TRACEQL_CLAUSE,
+  OBS_MODE_ISOLATION_TRACEQL_CLAUSE,
+  ONLY_REPLAY_TRACEQL_CLAUSE,
   applyReplayFilterToTraceQl,
   extractArexReplayMetadata,
   extractSpObsMode,
   filterSessionSpansForObservation,
+  isArexReplayEnvironment,
   isArexReplayMode,
   isArexReplaySpan,
   isObservationVisibleAttributes,
@@ -272,5 +276,80 @@ describe("spUnifiedTrace PR-X1 Spec B §5.4 & R2-P0-02", () => {
 
     const shownReplay = filterSessionSpansForObservation(spans, true);
     expect(shownReplay.isolatedSpans.map((s) => s.span_id)).toEqual(["s1", "s2", "s5"]);
+  });
+
+  it("R1 P1-09: enforces independent span/resource sp.obs.mode, fail-closed null/non-string, numeric env=2, and TraceQL parity", () => {
+    // Table row 1: Span sp.obs.mode="legacy" MUST NOT mask Resource sp.obs.mode="obs_disabled" (or reverse)
+    expect(
+      isObservationVisibleAttributes(
+        { "sp.obs.mode": "legacy" },
+        { "sp.obs.mode": "obs_disabled" },
+      ),
+    ).toBe(false);
+    expect(
+      isObservationVisibleSpan({
+        spanAttributes: { "sp.obs.mode": "legacy" },
+        resourceAttributes: { "sp.obs.mode": "obs_disabled" },
+      }),
+    ).toBe(false);
+    expect(
+      isObservationVisibleSpan({
+        spanAttributes: { "sp.obs.mode": "direct_obs" },
+        resourceAttributes: { "sp.obs.mode": "legacy" },
+      }),
+    ).toBe(false);
+    expect(
+      extractSpObsMode({ "sp.obs.mode": "legacy" }, { "sp.obs.mode": "obs_disabled" }),
+    ).toBe("obs_disabled");
+
+    // Table row 2: numeric record_environment variants parsing to 2 ("02", "+2", " 2 ", " +002 ", 2)
+    for (const envVal of ["02", "+2", " 2 ", " +002 ", 2, "2"]) {
+      expect(isArexReplayEnvironment(envVal), `env=${String(envVal)}`).toBe(true);
+      expect(
+        isObservationVisibleAttributes({ record_environment: envVal }),
+        `record_environment=${String(envVal)}`,
+      ).toBe(false);
+      expect(
+        isObservationVisibleSpan({
+          resourceAttributes: { "sp.record.environment": envVal },
+        }),
+        `resource sp.record.environment=${String(envVal)}`,
+      ).toBe(false);
+    }
+    for (const nonReplayEnv of ["-2", "20", "2.0", "1", "0", "", null, false]) {
+      expect(isArexReplayEnvironment(nonReplayEnv), `nonReplay=${String(nonReplayEnv)}`).toBe(
+        false,
+      );
+    }
+
+    // Table row 3: present non-string / null / empty sp.obs.mode MUST fail closed (hidden)
+    for (const badObsMode of [null, "", 123, 0, false, true, {}, [], "LEGACY", " legacy "]) {
+      expect(
+        isObservationVisibleAttributes({ "sp.obs.mode": badObsMode }),
+        `span sp.obs.mode=${JSON.stringify(badObsMode)}`,
+      ).toBe(false);
+      expect(
+        isObservationVisibleSpan({
+          resourceAttributes: { "sp.obs.mode": badObsMode },
+        }),
+        `resource sp.obs.mode=${JSON.stringify(badObsMode)}`,
+      ).toBe(false);
+    }
+    expect(isObservationVisibleAttributes({ "sp.obs.mode": "legacy" }, {})).toBe(true);
+    expect(isObservationVisibleAttributes({}, { "sp.obs.mode": "legacy" })).toBe(true);
+    expect(isObservationVisibleAttributes({}, {})).toBe(true);
+
+    // TraceQL clauses: check both span & resource scopes, handle whitespace in replay mode & numeric env=2, never use `!~ ".+"`
+    expect(OBS_MODE_ISOLATION_TRACEQL_CLAUSE).not.toContain('!~ ".+"');
+    expect(OBS_MODE_ISOLATION_TRACEQL_CLAUSE).toContain("span.sp.obs.mode");
+    expect(OBS_MODE_ISOLATION_TRACEQL_CLAUSE).toContain("resource.sp.obs.mode");
+    expect(EXCLUDE_REPLAY_TRACEQL_CLAUSE).toContain("span.sp.mode");
+    expect(EXCLUDE_REPLAY_TRACEQL_CLAUSE).toContain("resource.sp.mode");
+    expect(EXCLUDE_REPLAY_TRACEQL_CLAUSE).toContain("span.sp_mode");
+    expect(EXCLUDE_REPLAY_TRACEQL_CLAUSE).toContain("resource.sp_mode");
+    expect(EXCLUDE_REPLAY_TRACEQL_CLAUSE).toContain('(?i)^\\\\s*(replay|full-replay)\\\\s*$');
+    expect(EXCLUDE_REPLAY_TRACEQL_CLAUSE).toContain('^\\\\s*\\\\+?0*2\\\\s*$');
+    expect(ONLY_REPLAY_TRACEQL_CLAUSE).toContain('(?i)^\\\\s*(replay|full-replay)\\\\s*$');
+    expect(ONLY_REPLAY_TRACEQL_CLAUSE).toContain('^\\\\s*\\\\+?0*2\\\\s*$');
   });
 });

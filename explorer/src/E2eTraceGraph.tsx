@@ -40,6 +40,7 @@ import {
   HTTP_REQUEST_HEADERS_KEY,
   HTTP_RESPONSE_HEADERS_KEY,
   normalizeSpanPayloads,
+  sanitizeObservationSpanDetail,
 } from "./payloadNormalizer";
 import {
   coalesceHttpBodySpans,
@@ -801,17 +802,10 @@ function formatDurationMs(span: E2eSpanInput): string {
   return `${(ms / 1000).toFixed(2)}s`;
 }
 
-function formatHttpHeadersSummary(
-  attrs: Record<string, string>,
-  prefix: string,
-): string {
-  const lines: string[] = [];
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k.startsWith(prefix) && v) {
-      lines.push(`${k.slice(prefix.length)}: ${stripSpJsonPrefix(v)}`);
-    }
-  }
-  return lines.join("\n");
+function formatNormalizedHeadersMap(headersMap: Record<string, string>): string {
+  const entries = Object.entries(headersMap);
+  if (entries.length === 0) return "";
+  return entries.map(([k, v]) => `${k}: ${v}`).join("\n");
 }
 
 const OPAQUE_PAYLOAD_ATTR_KEYS = new Set<string>([
@@ -1109,14 +1103,14 @@ export function E2eSpanDetails({
     maskedRoute !== primaryTarget &&
     maskedRoute !== displayPathPart;
 
-  const requestHeaders = formatHttpHeadersSummary(
-    detail.attributes,
-    "http.request.header.",
-  );
-  const responseHeaders = formatHttpHeadersSummary(
-    detail.attributes,
-    "http.response.header.",
-  );
+  const requestHeaders =
+    payloads.http.requestHeaders.status === "present"
+      ? formatNormalizedHeadersMap(payloads.http.requestHeadersMap)
+      : "";
+  const responseHeaders =
+    payloads.http.responseHeaders.status === "present"
+      ? formatNormalizedHeadersMap(payloads.http.responseHeadersMap)
+      : "";
 
   const requestFallbackSummary = [
     [http.method, http.url || http.path].filter(Boolean).join(" "),
@@ -1215,9 +1209,10 @@ export function E2eSpanDetails({
       ? norm.systemInstructions.map(formatCanonicalPart).join("\n\n")
       : "";
 
-  const cleanedAttrs = cleanAttributesForRawDisplay(detail.attributes);
-  const cleanedResAttrs = detail.resource_attributes
-    ? cleanAttributesForRawDisplay(detail.resource_attributes)
+  const sanitizedDetail = sanitizeObservationSpanDetail(detail);
+  const cleanedAttrs = cleanAttributesForRawDisplay(sanitizedDetail.attributes);
+  const cleanedResAttrs = sanitizedDetail.resource_attributes
+    ? cleanAttributesForRawDisplay(sanitizedDetail.resource_attributes)
     : null;
   const uiSemantics =
     effType === "ui_action" ? extractUiActionSemantics(detail, detail) : null;
@@ -1302,8 +1297,7 @@ export function E2eSpanDetails({
                   http.requestBody !== undefined
                     ? http.requestBody
                     : describePayloadFieldStatus(payloads.http.requestBody, "Request body") ??
-                      requestFallbackSummary ??
-                      "No request body captured."
+                      (requestFallbackSummary || "No request body captured.")
                 }
               />
             </div>
@@ -1319,8 +1313,7 @@ export function E2eSpanDetails({
                   http.responseBody !== undefined
                     ? http.responseBody
                     : describePayloadFieldStatus(payloads.http.responseBody, "Response body") ??
-                      responseFallbackSummary ??
-                      "No response body captured."
+                      (responseFallbackSummary || "No response body captured.")
                 }
               />
             </div>
@@ -1539,11 +1532,11 @@ export function E2eSpanDetails({
           </div>
           <div className="e2e-raw-section">
             <div className="e2e-raw-heading">
-              Events ({detail.events.length})
+              Events ({sanitizedDetail.events.length})
             </div>
             <pre className="e2e-raw-pre">
               {JSON.stringify(
-                detail.events.map((ev) => ({
+                sanitizedDetail.events.map((ev) => ({
                   name: ev.name,
                   timestamp: ev.timestamp ?? ev.time ?? null,
                   attributes: ev.attributes ?? {},

@@ -24,7 +24,7 @@ export type ArexReplayMetadata = {
 
 export type SpObsMode = "legacy" | "direct_obs" | "obs_disabled";
 
-type AttributeRecord = Record<string, string | number | undefined> | null | undefined;
+type AttributeRecord = Record<string, unknown> | null | undefined;
 
 export type ReplayInspectableSpan = {
   readonly attributes?: AttributeRecord;
@@ -59,37 +59,76 @@ const RECORD_ENV_ATTR_KEYS = [
 
 const REPLAY_MODE_ATTR_KEYS = ["sp.mode", "sp_mode"] as const;
 
-const RECORD_CATEGORY_ATTR_KEYS = [
-  "record_category",
-  "sp_category_type",
-  "sp.category.type",
-  "sp.rec.category",
-] as const;
+/**
+ * RE2/Rust-compatible pattern matching any non-empty `sp.obs.mode` that is NOT exact `"legacy"`.
+ *
+ * NOTE on TheLake TraceQL SQL (`thelake/src/sql/tempo/mod.rs` & `compat/tempo/traceql.rs`):
+ * TheLake's TraceQL grammar has no `nil` keyword and compiles `!~` via
+ * `NOT regexp_matches(COALESCE(CAST(actual AS VARCHAR), ''), pattern)`, so any `!~` pattern that
+ * matches `""` would reject SQL `NULL` (pure observation spans). Using this scoped non-legacy
+ * pattern on BOTH `span.sp.obs.mode` and `resource.sp.obs.mode` rejects every non-empty
+ * non-`"legacy"` value independently across both containers without dropping absent-key spans,
+ * while present `""` and non-string/`null` values are rejected fail-closed by TheLake's
+ * unconditional server-side `tempo_obs_isolation_filter_sql()` AND Explorer's client-side
+ * `isObsModeVisibleAttributes` / `filterRawTempoSearchReplayTraces`.
+ */
+const NON_LEGACY_NON_EMPTY_OBS_MODE_RE =
+  "(?s)^([^l].*|l($|[^e].*|e($|[^g].*|g($|[^a].*|a($|[^c].*|c($|[^y].*|y.+))))))$";
+
+const REPLAY_MODE_TRACEQL_RE = "(?i)^\\\\s*(replay|full-replay)\\\\s*$";
+const REPLAY_ENV_TWO_TRACEQL_RE = "^\\\\s*\\\\+?0*2\\\\s*$";
 
 /**
  * Spec B §5.4 / v3.1 §1.2 3-state mixed-fleet observation isolation clause (`SB-P0-01`).
- * Mirrors `record_category IS NULL OR COALESCE(CAST(attributes['sp.obs.mode'] AS VARCHAR), 'legacy') = 'legacy'`:
- * allows pure observation spans (`sp.obs.mode` absent) and legacy recording spans
- * (`sp.obs.mode` absent or exact `"legacy"`), while excluding Phase 2 `direct_obs`,
- * `obs_disabled`, empty, case-variant, or unknown non-legacy modes fail-closed.
+ * Independently checks `span.sp.obs.mode` and `resource.sp.obs.mode` so a `"legacy"` value on one
+ * scope can never mask a non-legacy value on the other, and never uses `!~ ".+"`.
  */
 export const OBS_MODE_ISOLATION_TRACEQL_CLAUSE =
-  '(.sp.obs.mode !~ ".+" || .sp.obs.mode =~ "^legacy$")';
+  `span.sp.obs.mode !~ "${NON_LEGACY_NON_EMPTY_OBS_MODE_RE}" && resource.sp.obs.mode !~ "${NON_LEGACY_NON_EMPTY_OBS_MODE_RE}"`;
 
-const REPLAY_ONLY_EXCLUSION_TRACEQL_CLAUSE =
-  '.sp.replay.id !~ ".+" && .sp.replay_id !~ ".+" && .sp_replay_id !~ ".+" && .record_replay_id !~ ".+" && .sp.record.replay_id !~ ".+" && .sp.rec.replay_id !~ ".+" && .arex-replay-id !~ ".+" && .sp.arex.replay.id !~ ".+" && .arex_replay_id !~ ".+" && .arex.replay.id !~ ".+" && .sp.mode !~ "(?i)^(replay|full-replay)$" && .sp_mode !~ "(?i)^(replay|full-replay)$" && .record_environment !~ "^2$" && .sp_record_environment !~ "^2$" && .sp.rec.env !~ "^2$" && .sp.record.environment !~ "^2$" && .arex.record.environment !~ "^2$"';
+const REPLAY_EXCLUSION_PREDICATES: readonly string[] = [
+  ...REPLAY_ID_ATTR_KEYS.flatMap((k) => [
+    `span.${k} !~ "\\\\S"`,
+    `resource.${k} !~ "\\\\S"`,
+  ]),
+  ...REPLAY_MODE_ATTR_KEYS.flatMap((k) => [
+    `span.${k} !~ "${REPLAY_MODE_TRACEQL_RE}"`,
+    `resource.${k} !~ "${REPLAY_MODE_TRACEQL_RE}"`,
+  ]),
+  ...RECORD_ENV_ATTR_KEYS.flatMap((k) => [
+    `span.${k} !~ "${REPLAY_ENV_TWO_TRACEQL_RE}"`,
+    `resource.${k} !~ "${REPLAY_ENV_TWO_TRACEQL_RE}"`,
+  ]),
+];
+
+const REPLAY_ONLY_EXCLUSION_TRACEQL_CLAUSE = REPLAY_EXCLUSION_PREDICATES.join(" && ");
 
 /**
  * TraceQL predicates evaluated by TheLake `/api/search` (DuckDB RE2 + Rust regex).
- * Excludes Arex replay spans marked by any canonical or legacy replay ID key,
- * `sp.mode` / `sp_mode` in {"replay", "full-replay"}, or any record environment key = 2
- * (`RecordEnvType.REPLAY`), and enforces v3.1 §1.2 3-state `sp.obs.mode` mixed-fleet isolation.
+ * Excludes Arex replay spans marked on either span or resource attributes by any canonical or
+ * legacy replay ID key, `sp.mode` / `sp_mode` in {"replay", "full-replay"} (with optional
+ * surrounding whitespace), or any record environment key parsing to integer `2` (`"2"`, `"02"`,
+ * `"+2"`, `" 2 "`), and enforces v3.1 §1.2 3-state `sp.obs.mode` isolation on both scopes.
  * Never matches web rrweb recordings (`sp.observation.type = "recording"`).
  */
 export const EXCLUDE_REPLAY_TRACEQL_CLAUSE = `${REPLAY_ONLY_EXCLUSION_TRACEQL_CLAUSE} && ${OBS_MODE_ISOLATION_TRACEQL_CLAUSE}`;
 
-export const ONLY_REPLAY_TRACEQL_CLAUSE =
-  '(.sp.replay.id =~ ".+" || .sp.replay_id =~ ".+" || .sp_replay_id =~ ".+" || .record_replay_id =~ ".+" || .sp.record.replay_id =~ ".+" || .sp.rec.replay_id =~ ".+" || .arex-replay-id =~ ".+" || .sp.arex.replay.id =~ ".+" || .arex_replay_id =~ ".+" || .arex.replay.id =~ ".+" || .sp.mode =~ "(?i)^(replay|full-replay)$" || .sp_mode =~ "(?i)^(replay|full-replay)$" || .record_environment =~ "^2$" || .sp_record_environment =~ "^2$" || .sp.rec.env =~ "^2$" || .sp.record.environment =~ "^2$" || .arex.record.environment =~ "^2$")';
+const ONLY_REPLAY_PREDICATES: readonly string[] = [
+  ...REPLAY_ID_ATTR_KEYS.flatMap((k) => [
+    `span.${k} =~ "\\\\S"`,
+    `resource.${k} =~ "\\\\S"`,
+  ]),
+  ...REPLAY_MODE_ATTR_KEYS.flatMap((k) => [
+    `span.${k} =~ "${REPLAY_MODE_TRACEQL_RE}"`,
+    `resource.${k} =~ "${REPLAY_MODE_TRACEQL_RE}"`,
+  ]),
+  ...RECORD_ENV_ATTR_KEYS.flatMap((k) => [
+    `span.${k} =~ "${REPLAY_ENV_TWO_TRACEQL_RE}"`,
+    `resource.${k} =~ "${REPLAY_ENV_TWO_TRACEQL_RE}"`,
+  ]),
+];
+
+export const ONLY_REPLAY_TRACEQL_CLAUSE = `(${ONLY_REPLAY_PREDICATES.join(" || ")})`;
 
 const REPLAY_ID_TRACEQL_FIELDS = new Set<string>(REPLAY_ID_ATTR_KEYS);
 
@@ -174,65 +213,76 @@ function firstNonEmptyAttr(
   return null;
 }
 
-function firstDefinedRawAttr(
-  sources: readonly AttributeRecord[],
-  keys: readonly string[],
-): string | null {
-  for (const key of keys) {
-    for (const source of sources) {
-      if (!source || !(key in source)) continue;
-      const raw = source[key];
-      if (typeof raw === "string") return raw;
-      if (typeof raw === "number" && Number.isFinite(raw)) return String(raw);
-    }
-  }
-  return null;
-}
+const INT64_ENV_TWO_RE = /^\s*\+?0*2\s*$/;
 
-export function isArexReplayMode(mode: string | null | undefined): boolean {
-  if (!mode) return false;
+export function isArexReplayMode(mode: unknown): boolean {
+  if (typeof mode !== "string") return false;
   const normalized = mode.trim().toLowerCase();
   return normalized === "replay" || normalized === "full-replay";
 }
 
-export function isArexReplayEnvironment(
-  env: string | number | null | undefined,
-): boolean {
-  if (env == null) return false;
-  return String(env).trim() === "2";
+/**
+ * Matches integer `2` identically to `thelake` (`models/span.rs`) and `meerkat` (`traces_sql.rs`):
+ * accepts `2`, `"2"`, `"02"`, `"+2"`, `" 2 "`, `" +002 "`; rejects `"-2"`, `"2.0"`, `"20"`, `"1"`, `""`, booleans, null.
+ */
+export function isArexReplayEnvironment(env: unknown): boolean {
+  if (typeof env === "number") {
+    return Number.isInteger(env) && env === 2;
+  }
+  if (typeof env === "string") {
+    return INT64_ENV_TWO_RE.test(env);
+  }
+  return false;
 }
 
-export function normalizeSpObsMode(
-  raw: string | null | undefined,
-): SpObsMode | "unknown" {
-  if (raw == null) return "legacy";
+export function normalizeSpObsMode(raw: unknown): SpObsMode | "unknown" {
+  if (raw === undefined) return "legacy";
+  if (typeof raw !== "string") return "unknown";
   if (raw === "legacy") return "legacy";
   if (raw === "direct_obs") return "direct_obs";
   if (raw === "obs_disabled") return "obs_disabled";
   return "unknown";
 }
 
+function sourceObsModeIsVisible(source: AttributeRecord): boolean {
+  if (!source || !Object.prototype.hasOwnProperty.call(source, "sp.obs.mode")) {
+    return true;
+  }
+  const raw = source["sp.obs.mode"];
+  if (raw === undefined) return true;
+  // §1.2 Fail-Closed: ONLY exact string "legacy" is visible when key is present.
+  // Present null, "", whitespace, wrong case, numeric, boolean, object, array, or non-legacy -> HIDDEN.
+  return typeof raw === "string" && raw === "legacy";
+}
+
 export function extractSpObsMode(
   attrs?: AttributeRecord,
   resourceAttrs?: AttributeRecord,
 ): SpObsMode | "unknown" {
-  const raw = firstDefinedRawAttr([attrs, resourceAttrs], ["sp.obs.mode"]);
-  return normalizeSpObsMode(raw);
+  // Evaluate EVERY source independently: any non-legacy / invalid present mode takes precedence
+  // over `"legacy"` so one container can never mask a conflicting mode in another container.
+  let sawLegacy = false;
+  for (const source of [attrs, resourceAttrs]) {
+    if (!source || !Object.prototype.hasOwnProperty.call(source, "sp.obs.mode")) continue;
+    const raw = source["sp.obs.mode"];
+    if (raw === undefined) continue;
+    const normalized = normalizeSpObsMode(raw);
+    if (normalized !== "legacy") return normalized;
+    sawLegacy = true;
+  }
+  return sawLegacy ? "legacy" : "legacy";
 }
 
 /**
  * Checks strictly the `sp.obs.mode` 3-state visibility gate (`absent` or exact `"legacy"`),
- * without filtering out replay traffic (used by explicit "show replay spans" UI toggles).
+ * evaluating EVERY attribute source independently (span AND resource) and failing closed on
+ * any present non-string/`null`/`""`/non-`"legacy"` value.
  */
 export function isObsModeVisibleAttributes(
   attrs?: AttributeRecord,
   resourceAttrs?: AttributeRecord,
 ): boolean {
-  const sources: readonly AttributeRecord[] = [attrs, resourceAttrs];
-  const rawObsMode = firstDefinedRawAttr(sources, ["sp.obs.mode"]);
-  const hasRecordCategory = firstNonEmptyAttr(sources, RECORD_CATEGORY_ATTR_KEYS) !== null;
-  if (!hasRecordCategory && rawObsMode === null) return true;
-  return normalizeSpObsMode(rawObsMode) === "legacy";
+  return sourceObsModeIsVisible(attrs) && sourceObsModeIsVisible(resourceAttrs);
 }
 
 export function isObsModeVisibleSpan(
@@ -250,10 +300,7 @@ export function isObsModeVisibleSpan(
     span?.resourceAttributes,
     span?.resource_attributes,
   ];
-  const rawObsMode = firstDefinedRawAttr(sources, ["sp.obs.mode"]);
-  const hasRecordCategory = firstNonEmptyAttr(sources, RECORD_CATEGORY_ATTR_KEYS) !== null;
-  if (!hasRecordCategory && rawObsMode === null) return true;
-  return normalizeSpObsMode(rawObsMode) === "legacy";
+  return sources.every(sourceObsModeIsVisible);
 }
 
 /**
@@ -289,16 +336,13 @@ export function isObservationVisible(
 function anyAttrMatches(
   sources: readonly AttributeRecord[],
   keys: readonly string[],
-  predicate: (val: string) => boolean,
+  predicate: (val: unknown) => boolean,
 ): boolean {
   for (const key of keys) {
     for (const source of sources) {
-      const raw = source?.[key];
-      if (typeof raw === "string") {
-        if (raw.length > 0 && predicate(raw)) return true;
-      } else if (typeof raw === "number" && Number.isFinite(raw)) {
-        if (predicate(String(raw))) return true;
-      }
+      if (!source || !Object.prototype.hasOwnProperty.call(source, key)) continue;
+      const raw = source[key];
+      if (raw !== undefined && raw !== null && predicate(raw)) return true;
     }
   }
   return false;
@@ -631,7 +675,7 @@ export type TraceParentStitchAdapter<T> = {
 };
 
 function matchCandidateSpanId(
-  raw: string | number | null | undefined,
+  raw: unknown,
   selfId: string,
   canonicalIdByKey: ReadonlyMap<string, string>,
 ): string | null {

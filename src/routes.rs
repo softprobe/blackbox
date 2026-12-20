@@ -69,7 +69,6 @@ pub struct ArexState {
     pub case_store: Arc<dyn ReplayCaseStore>,
     pub sessions: ReplaySessionStore,
     pub extensions: ExtensionHost,
-    pub span_hook: ExtensionSpanHook,
     pub auth_config: ArexAuthConfig,
     pub http_client: reqwest::Client,
     pub gateway: GatewayAppState,
@@ -288,39 +287,25 @@ async fn create_unified_app_with_extensions_inner(
     };
 
     let assertion_secret = resolve_assertion_secret_from_gateway(&gateway_state.config);
-    let span_hook = ExtensionSpanHook::new(extensions.clone(), assertion_secret);
+    let span_hook: Arc<dyn softprobe_runtime::ingest::SpanCommitHook> =
+        Arc::new(ExtensionSpanHook::new(extensions.clone(), assertion_secret));
 
     let thelake_roles = roles.to_thelake_roles();
-    let needs_internal_query_lane =
-        !thelake_roles.has_query() && (roles.has_mcp() || roles.has_admin());
-    let mut pool_roles = thelake_roles.clone();
-    if needs_internal_query_lane {
+    let mut runtime_roles = thelake_roles.clone();
+    if !runtime_roles.has_query() && (roles.has_mcp() || roles.has_admin()) {
         // MCP tools and Gateway ops execute in-process queries via `internal_thelake_router`
-        // even when external HTTP query routes are intentionally disabled for role isolation.
-        pool_roles.insert(softprobe_runtime::roles::ThelakeRole::Query);
+        // while keeping external HTTP query routes unmounted for role isolation.
+        runtime_roles.insert(softprobe_runtime::roles::ThelakeRole::Query);
     }
-    let (mut thelake_router, thelake_state) =
-        api::create_router_with_roles(config.clone(), control_plane, &pool_roles).await?;
-    if needs_internal_query_lane {
-        let mut restricted = Router::new()
-            .route("/health", get(health::health_check))
-            .route("/ready", get(health::ready_check));
-        if thelake_roles.has_ingest() {
-            restricted = restricted
-                .route("/v1/traces", post(ingest::ingest_traces))
-                .route("/v1/logs", post(ingest::ingest_logs))
-                .route("/v1/scores", post(scores::create_score));
-        }
-        if thelake_roles.has_admin() {
-            restricted = restricted
-                .route(
-                    "/v1/score-configs",
-                    get(scores::list_score_configs).post(scores::create_score_config),
-                )
-                .merge(api::control::admin_routes());
-        }
-        thelake_router = restricted.with_state(thelake_state.clone());
-    } else if roles.has_query() {
+    let (mut thelake_router, thelake_state) = api::create_router_with_runtime_roles_and_hooks(
+        config.clone(),
+        control_plane,
+        &thelake_roles,
+        &runtime_roles,
+        vec![span_hook],
+    )
+    .await?;
+    if roles.has_query() {
         thelake_router = thelake_router.route("/api/echo", get(tempo_echo));
     }
 
@@ -329,7 +314,7 @@ async fn create_unified_app_with_extensions_inner(
             .workspaces
             .provision_scope(ScopeProvisioningRequest {
                 scope_id: auth_config.local_workspace_id.to_string(),
-                metadata_schema: config.ducklake.metadata_schema.clone(),
+                metadata_schema: config.ducklake.effective_metadata_schema().to_string(),
                 data_path: config.ducklake.data_path.clone(),
             })
             .await?;
@@ -360,7 +345,6 @@ async fn create_unified_app_with_extensions_inner(
         case_store,
         sessions: ReplaySessionStore::new(),
         extensions,
-        span_hook,
         auth_config,
         http_client,
         gateway: gateway_app,
