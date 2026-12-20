@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+from collections import Counter
 from contextlib import closing
 from zipfile import ZipFile
 
 import httpx
 
+from blackbox_memory.ollama import OllamaGenerator
 from blackbox_memory.storage import Store
 
 MODEL = "qwen3:4b-instruct-2507-q4_K_M"
@@ -98,6 +100,35 @@ class Graph:
         )
 
 
+class Ontology(Graph):
+    """Learn from this arm's submissions. The learner never receives the saved projection."""
+
+    def __init__(self, store, client):
+        super().__init__(store, None)
+        self.generate = OllamaGenerator(client, MODEL)
+        self.stats = Counter()
+
+    def read(self, inputs):
+        summaries = super().read(inputs)
+        self.stats["cases_with_predictions"] += int(bool(summaries))
+        self.stats.update(item["state"] for item in summaries)
+        return summaries
+
+    def observe(self, episode, inputs, attempts):
+        super().observe(episode, inputs, attempts)
+        plans = self.store.learn(
+            "agent",
+            workflow="listing",
+            version="1",
+            model=MODEL,
+            generate=self.generate,
+        )
+        for record in plans:
+            plan = record["plan"]
+            self.stats["explored_neighbors"] += len(plan["explored"]) - 1
+            self.stats["proposed" if plan["all_of"] else "abstained"] += 1
+
+
 class Decision:
     def __init__(self, client, projection, reader):
         self.client = client
@@ -157,6 +188,12 @@ def visible_rejections(evidence):
                 for a in item["attempts"]
                 if not a["accepted"]
             )
+        elif "observations" in item:
+            visible.update(
+                (int(e["episode"]), item["action"])
+                for e in item["observations"]
+                if not e["accepted"]
+            )
         elif item["last_outcome"] == "rejected":
             visible.add((int(item["last_episode"]), item["action"]))
     return visible
@@ -206,7 +243,7 @@ def score(groups, targets, submissions, visible):
     return rows
 
 
-def compare(history, graph):
+def compare(history, graph, names=("history", "graph")):
     """Preserve paired regressions even when the total scores tie."""
 
     def totals(rows):
@@ -230,8 +267,7 @@ def compare(history, graph):
         return [n for n, (a, b) in pairs if a[key] != b[key] and b[key] == after]
 
     return dict(
-        history=totals(history),
-        graph=totals(graph),
+        **{names[0]: totals(history), names[1]: totals(graph)},
         repeats_removed=changes("repeat", False),
         repeats_added=changes("repeat", True),
         first_gained=changes("first", True),
@@ -261,7 +297,14 @@ def replay(archive, split, client, encoder, arm, reader="choice"):
         raise ValueError("invalid saved projection")
     decide = Decision(client, projection, reader)
     with closing(Store("sqlite://", "replay")) as store:
-        memory = History(encoder) if arm == "history" else Graph(store, projection)
+        if arm == "history":
+            memory = History(encoder)
+        elif arm == "graph":
+            memory = Graph(store, projection)
+        elif arm == "ontology":
+            memory = Ontology(store, client)
+        else:
+            raise ValueError("unknown learning arm")
         submissions, visible = evaluate(inputs, targets, memory, decide)
     groups = [
         (bool(r["company_domain"]), r["work_mode"], bool(r["remote_hiring_countries"]))
@@ -270,7 +313,10 @@ def replay(archive, split, client, encoder, arm, reader="choice"):
     rows = score(groups, targets, submissions, visible)
     if sum(r["eligible"] for r in rows) != 18:
         raise ValueError("unexpected follow-up count")
-    return dict(rows=rows, submissions=submissions, input_tokens=sum(decide.tokens))
+    result = dict(rows=rows, submissions=submissions, input_tokens=sum(decide.tokens))
+    if arm == "ontology":
+        result["induction"] = dict(memory.stats + memory.generate.stats)
+    return result
 
 
 def run(args):
@@ -296,8 +342,14 @@ def run(args):
         for split in ("dev", "holdout"):
             results[split] = {
                 arm: replay(archive, split, client, encoder, arm, args.reader)
-                for arm in ("history", "graph")
+                for arm in ("history", "graph", "ontology")
             }
             pair = results[split]
             pair["comparison"] = compare(pair["history"]["rows"], pair["graph"]["rows"])
+            pair["ontology_vs"] = {
+                arm: compare(
+                    pair[arm]["rows"], pair["ontology"]["rows"], (arm, "ontology")
+                )
+                for arm in ("history", "graph")
+            }
     return results

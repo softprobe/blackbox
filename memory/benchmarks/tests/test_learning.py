@@ -1,10 +1,14 @@
 """Black-box decisions from independent, ordered episode histories."""
 
+import json
 from contextlib import closing
+
+import httpx
 
 from benchmarks.learning import (
     Graph,
     History,
+    Ontology,
     compare,
     evaluate,
     score,
@@ -49,6 +53,46 @@ def test_count_only_visible_rejections():
         dict(last_episode="1", action="y", last_outcome="accepted"),
     ]
     assert visible_rejections(history) == visible_rejections(graph) == {(1, "x")}
+
+
+def test_live_adapter_uses_only_available_observations_and_no_label_overrides():
+    requests = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        data = json.loads(body["messages"][1]["content"])
+        requests.append(data)
+        field = body["format"]["properties"]
+        assert "projection" not in data and "want" not in data
+        answer = {"probe": "value:a"} if "probe" in field else {"all_of": ["value:a"]}
+        return httpx.Response(
+            200,
+            json=dict(
+                done_reason="stop",
+                prompt_eval_count=18,
+                eval_count=8,
+                message=dict(content=json.dumps(answer)),
+            ),
+        )
+
+    with (
+        closing(Store("sqlite://", "test")) as store,
+        httpx.Client(
+            base_url="http://test", transport=httpx.MockTransport(respond)
+        ) as client,
+    ):
+        agent = Ontology(store, client)
+        actions, seen = evaluate(
+            [{"a": "one", "b": 1}, {"a": "one", "b": 2}],
+            ["y", "y"],
+            agent,
+            lambda *_: "x",
+        )
+        assert actions == [["x"] * 3, ["x"] * 3]
+        assert seen == [set(), {(1, "x")}]
+        assert requests[1]["neighbors"] == []
+        assert requests[3]["neighbors"][0]["id"] == "1-3"
+        assert agent.generate.stats == dict(calls=4, input_tokens=72, output_tokens=32)
 
 
 def test_both_readers_leave_actions_unchanged_even_after_a_rejection():
