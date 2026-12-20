@@ -377,7 +377,6 @@ pub fn filter_headers_for_replay_entry(
 
 #[derive(Default)]
 struct MergedCanonicalEventSide {
-    has_event: bool,
     body: Option<String>,
     headers_raw: Option<String>,
     body_omitted_reason: Option<String>,
@@ -400,7 +399,6 @@ fn collect_canonical_event_side(
         if ev_obj.get("name").and_then(Value::as_str) != Some(event_name) {
             continue;
         }
-        acc.has_event = true;
         let ev_attrs = parse_json_attr_map(ev_obj.get("attributes"));
 
         if acc.body_omitted_reason.is_none() {
@@ -618,7 +616,7 @@ pub fn resolve_span_payloads(span: &Value) -> ResolvedSpanPayloads {
             state: PayloadFieldState::from_present_flags(req_ev.truncated, req_ev.redacted),
             source: PayloadSourceKind::LegacyAttribute,
         }
-    } else if legacy_mocker_ok && !req_ev.has_event {
+    } else if legacy_mocker_ok {
         if let Some(mocker_body) = extract_legacy_target_body(&attrs, "sp_target_request_json") {
             ResolvedPayloadField {
                 value: Some(mocker_body),
@@ -699,7 +697,7 @@ pub fn resolve_span_payloads(span: &Value) -> ResolvedSpanPayloads {
                 },
                 prefixed,
             )
-        } else if legacy_mocker_ok && !req_ev.has_event {
+        } else if legacy_mocker_ok {
             if let Some((raw_json, map)) =
                 extract_legacy_target_headers(&attrs, "sp_target_request_json")
             {
@@ -760,7 +758,7 @@ pub fn resolve_span_payloads(span: &Value) -> ResolvedSpanPayloads {
             state: PayloadFieldState::from_present_flags(resp_ev.truncated, resp_ev.redacted),
             source: PayloadSourceKind::LegacyAttribute,
         }
-    } else if legacy_mocker_ok && !resp_ev.has_event {
+    } else if legacy_mocker_ok {
         if let Some(mocker_body) = extract_legacy_target_body(&attrs, "sp_target_response_json") {
             ResolvedPayloadField {
                 value: Some(mocker_body),
@@ -841,7 +839,7 @@ pub fn resolve_span_payloads(span: &Value) -> ResolvedSpanPayloads {
                 },
                 prefixed,
             )
-        } else if legacy_mocker_ok && !resp_ev.has_event {
+        } else if legacy_mocker_ok {
             if let Some((raw_json, map)) =
                 extract_legacy_target_headers(&attrs, "sp_target_response_json")
             {

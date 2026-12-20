@@ -352,4 +352,96 @@ describe("spUnifiedTrace PR-X1 Spec B §5.4 & R2-P0-02", () => {
     expect(ONLY_REPLAY_TRACEQL_CLAUSE).toContain('(?i)^\\\\s*(replay|full-replay)\\\\s*$');
     expect(ONLY_REPLAY_TRACEQL_CLAUSE).toContain('^\\\\s*\\\\+?0*2\\\\s*$');
   });
+
+  it("R2 P1-09: hides promoted top-level replay columns in filterSessionSpansForObservation and resource obs_disabled in filterRawTempoSearchReplayTraces", () => {
+    // A. Promoted top-level replay columns on session spans
+    const rows = [
+      { span_id: "s-env-02", record_environment: "02" },
+      { span_id: "s-replay-id", record_replay_id: "R1" },
+      { span_id: "s-camel-env", recordEnvironment: "+2" },
+      { span_id: "s-camel-rid", recordReplayId: "R2" },
+      { span_id: "s-visible", attributes: { "http.request.method": "GET" } },
+    ];
+    const filtered = filterSessionSpansForObservation(rows, false);
+    expect(filtered.isolatedSpans.map((s) => s.span_id)).toEqual(["s-visible"]);
+    expect(filtered.replaySpanCount).toBe(4);
+    expect(isObservationVisibleSpan({ record_environment: "02" })).toBe(false);
+    expect(isObservationVisibleSpan({ record_replay_id: "R1" })).toBe(false);
+    expect(isArexReplaySpan({ record_environment: "02" })).toBe(true);
+    expect(isArexReplaySpan({ record_replay_id: "R1" })).toBe(true);
+
+    // B. Raw Tempo search filtering must evaluate resource attributes alongside span attributes
+    const rawSearch = {
+      traces: [
+        {
+          traceID: "11111111111111111111111111111111",
+          rootServiceName: "hidden-by-span-resource",
+          spanSet: {
+            matched: 1,
+            spans: [
+              {
+                spanID: "aaaaaaaaaaaaaaaa",
+                attributes: [{ key: "sp.obs.mode", value: { stringValue: "legacy" } }],
+                resource: {
+                  attributes: [{ key: "sp.obs.mode", value: { stringValue: "obs_disabled" } }],
+                },
+              },
+            ],
+          },
+        },
+        {
+          traceID: "22222222222222222222222222222222",
+          rootServiceName: "hidden-by-trace-resource",
+          resource: {
+            attributes: [{ key: "sp.obs.mode", value: { stringValue: "obs_disabled" } }],
+          },
+          spanSet: {
+            matched: 1,
+            spans: [
+              {
+                spanID: "bbbbbbbbbbbbbbbb",
+                attributes: [{ key: "sp.obs.mode", value: { stringValue: "legacy" } }],
+              },
+            ],
+          },
+        },
+        {
+          traceID: "33333333333333333333333333333333",
+          rootServiceName: "hidden-by-resource-replay-mode",
+          spanSet: {
+            matched: 1,
+            spans: [
+              {
+                spanID: "cccccccccccccccc",
+                attributes: [{ key: "http.request.method", value: { stringValue: "GET" } }],
+                resourceAttributes: { "sp.mode": "full-replay" },
+              },
+            ],
+          },
+        },
+        {
+          traceID: "44444444444444444444444444444444",
+          rootServiceName: "visible-obs",
+          spanSet: {
+            matched: 1,
+            spans: [
+              {
+                spanID: "dddddddddddddddd",
+                attributes: [{ key: "sp.obs.mode", value: { stringValue: "legacy" } }],
+                resource: {
+                  attributes: [{ key: "service.name", value: { stringValue: "visible-obs" } }],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const filteredRaw = filterRawTempoSearchReplayTraces(rawSearch) as {
+      traces: Array<{ traceID: string }>;
+    };
+    expect(filteredRaw.traces.map((t) => t.traceID)).toEqual([
+      "44444444444444444444444444444444",
+    ]);
+  });
 });

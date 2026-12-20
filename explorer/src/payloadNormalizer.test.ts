@@ -1,7 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import type { SpanDetail } from "./api";
+import {
+  getSession,
+  getSessionRecording,
+  getSpan,
+  type ExplorerConfig,
+  type SpanDetail,
+} from "./api";
+import { buildSessionTestPrompt, resolveTestAuthoringFlow } from "./sessionTestPrompt";
 import { httpFields } from "./e2eForest";
 import {
   CANONICAL_EVENTS,
@@ -824,5 +831,227 @@ describe("payloadNormalizer v3.1 contract parity & G13 equivalence", () => {
     expect(dbPayloads.db.queryText.status).toBe("policy_suppressed");
     expect(formatDomainInputPayload(dbPayloads)).toBe("Database query suppressed by capture policy.");
     expect(formatDomainOutputPayload(dbPayloads)).toBeNull();
+  });
+
+  it("R2 P1-08: enforces strict raw session.id across prompt/API boundaries and rejects non-string OTLP AnyValue", async () => {
+    // 1. sessionTestPrompt must NOT trim `" session+1 "` into `"session+1"`
+    expect(resolveTestAuthoringFlow({ sessionId: " session+1 " })).toBe("spec");
+    expect(resolveTestAuthoringFlow({ sessionId: "session+1" })).toBe("session");
+    const paddedPrompt = buildSessionTestPrompt({ sessionId: " session+1 " });
+    expect(paddedPrompt).not.toContain("session+1");
+    expect(paddedPrompt).not.toContain("from Softprobe session");
+    const validPrompt = buildSessionTestPrompt({ sessionId: "session+1" });
+    expect(validPrompt).toContain("`session+1`");
+
+    // 2. api.ts session endpoints must reject padded/invalid session IDs before network fetch
+    const cfg: ExplorerConfig = { baseUrl: "http://127.0.0.1:1" };
+    await expect(getSession(cfg, " session+1 ")).rejects.toThrow(/Invalid session_id/);
+    await expect(getSessionRecording(cfg, " session+1 ")).rejects.toThrow(/Invalid session_id/);
+    await expect(
+      getSpan(cfg, "span-1", undefined, undefined, undefined, " session+1 "),
+    ).rejects.toThrow(/Invalid session_id/);
+
+    // 3. tempoApi parseAttributes must ONLY accept OTLP stringValue for session.id / sp.session.id
+    const intSessionTrace = parseTempoTraceResponse("cccccccccccccccccccccccccccccccc", {
+      batches: [
+        {
+          resource: {
+            attributes: [
+              { key: "service.name", value: { stringValue: "api" } },
+              { key: "session.id", value: { intValue: "123" } },
+            ],
+          },
+          scopeSpans: [
+            {
+              spans: [
+                {
+                  traceId: "cccccccccccccccccccccccccccccccc",
+                  spanId: "1111111111111111",
+                  name: "GET /int-sid",
+                  kind: 2,
+                  startTimeUnixNano: "1710000000000000000",
+                  endTimeUnixNano: "1710000000010000000",
+                  attributes: [
+                    { key: "session.id", value: { intValue: "123" } },
+                    { key: "sp.session.id", value: { boolValue: true } },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(intSessionTrace.spans[0]!.spanAttributes["session.id"]).toBeUndefined();
+    expect(intSessionTrace.spans[0]!.spanAttributes["sp.session.id"]).toBeUndefined();
+    expect(intSessionTrace.spans[0]!.resourceAttributes["session.id"]).toBeUndefined();
+    expect(diagnoseTraceCorrelation(intSessionTrace.spans)).toEqual({ kind: "unassigned" });
+
+    const intSearchSummaries = parseTempoSearchResponse({
+      traces: [
+        {
+          traceID: "dddddddddddddddddddddddddddddddd",
+          rootServiceName: "api",
+          rootTraceName: "GET /int-search-sid",
+          startTimeUnixNano: "1710000000000000000",
+          durationMs: 10,
+          spanSet: {
+            matched: 1,
+            spans: [
+              {
+                spanID: "2222222222222222",
+                attributes: [{ key: "session.id", value: { intValue: "123" } }],
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(intSearchSummaries[0]!.sessionId).toBeNull();
+  });
+
+  it("R2 P1-10: scrubs suppressed payload aliases from EVERY Event regardless of Event name while keeping per-message MQ semantics", () => {
+    const secretCase = getGoldenCase("independent_body_headers_omission_and_suppression");
+    const clonedOtlp = JSON.parse(JSON.stringify(secretCase.otlp)) as {
+      resourceSpans: Array<{
+        scopeSpans: Array<{
+          spans: Array<{
+            name: string;
+            events?: Array<{ name: string; attributes: Array<{ key: string; value: Record<string, unknown> }> }>;
+          }>;
+        }>;
+      }>;
+    };
+    const secretSpanRaw = clonedOtlp.resourceSpans[0]!.scopeSpans[0]!.spans.find(
+      (s) => s.name === "POST /secret",
+    )!;
+    secretSpanRaw.events = [
+      ...(secretSpanRaw.events ?? []),
+      {
+        name: "http.response",
+        attributes: [
+          { key: "sp.http.request.body", value: { stringValue: "ENCRYPTED_NEVER_SHOW" } },
+          { key: "db.query.text", value: { stringValue: "SELECT * FROM secrets" } },
+          { key: "messaging.message.body", value: { stringValue: "MQ_SECRET" } },
+        ],
+      },
+      {
+        name: "diagnostic.note",
+        attributes: [
+          { key: "http.request.body.content", value: { stringValue: "ENCRYPTED_NEVER_SHOW" } },
+          { key: "safe.note", value: { stringValue: "keep-me" } },
+        ],
+      },
+    ];
+
+    const parsed = parseTempoTraceResponse("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", clonedOtlp);
+    const parsedSecret = parsed.spans.find((s) => s.name === "POST /secret")!;
+    expect(parsedSecret.payloads.http.requestBody.status).toBe("policy_suppressed");
+    expect(parsedSecret.httpRequestBody).toBeNull();
+    expect(JSON.stringify(parsedSecret.events)).not.toContain("ENCRYPTED_NEVER_SHOW");
+    expect(JSON.stringify(parsedSecret.events)).not.toContain("SELECT * FROM secrets");
+    expect(JSON.stringify(parsedSecret.events)).not.toContain("MQ_SECRET");
+    expect(JSON.stringify(parsedSecret.events)).toContain("keep-me");
+
+    const e2eInputs = tempoSpansToE2eInputs(parsed.spans);
+    const secretE2e = e2eInputs.find((s) => s.name === "POST /secret")!;
+    expect(JSON.stringify(secretE2e.events)).not.toContain("ENCRYPTED_NEVER_SHOW");
+    expect(JSON.stringify(secretE2e.events)).not.toContain("SELECT * FROM secrets");
+    expect(JSON.stringify(secretE2e.events)).not.toContain("MQ_SECRET");
+
+    // Per-message MQ omission semantics: Event 1 omitted -> body scrubbed; Event 2 non-omitted -> body preserved
+    const mqSpan: SpanDetail = {
+      span_id: "mq-1",
+      trace_id: "t-mq",
+      parent_span_id: null,
+      name: "kafka consume",
+      span_type: "span",
+      start_time: "2026-12-20T00:00:00Z",
+      end_time: "2026-12-20T00:00:01Z",
+      status_code: "OK",
+      attributes: { "messaging.system": "kafka" },
+      events: [
+        {
+          name: "messaging.message",
+          attributes: {
+            "payload.omitted_reason": "binary",
+            "messaging.message.body": "BINARY_LEAK_MUST_BE_SCRUBBED",
+          },
+        },
+        {
+          name: "messaging.message",
+          attributes: {
+            "messaging.message.body": "SAFE_MQ_MESSAGE_2",
+          },
+        },
+      ],
+    };
+    const cleanedMq = sanitizeObservationSpanDetail(mqSpan);
+    expect(JSON.stringify(cleanedMq.events?.[0])).not.toContain("BINARY_LEAK_MUST_BE_SCRUBBED");
+    expect(JSON.stringify(cleanedMq.events?.[1])).toContain("SAFE_MQ_MESSAGE_2");
+  });
+
+  it("R2 P2-01: canonical HTTP empty body and suppression notices take precedence over generic sp.input/sp.output", () => {
+    const emptyCanonicalDetail: SpanDetail = {
+      span_id: "http-empty-sp",
+      trace_id: "t-http-empty-sp",
+      parent_span_id: null,
+      name: "POST /empty-with-sp-input",
+      span_type: "span",
+      start_time: "2026-12-20T00:00:00Z",
+      end_time: "2026-12-20T00:00:01Z",
+      status_code: "OK",
+      attributes: {
+        "http.request.method": "POST",
+        "sp.input": "stale",
+        "sp.output": "stale-out",
+      },
+      events: [
+        {
+          name: "http.request",
+          attributes: { "http.request.body": "" },
+        },
+        {
+          name: "http.response",
+          attributes: { "http.response.body": "" },
+        },
+      ],
+    };
+    const emptyNode: TrajectoryNode = {
+      id: "http-empty-sp",
+      kind: "system",
+      label: "POST /empty-with-sp-input",
+      input: "stale-node",
+      output: "stale-node-out",
+    };
+    const emptyResult = nodeDetailContent(emptyNode, emptyCanonicalDetail);
+    expect(emptyResult.input).toBe("");
+    expect(emptyResult.output).toBe("");
+
+    const suppressedWithSpInput: SpanDetail = {
+      span_id: "http-sup-sp",
+      trace_id: "t-http-sup-sp",
+      parent_span_id: null,
+      name: "POST /secret-with-sp-input",
+      span_type: "span",
+      start_time: "2026-12-20T00:00:00Z",
+      end_time: "2026-12-20T00:00:01Z",
+      status_code: "OK",
+      attributes: {
+        "http.request.method": "POST",
+        "payload.capture": "policy_suppressed",
+        "sp.input": "stale",
+        "sp.output": "stale-out",
+      },
+      events: [],
+    };
+    const supResult = nodeDetailContent(
+      { id: "http-sup-sp", kind: "system", label: "POST /secret-with-sp-input" },
+      suppressedWithSpInput,
+    );
+    expect(supResult.input).not.toBe("stale");
+    expect(supResult.output).not.toBe("stale-out");
+    expect(supResult.input).toContain("Request body suppressed");
+    expect(supResult.output).toContain("Response body suppressed");
   });
 });

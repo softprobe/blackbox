@@ -247,9 +247,12 @@ async fn protocol_v1_recording_auth_provenance_golden_vectors_and_version_e2e() 
     assert_eq!(wrong_bearer_resp.status(), StatusCode::UNAUTHORIZED);
 
     // 2e. Valid Backend X-Softprobe-Assertion (`iss=sp-backend`, `aud=thelake`, `capabilities=[recording:ingest]`)
-    //     with nonuniform >1 MiB raw encoded request & response Event Targets -> 200 and EXACT full byte-for-byte persistence!
-    let large_req_target = build_nonuniform_over_1mib_target("E2E-REQ");
-    let large_resp_target = build_nonuniform_over_1mib_target("E2E-RESP");
+    //     with nonuniform >1 MiB raw encoded request & response Event Targets AND dedicated >1 MiB
+    //     `sp_target_req` / `sp_target_resp` attributes -> 200 and EXACT full byte-for-byte persistence!
+    let large_req_target = build_nonuniform_over_1mib_target("E2E-REQ-EV");
+    let large_resp_target = build_nonuniform_over_1mib_target("E2E-RESP-EV");
+    let large_attr_req_target = build_nonuniform_over_1mib_target("E2E-REQ-ATTR");
+    let large_attr_resp_target = build_nonuniform_over_1mib_target("E2E-RESP-ATTR");
     let rec_trace_with_big_target = json!({
         "resourceSpans": [{
             "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "rec-svc" } }] },
@@ -265,8 +268,8 @@ async fn protocol_v1_recording_auth_provenance_golden_vectors_and_version_e2e() 
                         { "key": "sp.category.type", "value": { "stringValue": "Servlet" } },
                         { "key": "sp.mode", "value": { "stringValue": "record" } },
                         { "key": "sp.obs.mode", "value": { "stringValue": "obs_disabled" } },
-                        { "key": "sp_target_req", "value": { "stringValue": "SMALL_ATTR_MUST_NOT_OVERWRITE_BIG_REQ_EVENT" } },
-                        { "key": "sp_target_resp", "value": { "stringValue": "SMALL_ATTR_MUST_NOT_OVERWRITE_BIG_RESP_EVENT" } },
+                        { "key": "sp_target_req", "value": { "stringValue": large_attr_req_target } },
+                        { "key": "sp_target_resp", "value": { "stringValue": large_attr_resp_target } },
                         { "key": "http.request.method", "value": { "stringValue": "POST" } },
                         { "key": "url.path", "value": { "stringValue": "/orders/big-recording" } }
                     ],
@@ -727,6 +730,18 @@ async fn protocol_v1_recording_auth_provenance_golden_vectors_and_version_e2e() 
         Some(large_resp_target.as_str()),
         "AuthorizedRecording >1 MiB nonuniform response physical column must match byte-for-byte"
     );
+    let rec_attrs_json: Value =
+        serde_json::from_str(rec_row["attributes"].as_str().unwrap_or("{}")).expect("parse attrs");
+    assert_eq!(
+        rec_attrs_json["sp_target_req"].as_str(),
+        Some(large_attr_req_target.as_str()),
+        "AuthorizedRecording >1 MiB nonuniform dedicated sp_target_req attribute must persist byte-for-byte without overwriting Event"
+    );
+    assert_eq!(
+        rec_attrs_json["sp_target_resp"].as_str(),
+        Some(large_attr_resp_target.as_str()),
+        "AuthorizedRecording >1 MiB nonuniform dedicated sp_target_resp attribute must persist byte-for-byte without overwriting Event"
+    );
 
     // 5b. Spoofed Observation row (4444444444444441): physical ingest_provenance='OBSERVATION',
     //     record_category IS NULL, sp_target_* stripped!
@@ -936,6 +951,63 @@ async fn protocol_v1_recording_route_fails_closed_on_local_default_with_dev_asse
     );
 
     server_task.abort();
+
+    // R2 P0-01: Non-development general assertion_hmac_secret with BOTH dedicated recording
+    // settings absent MUST ALSO fail closed (HTTP 401) — zero implicit shared-secret fallback!
+    let temp2 = TempDir::new().expect("tempdir2");
+    let non_dev_general_secret = "operator-non-dev-general-assertion-secret-32b";
+    let mut gw_general = GatewayConfig::local_default(ws_id);
+    gw_general.assertion_hmac_secret = non_dev_general_secret.to_string();
+    gw_general.recording_assertion_secret = None;
+    gw_general.recording_ingest_token = None;
+    let gw_general_state = GatewayState::new(gw_general, default_replay_http_client().unwrap());
+    let (app2, _thelake2, _) = create_unified_app_with_gateway_and_roles(
+        Arc::new(build_local_sqlite_config(&temp2)),
+        None,
+        ArexAuthConfig::cloud_default(),
+        Some(gw_general_state),
+        &ServerRoleSet::all(),
+    )
+    .await
+    .expect("create app2 with non-dev general assertion secret only");
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base2 = format!("http://{}", listener2.local_addr().unwrap());
+    let server_task2 = tokio::spawn(async move {
+        let _ = axum::serve(listener2, app2).await;
+    });
+
+    let general_rec_jwt = mint_assertion(
+        "sp-backend",
+        "thelake",
+        &ws_id.to_string(),
+        vec!["recording:ingest"],
+        non_dev_general_secret,
+    );
+    let r_gen_hdr = client
+        .post(format!("{base2}/v1/traces/recording"))
+        .header(ASSERTION_HEADER, &general_rec_jwt)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r_gen_hdr.status(),
+        StatusCode::UNAUTHORIZED,
+        "non-dev general assertion_hmac_secret MUST NOT implicitly authorize /v1/traces/recording"
+    );
+    let r_gen_bearer = client
+        .post(format!("{base2}/v1/traces/recording"))
+        .header("authorization", format!("Bearer {general_rec_jwt}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r_gen_bearer.status(),
+        StatusCode::UNAUTHORIZED,
+        "non-dev general assertion_hmac_secret Bearer JWT MUST NOT implicitly authorize /v1/traces/recording"
+    );
+    server_task2.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -647,15 +647,17 @@ pub fn resolve_recording_ingest_workspace_with_config(
 
     let env_rec_secret = std::env::var("SOFTPROBE_RECORDING_ASSERTION_SECRET")
         .or_else(|_| std::env::var("RECORDING_ASSERTION_SECRET"))
+        .or_else(|_| std::env::var("RECORDING_ASSERTION_HMAC_SECRET"))
         .ok()
         .and_then(|s| non_dev_recording_secret(&s).map(str::to_string));
     let cfg_rec_secret = gateway_config
         .and_then(|cfg| cfg.recording_assertion_secret.as_deref())
         .and_then(non_dev_recording_secret);
 
-    // P0-01: NEVER trust DEV_ASSERTION_SECRET (even via GatewayAppState::try_assertion_secret in
-    // local/fixture modes) and NEVER implicitly enable assertion auth when only a dedicated
-    // recording bearer token is configured.
+    // P0-01: Recording authorization MUST NEVER implicitly trust DEV_ASSERTION_SECRET OR
+    // fall back to the general observation/gateway assertion secret (`assertion_hmac_secret` /
+    // `ASSERTION_HMAC_SECRET`). Only explicitly configured dedicated recording credentials
+    // (`recording_assertion_secret` or `recording_ingest_token`) can authorize `/v1/traces/recording`.
     let mut assertion_secrets: Vec<&str> = Vec::new();
     if let Some(s) = cfg_rec_secret {
         assertion_secrets.push(s);
@@ -663,20 +665,6 @@ pub fn resolve_recording_ingest_workspace_with_config(
     if let Some(ref s) = env_rec_secret {
         if !assertion_secrets.contains(&s.as_str()) {
             assertion_secrets.push(s.as_str());
-        }
-    }
-    let gw_explicit_non_dev_secret =
-        gateway_config.and_then(|cfg| non_dev_recording_secret(&cfg.assertion_hmac_secret));
-    let env_explicit_non_dev_secret =
-        assertion_hmac_secret().and_then(|s| non_dev_recording_secret(&s).map(str::to_string));
-    if assertion_secrets.is_empty() && configured_rec_token.is_none() {
-        if let Some(s) = gw_explicit_non_dev_secret {
-            assertion_secrets.push(s);
-        }
-        if let Some(ref s) = env_explicit_non_dev_secret {
-            if !assertion_secrets.contains(&s.as_str()) {
-                assertion_secrets.push(s.as_str());
-            }
         }
     }
 
@@ -1090,5 +1078,47 @@ mod tests {
             .unwrap_err(),
             StatusCode::FORBIDDEN
         );
+    }
+
+    #[test]
+    fn recording_auth_never_falls_back_to_non_dev_general_assertion_secret_when_dedicated_settings_absent(
+    ) {
+        use crate::gateway::config::GatewayConfig;
+
+        let ws = WorkspaceId::from_str(DEFAULT_LOCAL_WORKSPACE_UUID).unwrap();
+        let general_non_dev_secret = "operator-general-non-dev-hmac-secret-32b";
+        let mut gw_cfg = GatewayConfig::local_default(ws);
+        gw_cfg.assertion_hmac_secret = general_non_dev_secret.to_string();
+        gw_cfg.recording_assertion_secret = None;
+        gw_cfg.recording_ingest_token = None;
+
+        let general_rec_jwt =
+            sign_test_recording_jwt(ws, vec!["recording:ingest"], general_non_dev_secret);
+        let mut h_assert = HeaderMap::new();
+        h_assert.insert(
+            softprobe_runtime::softprobe_assertion::ASSERTION_HEADER,
+            HeaderValue::from_str(&general_rec_jwt).unwrap(),
+        );
+        let mut h_bearer = HeaderMap::new();
+        h_bearer.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {general_rec_jwt}")).unwrap(),
+        );
+
+        for auth_cfg in [
+            ArexAuthConfig::local_with(ws),
+            ArexAuthConfig::cloud_default(),
+        ] {
+            assert_eq!(
+                resolve_recording_ingest_workspace_with_config(&h_assert, &auth_cfg, Some(&gw_cfg))
+                    .expect_err("general assertion secret must NOT authorize recording"),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                resolve_recording_ingest_workspace_with_config(&h_bearer, &auth_cfg, Some(&gw_cfg))
+                    .expect_err("general assertion bearer JWT must NOT authorize recording"),
+                StatusCode::UNAUTHORIZED
+            );
+        }
     }
 }

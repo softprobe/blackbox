@@ -18,6 +18,7 @@ import {
   type TimeRangeValue,
 } from "./sessionRange";
 import { TimeRangePicker } from "./TimeRangePicker";
+import { validateRawSessionId } from "./payloadNormalizer";
 
 type Props = {
   items: SessionSummary[];
@@ -151,7 +152,7 @@ export function ProductSessionListView({
 
   function findSession(event: FormEvent) {
     event.preventDefault();
-    const sessionId = sessionQuery.trim();
+    const sessionId = validateRawSessionId(sessionQuery);
     if (!sessionId) return;
     onOpen(sessionId);
   }

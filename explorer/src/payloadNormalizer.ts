@@ -1148,62 +1148,39 @@ export function sanitizeEventsForPayloads<E extends PayloadNormalizableEvent>(
 
     for (const forbidden of UNAUTHORIZED_TARGET_ATTRIBUTES) del(forbidden);
 
-    if (ev.name === CANONICAL_EVENTS.httpRequest.name) {
-      if (hideReqBody) {
-        for (const k of HTTP_BODY_ALIASES.request) del(k);
-        delPrefix("http.request.body.");
-      }
-      if (hideReqHeaders) {
-        del(HTTP_REQUEST_HEADERS_KEY);
-        delPrefix("http.request.header.");
-      }
-    } else if (ev.name === CANONICAL_EVENTS.httpResponse.name) {
-      if (hideRespBody) {
-        for (const k of HTTP_BODY_ALIASES.response) del(k);
-        delPrefix("http.response.body.");
-      }
-      if (hideRespHeaders) {
-        del(HTTP_RESPONSE_HEADERS_KEY);
-        delPrefix("http.response.header.");
-      }
-    } else if (ev.name === CANONICAL_EVENTS.dbQuery.name) {
-      if (hideDb) {
-        del(CANONICAL_EVENTS.dbQuery.bodyKey);
-        del("db.statement");
-      }
-    } else if (ev.name === CANONICAL_EVENTS.rpcRequest.name) {
-      if (hideRpcReq) del(CANONICAL_EVENTS.rpcRequest.bodyKey);
-    } else if (ev.name === CANONICAL_EVENTS.rpcResponse.name) {
-      if (hideRpcResp) del(CANONICAL_EVENTS.rpcResponse.bodyKey);
-    } else if (ev.name === CANONICAL_EVENTS.messagingMessage.name) {
-      const evOmitted = trimmedNonEmptyString(nextAttrs[PAYLOAD_STATUS_KEYS.omittedReason]) !== null;
-      if (globalBodySuppressed || evOmitted) {
-        del(CANONICAL_EVENTS.messagingMessage.bodyKey);
-      }
-    } else {
-      if (globalBodySuppressed || hideReqBody) {
-        for (const k of HTTP_BODY_ALIASES.request) del(k);
-        delPrefix("http.request.body.");
-      }
-      if (globalBodySuppressed || hideRespBody) {
-        for (const k of HTTP_BODY_ALIASES.response) del(k);
-        delPrefix("http.response.body.");
-      }
-      if (globalHeadersSuppressed || hideReqHeaders) {
-        del(HTTP_REQUEST_HEADERS_KEY);
-        delPrefix("http.request.header.");
-      }
-      if (globalHeadersSuppressed || hideRespHeaders) {
-        del(HTTP_RESPONSE_HEADERS_KEY);
-        delPrefix("http.response.header.");
-      }
-      if (hideDb) {
-        del(CANONICAL_EVENTS.dbQuery.bodyKey);
-        del("db.statement");
-      }
-      if (hideRpcReq) del(CANONICAL_EVENTS.rpcRequest.bodyKey);
-      if (hideRpcResp) del(CANONICAL_EVENTS.rpcResponse.bodyKey);
-      if (globalBodySuppressed) del(CANONICAL_EVENTS.messagingMessage.bodyKey);
+    // Apply suppression-aware removal of ALL recognized payload aliases independently of the
+    // Event name so a suppressed request/DB/RPC/MQ alias stored inside an unrelated Event
+    // (e.g. http.request.body inside http.response or diagnostic Event) can NEVER leak through
+    // raw evidence panes (§2, §3.2, §5.3.5, G13, G15).
+    if (globalBodySuppressed || hideReqBody) {
+      for (const k of HTTP_BODY_ALIASES.request) del(k);
+      delPrefix("http.request.body.");
+    }
+    if (globalBodySuppressed || hideRespBody) {
+      for (const k of HTTP_BODY_ALIASES.response) del(k);
+      delPrefix("http.response.body.");
+    }
+    if (globalHeadersSuppressed || hideReqHeaders) {
+      del(HTTP_REQUEST_HEADERS_KEY);
+      delPrefix("http.request.header.");
+    }
+    if (globalHeadersSuppressed || hideRespHeaders) {
+      del(HTTP_RESPONSE_HEADERS_KEY);
+      delPrefix("http.response.header.");
+    }
+    if (hideDb) {
+      del(CANONICAL_EVENTS.dbQuery.bodyKey);
+      del("db.statement");
+    }
+    if (hideRpcReq) del(CANONICAL_EVENTS.rpcRequest.bodyKey);
+    if (hideRpcResp) del(CANONICAL_EVENTS.rpcResponse.bodyKey);
+
+    // Preserve per-message MQ omission semantics: global body suppression always scrubs
+    // messaging.message.body on every Event; per-Event payload.omitted_reason scrubs ONLY
+    // that Event's messaging.message.body so sibling non-omitted MQ messages stay intact.
+    const evOmitted = trimmedNonEmptyString(nextAttrs[PAYLOAD_STATUS_KEYS.omittedReason]) !== null;
+    if (globalBodySuppressed || evOmitted) {
+      del(CANONICAL_EVENTS.messagingMessage.bodyKey);
     }
 
     return mutated ? ({ ...ev, attributes: nextAttrs } as E) : ev;

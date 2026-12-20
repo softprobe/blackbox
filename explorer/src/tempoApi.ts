@@ -10,6 +10,7 @@ import {
   sanitizeAttributeMapForPayloads,
   sanitizeEventsForPayloads,
   sanitizeObservationSpanDetail,
+  validateRawSessionId,
   type NormalizedSpanPayloads,
 } from "./payloadNormalizer";
 import {
@@ -97,15 +98,59 @@ function stringifyAnyValue(value: unknown): string {
   return "";
 }
 
+const SESSION_ID_ATTR_KEYS = new Set(["session.id", "sp.session.id"]);
+
 function parseAttributes(raw: unknown): Record<string, string> {
   if (!Array.isArray(raw)) return {};
   const attrs: Record<string, string> = {};
   for (const item of raw) {
     const parsed = otlpKeyValueSchema.safeParse(item);
     if (!parsed.success) continue;
-    attrs[parsed.data.key] = stringifyAnyValue(parsed.data.value);
+    const key = parsed.data.key;
+    if (SESSION_ID_ATTR_KEYS.has(key)) {
+      // §2 / G11: `session.id` MUST be an OTLP stringValue matching strict raw grammar (no numeric
+      // coercion from intValue/boolValue and no trimming).
+      const valParsed = otlpAnyValueSchema.safeParse(parsed.data.value);
+      if (!valParsed.success || typeof valParsed.data.stringValue !== "string") {
+        continue;
+      }
+      const validSid = validateRawSessionId(valParsed.data.stringValue);
+      if (validSid === null) {
+        continue;
+      }
+      attrs[key] = validSid;
+      continue;
+    }
+    attrs[key] = stringifyAnyValue(parsed.data.value);
   }
   return attrs;
+}
+
+function parseAnyAttributeRecord(raw: unknown): Record<string, unknown> {
+  if (Array.isArray(raw)) {
+    return parseAttributes(raw);
+  }
+  if (raw && typeof raw === "object") {
+    return raw as Record<string, unknown>;
+  }
+  return {};
+}
+
+function extractRawResourceAttrs(container: Record<string, unknown>): Record<string, unknown> {
+  const nestedResource = container.resource;
+  if (nestedResource && typeof nestedResource === "object" && !Array.isArray(nestedResource)) {
+    const resAttrs = (nestedResource as { attributes?: unknown }).attributes;
+    if (resAttrs !== undefined) {
+      return parseAnyAttributeRecord(resAttrs);
+    }
+  }
+  if (container.resourceAttributes !== undefined) {
+    return parseAnyAttributeRecord(container.resourceAttributes);
+  }
+  if (container.resource_attributes !== undefined) {
+    return parseAnyAttributeRecord(container.resource_attributes);
+  }
+  return {};
 }
 
 const tempoSearchTraceSchema = z.object({
@@ -430,6 +475,7 @@ export function filterRawTempoSearchReplayTraces(
       continue;
     }
     const traceObj = trace as Record<string, unknown>;
+    const traceResourceAttrs = extractRawResourceAttrs(traceObj);
     const spanSet = traceObj.spanSet as { spans?: unknown; matched?: number } | undefined;
     const spans = Array.isArray(spanSet?.spans) ? spanSet.spans : [];
     let hasReplay = false;
@@ -439,11 +485,22 @@ export function filterRawTempoSearchReplayTraces(
         visibleSpans.push(span);
         continue;
       }
-      const attrs = parseAttributes((span as { attributes?: unknown }).attributes);
-      if (filterObsMode && !isObsModeVisibleAttributes(attrs)) {
+      const spanRec = span as Record<string, unknown>;
+      const attrs = parseAnyAttributeRecord(spanRec.attributes);
+      const spanResourceAttrs = extractRawResourceAttrs(spanRec);
+      const effectiveResourceAttrs =
+        Object.keys(spanResourceAttrs).length > 0 ? spanResourceAttrs : traceResourceAttrs;
+      if (
+        filterObsMode &&
+        (!isObsModeVisibleAttributes(attrs, effectiveResourceAttrs) ||
+          !isObsModeVisibleAttributes(undefined, traceResourceAttrs))
+      ) {
         continue;
       }
-      const isReplay = extractArexReplayMetadata(attrs).isReplay;
+      const isReplay =
+        extractArexReplayMetadata(attrs, effectiveResourceAttrs).isReplay ||
+        extractArexReplayMetadata(undefined, traceResourceAttrs).isReplay ||
+        isArexReplaySpan(spanRec);
       if (isReplay) {
         if (!includeReplay) {
           hasReplay = true;
@@ -453,6 +510,16 @@ export function filterRawTempoSearchReplayTraces(
         continue;
       }
       visibleSpans.push(span);
+    }
+    if (
+      !hasReplay &&
+      spans.length === 0 &&
+      ((filterObsMode && !isObsModeVisibleAttributes(undefined, traceResourceAttrs)) ||
+        (!includeReplay &&
+          (extractArexReplayMetadata(undefined, traceResourceAttrs).isReplay ||
+            isArexReplaySpan(traceObj))))
+    ) {
+      continue;
     }
     if (hasReplay) continue;
     if (spans.length > 0 && visibleSpans.length === 0) continue;

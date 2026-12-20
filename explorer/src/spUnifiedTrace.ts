@@ -31,6 +31,10 @@ export type ReplayInspectableSpan = {
   readonly spanAttributes?: AttributeRecord;
   readonly resourceAttributes?: AttributeRecord;
   readonly resource_attributes?: AttributeRecord;
+  readonly record_replay_id?: unknown;
+  readonly recordReplayId?: unknown;
+  readonly record_environment?: unknown;
+  readonly recordEnvironment?: unknown;
 };
 
 const HEX_SPAN_ID_RE = /^[0-9a-fA-F]{16}$/;
@@ -370,11 +374,25 @@ export function isArexReplayAttributes(
   return extractArexReplayMetadata(attrs, resourceAttrs).isReplay;
 }
 
+function hasPromotedReplayColumns(span: ReplayInspectableSpan | null | undefined): boolean {
+  if (!span) return false;
+  for (const rawId of [span.record_replay_id, span.recordReplayId]) {
+    if (typeof rawId === "string" && rawId.trim().length > 0) return true;
+  }
+  for (const rawEnv of [span.record_environment, span.recordEnvironment]) {
+    if (rawEnv !== undefined && rawEnv !== null && isArexReplayEnvironment(rawEnv)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isArexReplaySpan(
   span: ReplayInspectableSpan | null | undefined,
   detail?: ReplayInspectableSpan | null | undefined,
 ): boolean {
   if (!span && !detail) return false;
+  if (hasPromotedReplayColumns(span) || hasPromotedReplayColumns(detail)) return true;
   const sources: readonly AttributeRecord[] = [
     detail?.spanAttributes,
     detail?.attributes,

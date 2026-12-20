@@ -1251,7 +1251,7 @@ fn extract_mock_stub(
         == PayloadSourceKind::LegacyMockerTarget
         && !resolved.request_body.state.is_suppressed_or_omitted()
         && !resolved.request_headers.state.is_suppressed_or_omitted();
-    let target_request = if use_legacy_req_target {
+    let mut target_request = if use_legacy_req_target {
         attrs
             .and_then(|m| m.get("sp_target_request_json"))
             .and_then(Value::as_str)
@@ -1298,12 +1298,20 @@ fn extract_mock_stub(
             payload_type: Some("java.lang.String".to_string()),
         }
     });
+    if !resolved.request_headers_map.is_empty()
+        && !target_request.attributes.contains_key("Headers")
+    {
+        target_request.attributes.insert(
+            "Headers".to_string(),
+            serde_json::to_value(&resolved.request_headers_map).unwrap_or_else(|_| json!({})),
+        );
+    }
 
     let use_legacy_resp_target = resolved.response_body.source
         == PayloadSourceKind::LegacyMockerTarget
         && !resolved.response_body.state.is_suppressed_or_omitted()
         && !resolved.response_headers.state.is_suppressed_or_omitted();
-    let target_response = if use_legacy_resp_target {
+    let mut target_response = if use_legacy_resp_target {
         attrs
             .and_then(|m| m.get("sp_target_response_json"))
             .and_then(Value::as_str)
@@ -1349,6 +1357,14 @@ fn extract_mock_stub(
             payload_type: Some("java.lang.String".to_string()),
         }
     });
+    if !resolved.response_headers_map.is_empty()
+        && !target_response.attributes.contains_key("Headers")
+    {
+        target_response.attributes.insert(
+            "Headers".to_string(),
+            serde_json::to_value(&resolved.response_headers_map).unwrap_or_else(|_| json!({})),
+        );
+    }
 
     let stub_id = span
         .get("span_id")
@@ -2083,6 +2099,178 @@ mod tests {
             crate::payload_resolver::PayloadFieldState::Omitted {
                 reason: "binary".to_string()
             }
+        );
+
+        // 3) R2 P1-07 combined test on the SAME parent: legacy Servlet entry + legacy client stub
+        //    with sp_target_request_json / sp_target_response_json bodies (no headers) AND OBI
+        //    http_body helpers supplying complementary same-side headers ONLY.
+        let combined_req_b64 =
+            base64::engine::general_purpose::STANDARD.encode(r#"{"combined":true}"#);
+        let combined_spans = vec![
+            json!({
+                "span_id": "5555555555555555",
+                "name": "POST /legacy-with-helper-headers",
+                "start_time": "2026-12-20T00:00:00Z",
+                "service_name": "orders-legacy",
+                "attributes": {
+                    "sp_category_type": "Servlet",
+                    "http.request.method": "POST",
+                    "url.path": "/legacy-with-helper-headers",
+                    "sp_target_request_json": json!({
+                        "body": combined_req_b64,
+                        "attributes": { "HttpMethod": "POST", "RequestPath": "/legacy-with-helper-headers" },
+                        "type": "java.lang.String"
+                    }).to_string(),
+                    "sp_target_response_json": json!({
+                        "body": "{\"combinedResp\":200}",
+                        "attributes": { "httpStatus": 200 },
+                        "type": "com.example.CombinedResp"
+                    }).to_string()
+                }
+            }),
+            json!({
+                "span_id": "6666666666666666",
+                "parent_span_id": "5555555555555555",
+                "name": "softprobe.http.body.capture",
+                "span_type": "http_body",
+                "events": [
+                    {
+                        "name": "http.request",
+                        "attributes": {
+                            "http.request.headers": "{\"x-helper-req\":\"from-obi\"}"
+                        }
+                    },
+                    {
+                        "name": "http.response",
+                        "attributes": {
+                            "http.response.headers": "{\"x-helper-resp\":\"from-obi\"}"
+                        }
+                    }
+                ]
+            }),
+            json!({
+                "span_id": "7777777777777777",
+                "name": "POST /legacy-client-with-helper-headers",
+                "start_time": "2026-12-20T00:00:01Z",
+                "service_name": "orders-legacy",
+                "attributes": {
+                    "sp_category_type": "HttpClient",
+                    "sp_operation_name": "POST https://pay.internal/combined",
+                    "sp_target_request_json": json!({
+                        "body": "{\"stubReq\":1}",
+                        "attributes": { "StubAttr": "req-kept" },
+                        "type": "com.example.StubReq"
+                    }).to_string(),
+                    "sp_target_response_json": json!({
+                        "body": "{\"stubResp\":2}",
+                        "attributes": { "StubAttr": "resp-kept", "httpStatus": 202 },
+                        "type": "com.example.StubResp"
+                    }).to_string()
+                }
+            }),
+            json!({
+                "span_id": "8888888888888888",
+                "parent_span_id": "7777777777777777",
+                "name": "softprobe.http.body.capture",
+                "span_type": "http_body",
+                "events": [
+                    {
+                        "name": "http.request",
+                        "attributes": {
+                            "http.request.headers": "{\"x-stub-req-hdr\":\"merged\"}"
+                        }
+                    },
+                    {
+                        "name": "http.response",
+                        "attributes": {
+                            "http.response.headers": "{\"x-stub-resp-hdr\":\"merged\"}"
+                        }
+                    }
+                ]
+            }),
+        ];
+
+        let prepared_combined = prepare_trace_spans_for_promotion(combined_spans);
+        assert_eq!(prepared_combined.len(), 2);
+        let promoted_combined = promote_trace_spans_to_test_case(
+            PromoteTraceInput {
+                workspace_id: ws,
+                case_id: "tc-legacy-plus-helper-headers".to_string(),
+                trace_id: "cccccccccccccccccccccccccccccccc".to_string(),
+                title: "Legacy Target body + helper headers".to_string(),
+                description: String::new(),
+                labels: Vec::new(),
+                suite_name: None,
+                service_override: None,
+            },
+            &prepared_combined,
+        )
+        .expect("promote combined legacy + helper headers");
+
+        assert_eq!(
+            promoted_combined.payload.entry.request_body.as_deref(),
+            Some(r#"{"combined":true}"#),
+            "helper-inserted headers-only Event must NOT erase LegacyMockerTarget request body or Servlet base64 decoding"
+        );
+        assert_eq!(
+            promoted_combined.payload.entry.recorded_body.as_deref(),
+            Some(r#"{"combinedResp":200}"#),
+            "helper-inserted headers-only Event must NOT erase LegacyMockerTarget response body"
+        );
+        assert_eq!(
+            promoted_combined
+                .payload
+                .entry
+                .headers
+                .get("x-helper-req")
+                .map(String::as_str),
+            Some("from-obi")
+        );
+        assert_eq!(
+            promoted_combined
+                .payload
+                .entry
+                .recorded_headers
+                .get("x-helper-resp")
+                .map(String::as_str),
+            Some("from-obi")
+        );
+
+        assert_eq!(promoted_combined.payload.mocks.len(), 1);
+        let cmock = &promoted_combined.payload.mocks[0];
+        assert_eq!(
+            cmock.target_request.body.as_deref(),
+            Some(r#"{"stubReq":1}"#)
+        );
+        assert_eq!(
+            cmock.target_request.payload_type.as_deref(),
+            Some("com.example.StubReq")
+        );
+        assert_eq!(
+            cmock
+                .target_request
+                .attributes
+                .get("Headers")
+                .and_then(|v| v.get("x-stub-req-hdr"))
+                .and_then(Value::as_str),
+            Some("merged")
+        );
+        assert_eq!(
+            cmock.target_response.body.as_deref(),
+            Some(r#"{"stubResp":2}"#)
+        );
+        assert_eq!(
+            cmock.target_response.payload_type.as_deref(),
+            Some("com.example.StubResp")
+        );
+        assert_eq!(
+            cmock
+                .target_response
+                .attributes
+                .get("Headers")
+                .and_then(|v| v.get("x-stub-resp-hdr"))
+                .and_then(Value::as_str),
+            Some("merged")
         );
     }
 }

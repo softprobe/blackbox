@@ -172,7 +172,8 @@ impl GatewayConfig {
             .or_else(|| optional_env("SP_THELAKE_RECORDING_BEARER_TOKEN"))
             .or_else(|| optional_env("RECORDING_INGEST_TOKEN"));
         let recording_assertion_secret = optional_env("SOFTPROBE_RECORDING_ASSERTION_SECRET")
-            .or_else(|| optional_env("RECORDING_ASSERTION_SECRET"));
+            .or_else(|| optional_env("RECORDING_ASSERTION_SECRET"))
+            .or_else(|| optional_env("RECORDING_ASSERTION_HMAC_SECRET"));
         let recording_workspace_id = optional_env("SOFTPROBE_RECORDING_WORKSPACE_ID")
             .and_then(|v| WorkspaceId::from_str(&v).ok());
 

@@ -9,6 +9,17 @@ import {
   resolveWindow,
 } from "./sessionRange";
 import { parseSqlQueryResult, type SqlQueryResult } from "./sqlQuery";
+import { validateRawSessionId } from "./payloadNormalizer";
+
+function assertValidSessionId(sessionId: string): string {
+  const valid = validateRawSessionId(sessionId);
+  if (valid === null) {
+    throw new Error(
+      "Invalid session_id: must be 1..=128 printable non-whitespace ASCII bytes without trimming",
+    );
+  }
+  return valid;
+}
 
 export {
   DEMO_DEFAULT_WORKSPACE_ID,
@@ -1478,7 +1489,7 @@ export async function searchSpans(
     to: filters.to,
     limit: 100,
   };
-  if (filters.sessionId) payload.session_id = filters.sessionId;
+  if (filters.sessionId) payload.session_id = assertValidSessionId(filters.sessionId);
   if (filters.traceId) payload.trace_id = filters.traceId;
   if (filters.modelName) payload.model_name = filters.modelName;
   if (filters.userId) payload.user_id = filters.userId;
@@ -1811,7 +1822,9 @@ export async function getTrace(
     to: bounds.to,
     limit: String(TRACE_PAGE_LIMIT),
   });
-  if (sessionId) qs.set("session_id", sessionId);
+  if (sessionId !== undefined && sessionId !== "") {
+    qs.set("session_id", assertValidSessionId(sessionId));
+  }
   const first = await request<TraceDetail>(
     config,
     "GET",
@@ -1848,10 +1861,11 @@ export async function getSession(
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<SessionDetail> {
+  const validSessionId = assertValidSessionId(sessionId);
   return request<SessionDetail>(
     config,
     "GET",
-    `/v1/sessions/${encodeURIComponent(sessionId)}`,
+    `/v1/sessions/${encodeURIComponent(validSessionId)}`,
     undefined,
     signal,
   );
@@ -1883,11 +1897,12 @@ export async function getSessionRecording(
   signal?: AbortSignal,
   limit = 200,
 ): Promise<SessionRecording> {
+  const validSessionId = assertValidSessionId(sessionId);
   const qs = new URLSearchParams({ limit: String(limit) });
   return request<SessionRecording>(
     config,
     "GET",
-    `/v1/sessions/${encodeURIComponent(sessionId)}/recording?${qs}`,
+    `/v1/sessions/${encodeURIComponent(validSessionId)}/recording?${qs}`,
     undefined,
     signal,
   );
@@ -1903,7 +1918,9 @@ export async function getSpan(
 ): Promise<SpanDetail> {
   const bounds = resolveBoundedTimeWindow({ from, to });
   const qs = new URLSearchParams({ from: bounds.from, to: bounds.to });
-  if (sessionId) qs.set("session_id", sessionId);
+  if (sessionId !== undefined && sessionId !== "") {
+    qs.set("session_id", assertValidSessionId(sessionId));
+  }
   return request(
     config,
     "GET",
