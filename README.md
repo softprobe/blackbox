@@ -124,3 +124,7 @@ Download either artifact from the workflow run, or use `gh run download <run-id>
 ### Rehearse a native release
 
 For a candidate branch, run `gh workflow run release.yml --ref feat/rc`. The [native release workflow](https://github.com/softprobe/blackbox/actions/workflows/release.yml) builds the Linux and macOS archives on arm64 and amd64. Each job unpacks its archive with a fresh home, checks Explorer and MCP, and queries an ingested OTLP span after restarting the server. The Linux jobs run the archive in a network namespace with loopback only. Download the checksum and archive for each platform from the rehearsal run. Pushing a version tag starts the release publication job after the platform checks pass. A tag such as `v0.1.0-rc.1` publishes an explicitly versioned GitHub prerelease for candidate verification.
+
+## Design proposals
+
+[Agent storage in Blackbox](docs/agent-storage.md) describes how agents could resume conversations, recall preferences and trace them to OpenTelemetry evidence. The proposal uses published ontologies, SHACL validation and independently versioned memory algorithms.
