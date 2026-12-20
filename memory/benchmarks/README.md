@@ -16,6 +16,31 @@ ruff check benchmarks
 ruff format --check benchmarks
 ```
 
+## Replay saved execution feedback locally
+
+Use the [learning protocol](../../docs/memory-learning.md) with the saved
+`blackbox-feedback-study.zip`. The archive supplies `projection.json` and
+`sample.json` and `reference.json` in each of `dev/` and `holdout/`. It stays
+outside Git. The runner reads these five JSON files directly. Start Ollama
+on loopback and use its local port below. Model setup needs network access.
+
+```sh
+uv pip install fastembed==0.10.0
+python -c 'from fastembed.rerank.cross_encoder import TextCrossEncoder; TextCrossEncoder("Xenova/ms-marco-MiniLM-L-6-v2")'
+ollama pull qwen3:4b-instruct-2507-q4_K_M
+python -m benchmarks learning --data /path/to/blackbox-feedback-study.zip --port 11434 > choice.json
+python -m benchmarks learning --data /path/to/blackbox-feedback-study.zip --port 11434 --reader feedback > feedback.json
+```
+
+Each invocation runs two independent strategies on both streams with a
+2,400-byte memory ceiling, three submissions per posting, temperature zero,
+seed 1 and a 4,096-token context. History reranks all prior episodes with
+MiniLM. Graph returns scoped summaries from SQLite. Compare each stream's
+`comparison` object. Change lists give one-based case numbers within a stream.
+Keep per-case results local. These two familiar streams share a policy schedule.
+
+## Run hosted benchmarks
+
 Live runs send synthetic or public conversations to Vertex AI and incur charges. Configure Application Default Credentials and set `GOOGLE_CLOUD_PROJECT` in each terminal. Grant model access in `us-central1` and, for Gemini 3.8 Flash, the global endpoint.
 
 ## Run a comparison
