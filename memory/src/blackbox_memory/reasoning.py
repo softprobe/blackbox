@@ -3,14 +3,20 @@
 import json
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from .ontology import Plan
 from .ontology.dates import WEEKDAYS, calendar_notes, cited_date, duration
 from .ontology.occurrences import day
+from .retrieval import Need
 
 
 class RecallPlan(Plan):
+    # Only the model must provide needs. Locally constructed plans can omit them.
+    model_config = ConfigDict(json_schema_extra={"required": ["needs"]})
+    needs: list[Need] = Field(
+        default_factory=list, max_length=4, json_schema_extra={"minItems": 1}
+    )
     intent: Literal["lookup", "timeline", "recommendation", "synthesis"] = "lookup"
 
 

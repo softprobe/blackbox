@@ -1,5 +1,6 @@
 """Source-relative calendar dates shared by RDF publication and cited readings."""
 
+import calendar
 import re
 from datetime import datetime, timedelta
 
@@ -90,3 +91,35 @@ def duration(start, end):
             detail += f" and {extra} day{'s' if extra != 1 else ''}"
         label += f" ({detail})"
     return label
+
+
+def query_window(phrase, reference):
+    """Inclusive dates for a literal query constraint, never an event assertion."""
+    text = phrase.strip().casefold()
+    if not text:
+        return None
+    if exact := resolve_date(text, reference):
+        return exact, exact
+    if text in ("this week", "last week"):
+        start = reference - timedelta(days=reference.weekday())
+        if text == "last week":
+            start -= timedelta(weeks=1)
+        return start, start + timedelta(days=6)
+    if text in ("last year", "this year"):
+        year = reference.year - int(text == "last year")
+        return reference.replace(year=year, month=1, day=1), reference.replace(
+            year=year, month=12, day=31
+        )
+    if text in ("last month", "this month"):
+        month = reference.replace(day=1)
+        if text == "last month":
+            month = (month - timedelta(days=1)).replace(day=1)
+    else:
+        names = [n.casefold() for n in calendar.month_name]
+        label, _, year = text.partition(" ")
+        if label not in names[1:] or (year and not re.fullmatch(r"[1-9]\d{3}", year)):
+            return None
+        number = names.index(label)
+        y = int(year) if year else reference.year - int(number > reference.month)
+        month = reference.replace(year=y, month=number, day=1)
+    return month, month.replace(day=calendar.monthrange(month.year, month.month)[1])

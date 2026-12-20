@@ -330,6 +330,7 @@ class Reads:
         space=None,
         plan=None,
         planned_build=None,
+        searches=None,
     ):
         if (vector is None) != (space is None):
             raise Invalid("provide vector and space together")
@@ -442,6 +443,7 @@ class Reads:
                     extra["calculation"] = computed
                     ids = set(computed["revisions"])
                     rows = [r for r in rows if r["id"] in ids]
+            eligible = rows
             pending = 0
             exact = rdf and definition["root"] == str(S.WantAction)
             if "calculation" in extra:
@@ -496,14 +498,34 @@ class Reads:
                 rows = sorted(
                     (r for r in rows if r["score"]), key=lambda r: -r["score"]
                 )
-            page = budget(rows, max_tokens, limit)
-            if (
+            expand = (
                 plan is not None
                 and planned_build is not None
                 and max_tokens is None
                 and types is None
-            ):
-                extra["source_turns"] = conversations(groups, page)
+            )
+            if expand and getattr(plan, "needs", None) and "calculation" not in extra:
+                from ..retrieval import cover
+
+                def targeted(text):
+                    if not searches or text not in searches:
+                        return {}
+                    return self._distances(
+                        db,
+                        state.build,
+                        [r["id"] for r in eligible],
+                        space,
+                        searches[text],
+                    )
+
+                rows, extra["incomplete"] = cover(
+                    rows, eligible, plan, as_of, limit, targeted
+                )
+            page = budget(rows, max_tokens, limit)
+            if expand:
+                extra["source_turns"] = conversations(
+                    groups, page, definition.get("concepts", {})
+                )
             if exact and page and len(page) == len(rows):
                 extra["answer"] = " ".join(sorted(r["value"] for r in page))
             return {

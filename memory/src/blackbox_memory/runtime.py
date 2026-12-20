@@ -171,6 +171,20 @@ class InstalledProfile:
                 plan = self.planner.plan(query)
             except Exception as exc:
                 raise InferenceError("query planning unavailable") from exc
+        searches = {}
+        if (
+            plan
+            and model
+            and space == model.space
+            and max_tokens is None
+            and filters.get("types") is None
+        ):
+            try:
+                for need in plan.needs:
+                    if need.search not in searches and need.search != query:
+                        searches[need.search] = model.embed(need.search, query=True)
+            except Exception as exc:
+                raise InferenceError("evidence embedding unavailable") from exc
         result = self.store.recall(
             **filters,
             profile=self.name,
@@ -181,6 +195,7 @@ class InstalledProfile:
             as_of=as_of,
             plan=plan,
             planned_build=planned_build,
+            searches=searches,
         )
         if plan is not None:
             try:
@@ -190,7 +205,7 @@ class InstalledProfile:
         if "source_turns" in result:
             from .context import reader_context
 
-            reader_context(result)
+            reader_context(result, plan=plan)
         return result, plan
 
 

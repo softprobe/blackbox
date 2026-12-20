@@ -100,8 +100,13 @@ class RDFProcessor:
         plan = self.extract(
             question, RecallPlan, PLAN + self.contract.describe(question, guided=True)
         )
+        needs = [
+            n.grounded(question, self.contract.concepts)
+            for n in plan.needs
+            if n.search.strip()
+        ]
         if plan.intent == "recommendation":
-            return RecallPlan(intent=plan.intent, focus="user")
+            return RecallPlan(intent=plan.intent, focus="user", needs=needs)
         if (
             plan.mode == "search"
             or not allowed(plan, self.contract.concepts.get(plan.kind))
@@ -110,8 +115,8 @@ class RDFProcessor:
                 for term in (plan.who, plan.name, plan.until)
             )
         ):
-            return RecallPlan(focus=plan.focus, intent=plan.intent)
-        return plan
+            return RecallPlan(focus=plan.focus, intent=plan.intent, needs=needs)
+        return plan.model_copy(update={"needs": needs})
 
     def enrich(self, data, plan, question, max_tokens=None, *, as_of=None):
         if (
