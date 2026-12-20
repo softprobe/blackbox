@@ -9,9 +9,10 @@ from sqlalchemy import select
 
 from ..context import conversations
 from ..errors import Invalid, NotReady
-from ..learning import LearningQuery, consolidate
+from ..learning import LearningQuery
 from ..ontology.definitions import digest
 from ..ontology.rdf import S, rdf_profile
+from .learning import recall_learning
 from .projection import applicable, render_graph
 from .schema import builds, claims, events, live, support
 
@@ -326,25 +327,10 @@ class Reads:
         current = self._cursor(db)
         cutoff = current if known_at is None else known_at
         check(limit, cutoff, current, min_commit)
-        e = events.c
-        feedback = e.payload["attributes"]["feedback"]
-        stmt = select(events).where(
-            e.workspace == self.workspace,
-            e.actor == user_id,
-            e.task == task_id,
-            e.kind == "action.observed",
-            ~e.hidden,
-            e.position <= cutoff,
-            feedback["workflow"].as_string() == request.workflow,
-            feedback["version"].as_string() == request.version,
-        )
-        if as_of is not None:
-            stmt = stmt.where(
-                sa.cast(e.payload["timestamp_ns"].as_string(), sa.BigInteger) <= as_of
-            )
-        rows = db.execute(stmt.order_by(e.position)).mappings()
         return dict(
-            consolidate(self.workspace, user_id, task_id, request, rows, limit),
+            recall_learning(
+                db, self.workspace, user_id, task_id, request, cutoff, as_of, limit
+            ),
             known_at=cutoff,
             commit=current,
         )

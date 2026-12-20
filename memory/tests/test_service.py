@@ -130,6 +130,28 @@ def test_observed_action_round_trips_through_recall_and_get(config):
         source = client.get(f"/v1/records/{item['id']}?user_id=u", headers=READ).json()
         assert source["attributes"]["feedback"]["accepted"] is False
         assert source["attributes"]["feedback"]["inputs"] == learning["inputs"]
+        client.app.state.runtime.store.learn(
+            "u",
+            workflow="purchase",
+            version="1",
+            model="test",
+            generate=lambda i, d, s: (
+                {"all_of": ["value:region"]}
+                if "neighbors" in d
+                else {"probe": "value:region"}
+            ),
+        )
+    del learning["projection"]
+    with gateway(config, lambda _: httpx.Response(200, json={})) as client:
+        page = client.post(
+            "/v1/memory/recall",
+            headers=READ,
+            json={"user_id": "u", "learning": learning},
+        ).json()
+        (item,) = page["items"]
+        assert item["evidence"] == ["event1"]
+        assert item["summary"]["prediction"] == "rejected"
+        assert item["summary"]["when"] == {"value:region": "east"}
 
 
 def test_only_verified_acceptance(config):

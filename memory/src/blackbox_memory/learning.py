@@ -26,7 +26,9 @@ class Feedback(Context):
 
 
 class LearningQuery(Context):
-    projection: dict[str, Literal["value", "present"]] = Field(min_length=1)
+    projection: dict[str, Literal["value", "present"]] | None = Field(
+        default=None, min_length=1
+    )
     graph: bool = False
 
     def key(self, inputs):

@@ -13,6 +13,7 @@ from ..errors import Conflict, Invalid, NotReady
 from ..ontology.definitions import digest, validate_changes, validate_profile
 from ..ontology.rdf import rdf_profile, speaker
 from .access import Access
+from .learning import Learning
 from .projection import Projection, publish_graphs
 from .reads import Reads
 from .schema import (
@@ -41,7 +42,7 @@ class Job:
     skip: bool
 
 
-class Store(Reads, Embeddings, Projection, Access):
+class Store(Reads, Embeddings, Projection, Access, Learning):
     def __init__(self, url: str, workspace: str):
         if not workspace.strip():
             raise Invalid("missing workspace")

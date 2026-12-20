@@ -42,6 +42,39 @@ or MCP `blackbox_recall`. Use `Client.get` or `blackbox_get` for evidence.
 Omit `graph` for structured results without the Turtle serialization. Use
 learning separately from text, vector and ontology profile searches.
 
+### Learn conditions from the latest episode
+
+Call `store.learn` after the final submission of each episode from a trusted
+writer. Use a local Ollama server with a model that supports structured JSON.
+The configured model receives observed inputs, action names, outcomes and
+event IDs from the selected scope. Only include data approved for that model.
+
+```python
+import httpx
+from blackbox_memory.ollama import OllamaGenerator
+
+with httpx.Client(base_url="http://127.0.0.1:11434", timeout=120, trust_env=False) as client:
+    model = "qwen3:4b-instruct-2507-q4_K_M"
+    generate = OllamaGenerator(client, model)
+    plans = store.learn("alex", workflow="settlement", version="1",
+                        model=model, generate=generate)
+
+page = reader.recall("alex", learning={
+    "workflow": "settlement", "version": "1",
+    "inputs": {"region": "west", "receipt": "R44"},
+    "graph": True,
+})
+for item in page["items"]:
+    print(item["summary"], item["confirmed"], item["counterexamples"])
+```
+
+The model can abstain. An empty page means no applicable proposal was found.
+For another structured generation client, pass a callable that accepts an
+instruction, a JSON data object and an output JSON schema, and returns a
+parsed JSON object. Inference runs outside database transactions. Serialize
+writes and learning per workspace for a stable cutoff. Retrying the latest
+episode skips proposals already recorded for its source events.
+
 ## Run the example
 
 You need Python 3.12+, [uv](https://docs.astral.sh/uv/) and the [Blackbox CLI](../README.md). Start a local instance with `blackbox up` in a separate terminal, or use your existing local instance on port 4318. From this directory run the following in one shell. The database lives under your home directory. Use fresh demo credentials.

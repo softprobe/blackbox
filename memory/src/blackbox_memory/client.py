@@ -95,7 +95,8 @@ class Client:
         learning: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Search memory. For execution feedback pass learning with workflow, version,
-        inputs, projection (field to value or present), and optional graph=true.
+        and inputs. Omit projection to retrieve learned conditions, or supply
+        field-to-value/present comparisons for fixed grouping. Use graph=true for RDF.
         Read evidence IDs with blackbox_get. A hypothesis never authorizes an action."""
         return self._read(
             "POST",
