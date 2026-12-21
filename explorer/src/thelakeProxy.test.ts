@@ -19,17 +19,10 @@ function error(message: string, status = 400): Response {
 }
 
 describe("thelakeProxy paths", () => {
-  it("maps both canonical /v1/* or /api/* and legacy /api/thelake/* paths", () => {
-    expect(isThelakeProxyPath("/api/thelake/v1/llm/sessions/search")).toBe(true);
+  it("maps canonical telemetry and Tempo paths", () => {
     expect(isThelakeProxyPath("/v1/sessions/search")).toBe(true);
     expect(isThelakeProxyPath("/api/search")).toBe(true);
     expect(isThelakeProxyPath("/api/v2/traces/abc")).toBe(true);
-    expect(thelakeUpstreamPath("/api/thelake/v1/llm/sessions/search")).toBe(
-      "/v1/sessions/search",
-    );
-    expect(thelakeUpstreamPath("/api/thelake/v1/sessions/search")).toBe(
-      "/v1/sessions/search",
-    );
     expect(thelakeUpstreamPath("/v1/sessions/search")).toBe("/v1/sessions/search");
     expect(thelakeUpstreamPath("/api/search")).toBe("/api/search");
     expect(thelakeUpstreamPath("/api/v2/traces/abc")).toBe("/api/v2/traces/abc");
@@ -44,7 +37,7 @@ describe("forwardThelakeRoute", () => {
 
   it("does not allow a capture identity header on ingest preflight", async () => {
     const response = await forwardThelakeRoute(
-      new Request("https://explorer.test/api/thelake/v1/traces", {
+      new Request("https://explorer.test/v1/traces", {
         method: "OPTIONS",
         headers: { Origin: "http://127.0.0.1:5173" },
       }),
@@ -78,7 +71,7 @@ describe("forwardThelakeRoute", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const res = await forwardThelakeRoute(
-      new Request("https://explorer.test/api/thelake/v1/traces", {
+      new Request("https://explorer.test/v1/traces", {
         method: "POST",
         headers: {
           [ASSERTION_HEADER]: assertion,
@@ -104,7 +97,7 @@ describe("forwardThelakeRoute", () => {
       DEV_ASSERTION_SECRET,
     );
     const response = await forwardThelakeRoute(
-      new Request("https://explorer.test/api/thelake/v1/traces", {
+      new Request("https://explorer.test/v1/traces", {
         method: "POST",
         headers: { [ASSERTION_HEADER]: assertion, "X-Softprobe-Capture-ID": "legacy" },
         body: "{}",
@@ -117,7 +110,7 @@ describe("forwardThelakeRoute", () => {
 
   it("rejects missing assertion", async () => {
     const res = await forwardThelakeRoute(
-      new Request("https://explorer.test/api/thelake/v1/llm/sessions/search", { method: "POST" }),
+      new Request("https://explorer.test/v1/sessions/search", { method: "POST" }),
       { DEV_FIXTURES: "true" },
       { json, error },
     );
@@ -130,7 +123,7 @@ describe("forwardThelakeRoute", () => {
       DEV_ASSERTION_SECRET,
     );
     const res = await forwardThelakeRoute(
-      new Request("https://explorer.test/api/thelake/v1/llm/sessions/search", {
+      new Request("https://explorer.test/v1/sessions/search", {
         method: "POST",
         headers: { [ASSERTION_HEADER]: assertion },
       }),
@@ -164,7 +157,7 @@ describe("forwardThelakeRoute", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const res = await forwardThelakeRoute(
-      new Request("https://explorer.test/api/thelake/v1/llm/sessions/search", {
+      new Request("https://explorer.test/v1/sessions/search", {
         method: "POST",
         headers: {
           [ASSERTION_HEADER]: assertion,
@@ -203,7 +196,7 @@ describe("forwardThelakeRoute", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const res = await forwardThelakeRoute(
-      new Request("https://explorer.test/api/thelake/v1/llm/sessions/sess_read_01", {
+      new Request("https://explorer.test/v1/sessions/sess_read_01", {
         method: "GET",
         headers: { Authorization: `Bearer ${readKey}` },
       }),
@@ -249,7 +242,7 @@ describe("forwardThelakeRoute", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const pending = forwardThelakeRoute(
-      new Request("https://explorer.test/api/thelake/api/search?q=%7B+status+%3D+error+%7D", {
+      new Request("https://explorer.test/api/search?q=%7B+status+%3D+error+%7D", {
         method: "GET",
         headers: {
           [ASSERTION_HEADER]: assertion,
@@ -297,7 +290,7 @@ describe("forwardThelakeRoute", () => {
 
     await expect(
       forwardThelakeRoute(
-        new Request("https://explorer.test/api/thelake/api/search?q=%7B%7D", {
+        new Request("https://explorer.test/api/search?q=%7B%7D", {
           method: "GET",
           headers: { [ASSERTION_HEADER]: assertion },
         }),

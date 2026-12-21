@@ -103,7 +103,7 @@ pub fn resolve_otlp_endpoint(
     {
         return Ok("http://127.0.0.1:4318".to_string());
     }
-    Ok(normalized.to_string())
+    Ok(crate::gateway::config::otlp_origin_for_app(normalized).to_string())
 }
 
 fn command_basename(program: &str) -> &str {
@@ -583,6 +583,27 @@ mod tests {
             resolve_otlp_endpoint(Some("http://127.0.0.1:14318/"), &cloud).expect("override"),
             "http://127.0.0.1:14318"
         );
+    }
+
+    #[test]
+    fn resolves_the_ingest_origin_from_each_managed_app_origin() {
+        for (app, ingest) in [
+            (
+                "https://blackbox.softprobe.ai",
+                "https://blackbox-ingest.softprobe.ai",
+            ),
+            (
+                "https://blackbox-staging.softprobe.ai/",
+                "https://blackbox-ingest-staging.softprobe.ai",
+            ),
+        ] {
+            let target = ClientTarget {
+                profile_name: "managed".to_string(),
+                url: app.to_string(),
+                token: None,
+            };
+            assert_eq!(resolve_otlp_endpoint(None, &target).unwrap(), ingest);
+        }
     }
 
     #[test]

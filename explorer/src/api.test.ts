@@ -103,8 +103,9 @@ describe("searchSpans —— onPage 与结果都去重（线上每 span 3 份副
       ],
     });
     const res = await searchSpans(CFG, F, undefined, undefined, 3);
-    expect(calls.filter((c) => c.url.includes("/v1/spans/search"))).toHaveLength(3);
-    expect(calls.every((c) => !c.url.includes("/api/thelake"))).toBe(true);
+    expect(calls.map((c) => new URL(c.url, "https://blackbox.example").pathname)).toEqual(
+      Array(3).fill("/v1/spans/search"),
+    );
     expect(res.items).toHaveLength(3);
     expect(res.truncated).toBe(true);
   });
@@ -132,8 +133,7 @@ describe("searchSessionsByAgentName —— connection check uses agent_name only
     const items = await searchSessionsByAgentName(CFG, "TheNewAgent");
     expect(items).toEqual([serverRow]);
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.url).toContain("/v1/sessions/search");
-    expect(calls[0]!.url).not.toContain("/api/thelake");
+    expect(new URL(calls[0]!.url, "https://blackbox.example").pathname).toBe("/v1/sessions/search");
     expect(calls[0]!.body).toMatchObject({ agent_name: "TheNewAgent", limit: 1 });
     expect(calls.some((c) => c.url.includes("/spans/search"))).toBe(false);
   });
@@ -406,7 +406,7 @@ describe("annotation scores (019)", () => {
     expect(calls[0]!.url).toBe("/v1/score-configs");
   });
 
-  it("createScoreConfig POSTs canonical /v1/score-configs (not legacy /v1/llm/score-configs)", async () => {
+  it("createScoreConfig POSTs canonical /v1/score-configs", async () => {
     const { createScoreConfig } = await import("./api");
     const payload = {
       config_id: "cfg-custom-1",
@@ -425,9 +425,7 @@ describe("annotation scores (019)", () => {
     const created = await createScoreConfig(CFG, payload);
     expect(created.config_id).toBe("cfg-custom-1");
     expect(calls[0]!.method).toBe("POST");
-    expect(calls[0]!.url).toContain("/v1/score-configs");
-    expect(calls[0]!.url).not.toContain("/v1/llm/");
-    expect(calls[0]!.url).not.toContain("/api/thelake");
+    expect(new URL(calls[0]!.url, "https://blackbox.example").pathname).toBe("/v1/score-configs");
     expect(calls[0]!.body).toMatchObject({ config_id: "cfg-custom-1", name: "refund_compliance" });
   });
 

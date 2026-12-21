@@ -84,11 +84,11 @@ describe("analytics hostname & measurement ID gating", () => {
     _resetAnalyticsForTests();
   });
 
-  it("enables GA4 only on explorer.softprobe.ai", () => {
+  it("enables GA4 only on blackbox.softprobe.ai", () => {
     expect(resolveAnalyticsMeasurementId({ hostname: HOSTED_PRODUCTION_HOSTNAME })).toBe(
       DEFAULT_GA_MEASUREMENT_ID,
     );
-    expect(resolveAnalyticsMeasurementId({ hostname: "explorer-staging.softprobe.ai" })).toBeNull();
+    expect(resolveAnalyticsMeasurementId({ hostname: "blackbox-staging.softprobe.ai" })).toBeNull();
     expect(resolveAnalyticsMeasurementId({ hostname: "localhost" })).toBeNull();
     expect(resolveAnalyticsMeasurementId({ hostname: "127.0.0.1" })).toBeNull();
     expect(resolveAnalyticsMeasurementId({ hostname: "blackbox.internal.corp" })).toBeNull();
@@ -111,7 +111,7 @@ describe("analytics hostname & measurement ID gating", () => {
   });
 
   it("never injects scripts or pushes dataLayer events off hosted production", () => {
-    const { win, appendedScripts } = createFakeWindow("explorer-staging.softprobe.ai");
+    const { win, appendedScripts } = createFakeWindow("blackbox-staging.softprobe.ai");
     expect(initAnalytics({ win })).toBe(false);
     expect(trackWorkspaceCreated({ win })).toBe(false);
     expect(appendedScripts).toHaveLength(0);

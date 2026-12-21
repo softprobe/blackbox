@@ -185,7 +185,7 @@ async fn blackbox_up_runs_without_postgres_serves_explorer_and_cli_queries() {
     assert_eq!(js_resp.status(), reqwest::StatusCode::OK);
     let js_body = js_resp.text().await.expect("js text");
     assert!(
-        !js_body.contains("/api/thelake/"),
+        js_body.contains("/v1/sessions/search"),
         "embedded Explorer JS must use canonical same-origin routes"
     );
 

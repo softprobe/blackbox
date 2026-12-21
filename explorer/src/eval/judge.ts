@@ -164,7 +164,7 @@ export function evaluateTrajectory(
 
     const factId = `score-${trajectory.sessionId}-${det.rule.id}-${Date.now().toString().slice(-4)}`;
 
-    // Score fact for Thelake POST /v1/llm/scores
+    // Score fact for Thelake POST /v1/scores
     scoreFacts.push({
       score_id: factId,
       name: "policy_compliance",

@@ -323,20 +323,16 @@ export type ExplorerConfig = {
 const PRESETS_KEY = "softprobe.explorer.presets.v1";
 const CONFIG_KEY = "softprobe.explorer.config.v1";
 
-const PROD_THELAKE_URL = "https://thelake.softprobe.ai";
+const MANAGED_APP_ORIGIN = "https://blackbox.softprobe.ai";
 function defaultConfig(): ExplorerConfig {
-  // Lake traffic goes directly to same-origin canonical `/v1/...` or `/api/...` routes.
-  if (import.meta.env.DEV) {
-    return { baseUrl: "", softprobeApiKey: "" };
-  }
-  return { baseUrl: PROD_THELAKE_URL, softprobeApiKey: "" };
+  return { baseUrl: "", softprobeApiKey: "" };
 }
 
 /** Use the Vite proxy when developing against the bundled Blackbox API. */
 export function shouldUseViteProxy(baseUrl: string): boolean {
   const base = (baseUrl || "").replace(/\/$/, "");
   if (!base) return true;
-  if (base === PROD_THELAKE_URL) return true;
+  if (base === MANAGED_APP_ORIGIN) return true;
   return /^https?:\/\/(127\.0\.0\.1|localhost)(:8091)?$/i.test(base);
 }
 

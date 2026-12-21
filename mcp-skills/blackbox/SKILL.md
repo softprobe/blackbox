@@ -1,12 +1,14 @@
 ---
 name: blackbox
-description: Investigate Softprobe Blackbox sessions, OpenTelemetry traces, spans, and logs in Explorer, and manage Workspace Ingestion Keys via hosted MCP at https://explorer.softprobe.ai/mcp. Use when debugging agent runs, tool errors, LLM generations, trace latency, managing Lisa instances, or bootstrapping telemetry and ingestion keys.
+description: Investigate Softprobe Blackbox sessions, OpenTelemetry traces, spans, and logs in Explorer, and manage Workspace Ingestion Keys via hosted MCP at https://blackbox.softprobe.ai/mcp. Use when debugging agent runs, tool errors, LLM generations, trace latency, managing Lisa instances, or bootstrapping telemetry and ingestion keys.
 when_to_use: Softprobe Blackbox, Explorer sessions, traces, spans, logs, TraceQL, ingestion key, bootstrap project, blackbox MCP, coding agent trajectory capture, lisa
 ---
 
 # Softprobe Blackbox
 
-Query recorded sessions, OpenTelemetry traces, spans, and correlated logs in [Softprobe Explorer](https://explorer.softprobe.ai), manage Workspace Ingestion Keys and Lisa instances, and inspect observed services and `agent.name` agents via `https://explorer.softprobe.ai/mcp` (server `blackbox`).
+Query recorded sessions, OpenTelemetry traces, spans, and correlated logs in [Softprobe Explorer](https://blackbox.softprobe.ai), manage Workspace Ingestion Keys and Lisa instances, and inspect observed services and `agent.name` agents via `https://blackbox.softprobe.ai/mcp` (server `blackbox`).
+
+For staging, use `https://blackbox-staging.softprobe.ai/mcp` (server `blackbox-staging`). Link sessions on the Explorer origin for the selected environment.
 
 If `blackbox` tools are unavailable, tell the user to add the server in their client and complete browser OAuth on first use. Never ask for a JWT or bearer token. For Playwright or mobile tests, use [ui-testing](../ui-testing/SKILL.md).
 
@@ -38,10 +40,10 @@ For full parameter schemas, defaults, and enum values, read [references/mcp-tool
 1. If workspace selection is required, call `list_workspaces` then `select_workspace`.
 2. Start from the narrowest identifier available (`session_id`, `trace_id`, or `span_id`), or bound the query with `search_sessions` / `search_traces` in a UTC ISO-8601 window.
 3. For a failing session, call `get_session` and `get_session_spans`, then check `logs_by_session` or `get_trace` for root-cause errors.
-4. Cite exact `session_id`, `trace_id`, and `span_id` values in findings, and link sessions as `https://explorer.softprobe.ai?session=<session_id>`.
+4. Cite exact `session_id`, `trace_id`, and `span_id` values in findings, and link sessions as `https://blackbox.softprobe.ai?session=<session_id>`.
 
 ## Guardrails and onboarding
 
 - Treat `create_ingestion_key`, `get_ingestion_key`, `rotate_ingestion_key`, and `bootstrap_project` outputs as sensitive credentials; only call them when the user asks to bootstrap telemetry, enable trajectory capture, or manage a key.
-- Never call `https://thelake.softprobe.ai` directly with a user token, and never send `X-Softprobe-Assertion`.
+- Use the MCP connection for workspace operations. Send telemetry to the separate ingest origin with the Workspace Ingestion Key and keep internal assertions server-side.
 - Only read [references/trajectory-capture.md](references/trajectory-capture.md) when the user asks to capture their coding agent's own trajectory (Codex, Cursor, Claude Code, or OpenCode) into Explorer.

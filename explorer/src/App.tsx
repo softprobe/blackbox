@@ -162,7 +162,7 @@ type UiError = {
  *
  *  它是给开发者看的技术信息：要能直接搜索、直接贴进 issue 或发给后端，
  *  也要和「请求详情」里的 METHOD / path / status 原文保持同一种语言 ——
- *  半中半英的 "POST /v1/llm/sessions/search · 504 网关超时" 两头不讨好。 */
+ *  半中半英的 "POST /v1/sessions/search · 504 网关超时" 两头不讨好。 */
 const tErr: T = (key, vars) => translate("en", key, vars);
 
 function toUiError(err: unknown): UiError {

@@ -2074,7 +2074,7 @@ mod tests {
         assert!(is_loopback_host("127.0.0.1:3000"));
         assert!(is_loopback_host("localhost:8090"));
         assert!(is_loopback_host("[::1]:3000"));
-        assert!(!is_loopback_host("explorer.softprobe.ai"));
+        assert!(!is_loopback_host("blackbox.softprobe.ai"));
         assert!(!is_loopback_host("10.0.0.5:3000"));
     }
 

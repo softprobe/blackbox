@@ -115,7 +115,7 @@ describe("invitation delivery", () => {
       };
       expect(payload.from.address).toBe("invite@flightrecorder.dev");
       expect(payload.to).toEqual([{ address: "invitee@example.com" }]);
-      expect(payload.html).toContain("https://explorer-staging.softprobe.ai/invite/");
+      expect(payload.html).toContain("https://blackbox-staging.softprobe.ai/invite/");
       expect(payload.html).toContain("&lt;Northstar&gt;");
       return new Response("{}", { status: 200 });
     });
@@ -127,7 +127,7 @@ describe("invitation delivery", () => {
         EMAILENGINE_API_TOKEN: "ee-token",
         EMAILENGINE_ACCOUNT_ID: "invite",
         EMAILENGINE_FROM_EMAIL: "Softprobe <invite@flightrecorder.dev>",
-        EXPLORER_PUBLIC_URL: "https://explorer-staging.softprobe.ai",
+        EXPLORER_PUBLIC_URL: "https://blackbox-staging.softprobe.ai",
       },
       inviteInput,
     );
@@ -141,7 +141,7 @@ describe("invitation delivery", () => {
       const payload = JSON.parse(String(init?.body)) as { from: string; to: string[]; html: string; text: string };
       expect(payload.from).toBe("Softprobe <invites@notification.softprobe.ai>");
       expect(payload.to).toEqual(["invitee@example.com"]);
-      expect(payload.html).toContain("https://explorer-staging.softprobe.ai/invite/");
+      expect(payload.html).toContain("https://blackbox-staging.softprobe.ai/invite/");
       expect(payload.text).toContain("Northstar");
       return new Response("{}", { status: 200 });
     });
@@ -151,7 +151,7 @@ describe("invitation delivery", () => {
       {
         RESEND_API_KEY: "test-api-key",
         RESEND_FROM_EMAIL: "Softprobe <invites@notification.softprobe.ai>",
-        EXPLORER_PUBLIC_URL: "https://explorer-staging.softprobe.ai",
+        EXPLORER_PUBLIC_URL: "https://blackbox-staging.softprobe.ai",
       },
       inviteInput,
     );
@@ -163,7 +163,7 @@ describe("invitation delivery", () => {
         INVITE_EMAIL_PROVIDER: "resend",
         RESEND_API_KEY: "test-api-key",
         RESEND_FROM_EMAIL: "Softprobe <invites@notification.softprobe.ai>",
-        EXPLORER_PUBLIC_URL: "https://explorer-staging.softprobe.ai",
+        EXPLORER_PUBLIC_URL: "https://blackbox-staging.softprobe.ai",
       },
       inviteInput,
     );
@@ -183,13 +183,13 @@ describe("invitation delivery", () => {
     const token = "secretInviteToken_0123456789-ABCDEFGHIJKLMNO";
     const raw = JSON.stringify({
       text: `Join at http://localhost:5179/invite/${token} or encoded http%3A%2F%2Flocalhost%3A5179%2Finvite%2F${token}`,
-      html: `<a href="https://explorer.softprobe.ai/invite/${token}">Join</a>`,
+      html: `<a href="https://blackbox.softprobe.ai/invite/${token}">Join</a>`,
     });
     const scrubbed = redactInviteBodyForTelemetry(raw);
     expect(scrubbed).not.toContain(token);
     expect(scrubbed).toContain("http://localhost:5179/invite/[REDACTED]");
     expect(scrubbed).toContain("%2Finvite%2F[REDACTED]");
-    expect(scrubbed).toContain("https://explorer.softprobe.ai/invite/[REDACTED]");
+    expect(scrubbed).toContain("https://blackbox.softprobe.ai/invite/[REDACTED]");
   });
 
   it("emits redacted softprobe.http.body.capture diagnostics on EmailEngine and Resend without leaking tokens or credentials", async () => {

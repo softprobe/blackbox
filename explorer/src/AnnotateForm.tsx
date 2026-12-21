@@ -1,12 +1,12 @@
 /**
  * Span-level Annotate panel (019): pick a score config, enter a typed value,
- * POST /v1/llm/scores with source=annotation.
+ * POST /v1/scores with source=annotation.
  *
  * Kept separate from ScoreButtons (quick human_verdict): configs are the
  * schema source of truth; human_verdict is a fixed categorical shortcut that
  * still goes through createScore via createVerdict.
  *
- * Requires thelake GET /v1/llm/score-configs (feat/019-score-configs).
+ * Requires thelake GET /v1/score-configs (feat/019-score-configs).
  */
 
 import { useEffect, useState, type FormEvent } from "react";

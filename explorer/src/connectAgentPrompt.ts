@@ -9,7 +9,7 @@ export const OPENCODE_CONFIG_DOCS_URL = "https://opencode.ai/docs/config/";
 export const OPENCODE_PLUGINS_DOCS_URL = "https://opencode.ai/docs/plugins/";
 
 /** Public ingest base — Explorer Worker gateway (not thelake directly). */
-export const EXPLORER_THELAKE_BASE_URL = "https://explorer.softprobe.ai/api/thelake";
+export const EXPLORER_THELAKE_BASE_URL = "https://blackbox-ingest.softprobe.ai";
 
 export type AgentFramework = "opencode" | "langchain";
 

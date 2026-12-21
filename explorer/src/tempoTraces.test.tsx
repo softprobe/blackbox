@@ -589,7 +589,6 @@ describe("Onboarding trace fallback and Tempo queries", () => {
       expect(seenUrls[0]).toBe(
         "/api/search/tags?start=1794174120&end=1794778920",
       );
-      expect(seenUrls[0]).not.toContain("/api/thelake");
       expect(seenSignals[0]).toBe(ac.signal);
 
       const legacyAc = new AbortController();
