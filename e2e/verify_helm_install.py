@@ -17,6 +17,7 @@ import httpx
 from playwright.sync_api import expect, sync_playwright
 
 from clients import McpClient, TheLakeClient, extract_spans_payload
+from invariants import LEGACY_HTTP_BODY_ATTRIBUTES, canonical_http_event_body
 
 
 @contextmanager
@@ -65,10 +66,12 @@ def otlp_span(trace_id: str, span_id: str, session_id: str, payload: str) -> dic
 
 def verify_read(http: httpx.Client, reader: str, trace_id: str, span_id: str, session_id: str, payload: str) -> None:
     def matches(span: dict) -> bool:
+        attrs = span.get("attributes") or {}
         return (
             span.get("trace_id") == trace_id
             and span.get("span_id") == span_id
-            and span["attributes"].get("http.response.body.content") == payload
+            and canonical_http_event_body(span, "response") == payload
+            and not (set(attrs) & LEGACY_HTTP_BODY_ATTRIBUTES)
         )
 
     lake = TheLakeClient(reader, "", client=http)

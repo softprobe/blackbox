@@ -164,6 +164,32 @@ def verify_capture_session_spans(
     return errors
 
 
+LEGACY_HTTP_BODY_ATTRIBUTES: frozenset[str] = frozenset({
+    "http.request.body",
+    "http.request.body.content",
+    "http.request_body",
+    "sp.http.request.body",
+    "http.response.body",
+    "http.response.body.content",
+    "http.response_body",
+    "sp.http.response.body",
+})
+
+
+def canonical_http_event_body(span: Mapping[str, Any], direction: str) -> str | None:
+    """Return the canonical `softprobe.telemetry.v1` HTTP Span Event body for `request`/`response`."""
+    event_name = f"http.{direction}"
+    body_key = f"http.{direction}.body"
+    for event in span.get("events") or ():
+        if not isinstance(event, Mapping) or event.get("name") != event_name:
+            continue
+        ev_attrs = event.get("attributes") or {}
+        if isinstance(ev_attrs, Mapping) and body_key in ev_attrs:
+            val = ev_attrs[body_key]
+            return val if isinstance(val, str) else str(val)
+    return None
+
+
 def verify_trace_detail_payload(
     detail_spans: Sequence[Mapping[str, Any]],
     session_id: str,
@@ -238,8 +264,8 @@ def verify_trace_detail_payload(
         errors.append("Missing softprobe.http.body.capture span")
     else:
         attrs = body_span.get("attributes") or {}
-        req_body = str(attrs.get("http.request.body.content") or "")
-        res_body = str(attrs.get("http.response.body.content") or "")
+        req_body = canonical_http_event_body(body_span, "request") or ""
+        res_body = canonical_http_event_body(body_span, "response") or ""
         sid = attrs.get("session.id") or attrs.get("sp.session.id") or body_span.get("session_id")
         if sid and sid != session_id:
             errors.append(f"Body capture session_id={sid}, expected {session_id}")
@@ -255,6 +281,11 @@ def verify_trace_detail_payload(
         leaked = sorted(k for k in forbidden_attrs if k in attrs)
         if leaked:
             errors.append(f"Span {span.get('name')!r} leaked capture attributes: {leaked}")
+        leaked_bodies = sorted(k for k in LEGACY_HTTP_BODY_ATTRIBUTES if k in attrs)
+        if leaked_bodies:
+            errors.append(
+                f"Span {span.get('name')!r} leaked HTTP body attributes into span.attributes: {leaked_bodies}"
+            )
 
     return errors
 

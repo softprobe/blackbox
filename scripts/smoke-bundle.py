@@ -116,6 +116,30 @@ def ingest_span(otlp_port, trace_id, span_id, bodies):
     assert result.get("ingested_count") == 1, f"OTLP did not acknowledge one span: {result!r}"
 
 
+LEGACY_HTTP_BODY_ATTRIBUTES = frozenset({
+    "http.request.body",
+    "http.request.body.content",
+    "http.request_body",
+    "sp.http.request.body",
+    "http.response.body",
+    "http.response.body.content",
+    "http.response_body",
+    "sp.http.response.body",
+})
+
+
+def canonical_event_body(span, direction):
+    event_name = f"http.{direction}"
+    body_key = f"http.{direction}.body"
+    for event in span.get("events") or ():
+        if event.get("name") != event_name:
+            continue
+        attrs = event.get("attributes") or {}
+        if body_key in attrs:
+            return attrs[body_key]
+    return None
+
+
 def verify_trace(base, trace_id, span_id, window, bodies):
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
@@ -132,9 +156,20 @@ def verify_trace(base, trace_id, span_id, window, bodies):
 
     matching = [span for span in trace["spans"] if span["span_id"] == span_id]
     assert len(matching) == 1, "Trace query did not return the unique ingested span"
-    attributes = matching[0]["attributes"]
-    for key, value in bodies.items():
-        assert attributes.get(key) == value, f"Trace query lost the payload in {key}"
+    span = matching[0]
+    attributes = span.get("attributes") or {}
+    leaked = sorted(LEGACY_HTTP_BODY_ATTRIBUTES.intersection(attributes))
+    assert not leaked, f"Trace query leaked HTTP body attributes into span.attributes: {leaked}"
+    expected_by_direction = {
+        "request": bodies["http.request.body.content"],
+        "response": bodies["http.response.body.content"],
+    }
+    for direction, expected in expected_by_direction.items():
+        actual = canonical_event_body(span, direction)
+        assert actual == expected, (
+            f"Trace query lost the canonical http.{direction} Event payload: "
+            f"expected {expected!r}, got {actual!r}"
+        )
 
 
 def main(archive):
