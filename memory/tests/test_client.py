@@ -136,6 +136,17 @@ class MemoryTools(unittest.IsolatedAsyncioTestCase):
                     ("history", {"session_id": "s"}),
                     ("get", {"record_id": "e"}),
                     ("recall", {"query": "airport", "task_id": "trip"}),
+                    (
+                        "recall",
+                        {
+                            "learning": {
+                                "workflow": "refund",
+                                "version": "2",
+                                "inputs": {"receipt": True},
+                                "projection": {"receipt": "present"},
+                            }
+                        },
+                    ),
                 ]:
                     args["user_id"] = "p"
                     result = await session.call_tool(f"blackbox_{name}", args)

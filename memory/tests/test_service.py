@@ -84,6 +84,69 @@ def gateway(path, upstream):
     )
 
 
+def test_observed_action_round_trips_through_recall_and_get(config):
+    payload = message()
+    record = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]
+    record["eventName"] = "action.observed"
+
+    def attributes(**values):
+        return {
+            "kvlistValue": {
+                "values": [{"key": k, "value": v} for k, v in values.items()]
+            }
+        }
+
+    record["attributes"].append(
+        {
+            "key": "feedback",
+            "value": attributes(
+                workflow={"stringValue": "purchase"},
+                version={"stringValue": "1"},
+                action={"stringValue": "approve"},
+                accepted={"boolValue": False},
+                inputs=attributes(region={"stringValue": "east"}),
+            ),
+        }
+    )
+    learning = dict(
+        workflow="purchase",
+        version="1",
+        inputs={"region": "east"},
+        projection={"region": "value"},
+        graph=True,
+    )
+    with gateway(config, lambda _: httpx.Response(200, json={})) as client:
+        assert client.post("/v1/logs", headers=WRITE, json=payload).status_code == 200
+        response = client.post(
+            "/v1/memory/recall",
+            headers=READ,
+            json={"user_id": "u", "learning": learning},
+        )
+        assert response.status_code == 200
+        page = response.json()
+        assert page["graph"]
+        (item,) = page["items"]
+        assert item["summary"]["last_outcome"] == "rejected"
+        source = client.get(f"/v1/records/{item['id']}?user_id=u", headers=READ).json()
+        assert source["attributes"]["feedback"]["accepted"] is False
+        assert source["attributes"]["feedback"]["inputs"] == learning["inputs"]
+        from blackbox_memory.storage.learning import LearningTools
+
+        tools = LearningTools(client.app.state.runtime.store, "u", "purchase", "1")
+        tools.remember("event1", ["value:region"], "check region", page["commit"])
+    del learning["projection"]
+    with gateway(config, lambda _: httpx.Response(200, json={})) as client:
+        page = client.post(
+            "/v1/memory/recall",
+            headers=READ,
+            json={"user_id": "u", "learning": learning},
+        ).json()
+        (item,) = page["items"]
+        assert item["evidence"] == ["event1"]
+        assert item["summary"]["prediction"] == "rejected"
+        assert item["summary"]["when"] == {"value:region": "east"}
+
+
 def test_only_verified_acceptance(config):
     calls = []
 

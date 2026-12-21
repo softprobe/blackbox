@@ -16,6 +16,45 @@ ruff check benchmarks
 ruff format --check benchmarks
 ```
 
+## Replay saved execution feedback
+
+The [learning protocol](../../docs/memory-learning.md) uses two private
+24-episode streams. Keep the input archive, tool transcripts and databases
+outside Git. Run the skill using a signed-in Codex CLI and the MCP extra.
+The three historical controls use Blackbox revision
+`2b7a5d97e6103c3c42ef56ff531a7a174a1ae8e1` including its original induction
+prompts. Score the same archive and projection for all four arms.
+
+From `memory/`, install `.[mcp]` alongside the benchmark requirements, sign
+in to the Codex CLI with ChatGPT, and cache the MiniLM cross-encoder named
+in `benchmarks/learning.py` for offline use. Supply the path to the reviewed
+`SKILL.md` in `softprobe/dev/.agents/skills/blackbox-learning`. Only run the
+benchmark with a trusted skill and checkout. These commands use plan quota.
+
+```sh
+work="$(mktemp -d)"
+study=/path/to/blackbox-feedback-study.zip
+skill=/path/to/dev/.agents/skills/blackbox-learning/SKILL.md
+python -m benchmarks learning --data "$study" --output "$work/skill" --skill "$skill" > "$work/skill.json"
+
+# Keep the retired internal learner out of the installed service.
+mkdir "$work/previous"
+git archive 2b7a5d97e6103c3c42ef56ff531a7a174a1ae8e1:memory/src | tar -x -C "$work/previous"
+PYTHONPATH="$work/previous" python -m benchmarks learning --data "$study" --output "$work/controls" --controls > "$work/controls.json"
+```
+
+Each distinct control prompt and each skill submission starts a clean
+GPT-6 Luna session at medium effort. Identical control requests share an
+answer within a stream. The CLI
+runs without user configuration or shell tools. Only the skill gets the local
+MCP server. The decision session has a cumulative 2,400-byte evidence budget.
+The writer sees committed IDs after the episode and can inspect the scoped
+journal. Store local output securely. It includes private source data.
+Use `benchmarks.learning.compare` on the ordered rows for each pair.
+The model can vary between runs.
+
+## Run hosted benchmarks
+
 Live runs send synthetic or public conversations to Vertex AI and incur charges. Configure Application Default Credentials and set `GOOGLE_CLOUD_PROJECT` in each terminal. Grant model access in `us-central1` and, for Gemini 3.8 Flash, the global endpoint.
 
 ## Run a comparison

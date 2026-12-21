@@ -92,8 +92,12 @@ class Client:
         types: list[str] | None = None,
         vector: list[float] | None = None,
         space: str | None = None,
+        learning: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Search a user's memory, optionally scoped to a task, profile and point in time."""
+        """Search memory. For execution feedback pass learning with workflow, version,
+        and inputs. Omit projection to retrieve learned conditions, or supply
+        field-to-value/present comparisons for fixed grouping. Use graph=true for RDF.
+        Read evidence IDs with blackbox_get. A hypothesis never authorizes an action."""
         return self._read(
             "POST",
             "/v1/memory/recall",
@@ -109,6 +113,7 @@ class Client:
             types=types,
             vector=vector,
             space=space,
+            learning=learning,
         )
 
     def get(

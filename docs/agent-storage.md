@@ -441,6 +441,11 @@ On restart, [load a trusted snapshot](https://github.com/facebookresearch/faiss/
 
 Framework adapters translate native lifecycle operations. An [OpenAI session](https://openai.github.io/openai-agents-python/ref/memory/session/) needs ordered reads, batch append, pop and clear. A [LangGraph store and checkpointer](https://docs.langchain.com/oss/python/langgraph/persistence) handle different state and recovery contracts. For example, an OpenAI session may supply `e1` and a LangGraph application may supply `e2`. With the same authorized traveler and workspace, both can recall the trip exception through MCP. Each framework retains its own recovery state. Test retries, interruption and restart against the native contract before advertising an adapter.
 
+## Learning from execution feedback
+
+See the [learning graph and replay protocol](memory-learning.md) for scoped
+outcomes, temporal validation, provenance and counterexamples.
+
 ## Benchmark plan
 
 Freeze the existing RDF message release and compare the event profile against that build, Mem0, Graphiti and Hindsight. Use fresh isolated stores, identical histories, models, budgets and the original judge. Reuse the travel profile as a regression control. Pass the public question date as the event query clock. Keep ranked candidates, calculation evidence, rendered reader input and answers locally. Publish only numeric outcomes and an audit of disputed grades. Separate a missed extraction, missing candidate, clipped evidence, incorrect calculation and reader error. The six diagnosed questions motivated the design and cannot estimate held-out generalization.

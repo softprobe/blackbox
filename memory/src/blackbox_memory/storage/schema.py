@@ -28,6 +28,17 @@ def num(name):
 
 
 streams = Table("am_stream", meta, key(), num("cursor"))
+lessons = Table(
+    "am_lesson",
+    meta,
+    key(),
+    key("scope"),
+    key("id"),
+    txt("seed"),
+    num("cutoff"),
+    txt("parent"),
+    C("plan", JSON, nullable=False),
+)
 events = Table(
     "am_event",
     meta,
