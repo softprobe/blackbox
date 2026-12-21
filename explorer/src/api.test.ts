@@ -406,7 +406,7 @@ describe("annotation scores (019)", () => {
     expect(calls[0]!.url).toBe("/v1/score-configs");
   });
 
-  it("createScoreConfig POSTs canonical /v1/score-configs (not legacy /v1/llm/score-configs)", async () => {
+  it("createScoreConfig POSTs canonical /v1/score-configs", async () => {
     const { createScoreConfig } = await import("./api");
     const payload = {
       config_id: "cfg-custom-1",

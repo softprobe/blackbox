@@ -411,9 +411,7 @@ function buildFixtureTempoTrace(traceId: string, v2: boolean) {
 
 /** Forward canonical telemetry and Tempo API paths. */
 export function thelakeUpstreamPath(pathname: string): string | null {
-  if (!isThelakeProxyPath(pathname)) return null;
-  const path = pathname.replace(/^\/v1\/llm(?=\/|$)/, "/v1");
-  return isAllowedUpstreamPath(path) ? path : null;
+  return isThelakeProxyPath(pathname) ? pathname : null;
 }
 
 export async function forwardThelakeRoute(
