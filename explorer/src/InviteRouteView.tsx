@@ -1,3 +1,4 @@
+import { currentExplorerPath } from "./blackboxAgentSetup";
 import { useEffect, useRef, useState } from "react";
 import { getSession, signOut } from "./auth/supabaseBrowser";
 import { acceptWorkspaceInvite } from "./auth/workspaces";
@@ -30,7 +31,7 @@ export function InviteRouteView({ token, onReady }: InviteRouteViewProps) {
       try {
         const workspace = await acceptWorkspaceInvite(token, session.access_token);
         if (cancelled) return;
-        window.history.replaceState({}, "", "/");
+        window.history.replaceState({}, "", currentExplorerPath());
         onReady(workspace);
       } catch (err) {
         if (cancelled) return;
@@ -73,7 +74,7 @@ export function InviteRouteView({ token, onReady }: InviteRouteViewProps) {
                   {t("auth.switchAccount")}
                 </button>
               ) : null}
-              <button type="button" className="btn ghost signup-secondary" onClick={() => { window.location.href = "/"; }}>
+              <button type="button" className="btn ghost signup-secondary" onClick={() => { window.location.href = currentExplorerPath(); }}>
                 {t("auth.backSoftprobe")}
               </button>
             </div>

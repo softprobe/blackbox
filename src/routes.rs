@@ -6,7 +6,7 @@ use crate::auth::{
     WorkspaceContext,
 };
 use crate::blackbox_mcp::{blackbox_mcp_oauth_routes, unified_mcp_routes, UnifiedMcpState};
-use crate::blackbox_ui::{blackbox_ui_spa_fallback, blackbox_ui_static_routes};
+use crate::blackbox_ui::{blackbox_ui_spa_fallback, blackbox_ui_static_routes, explorer_is_hosted};
 use crate::crypto::DEV_ASSERTION_SECRET;
 use crate::domain::{
     validate_record_id, validate_target_endpoint, PolicyKind, ReplayPlan, ReplayPlanConfig,
@@ -614,10 +614,11 @@ async fn blackbox_ui_or_extension_fallback(
 ) -> Response {
     let method = req.method().clone();
     let uri = req.uri().clone();
+    let hosted = explorer_is_hosted(&state.gateway);
     if let Some(resp) = extension_proxy_fallback(State(state), req).await {
         return resp;
     }
-    blackbox_ui_spa_fallback(method, uri).await
+    blackbox_ui_spa_fallback(method, uri, hosted).await
 }
 
 async fn prefer_extension_for_arex_middleware(

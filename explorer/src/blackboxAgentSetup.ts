@@ -64,8 +64,6 @@ export function blackboxFrameworkLabel(framework: BlackboxFramework): string {
 
 export const DEFAULT_EXPLORER_ORIGIN = "https://blackbox.softprobe.ai";
 export const STAGING_EXPLORER_ORIGIN = "https://blackbox-staging.softprobe.ai";
-const DEFAULT_INGEST_ORIGIN = "https://blackbox-ingest.softprobe.ai";
-const STAGING_INGEST_ORIGIN = "https://blackbox-ingest-staging.softprobe.ai";
 export const BLACKBOX_MCP_URL = `${DEFAULT_EXPLORER_ORIGIN}/mcp`;
 export const STAGING_BLACKBOX_MCP_URL = `${STAGING_EXPLORER_ORIGIN}/mcp`;
 
@@ -106,6 +104,10 @@ export function currentExplorerOrigin(): string {
     } catch {}
   }
   return DEFAULT_EXPLORER_ORIGIN;
+}
+
+export function currentExplorerPath(): string {
+  return isSelfHostedExplorerOrigin(currentExplorerOrigin()) ? "/" : "/explorer";
 }
 
 export function currentBlackboxMcpEnvironment(): BlackboxMcpEnvironment {
@@ -360,12 +362,6 @@ function resolveExplorerOrigin(explorerOrigin?: string): string {
   return trimmed || currentExplorerOrigin();
 }
 
-function resolveIngestOrigin(explorerOrigin: string): string {
-  if (explorerOrigin === STAGING_EXPLORER_ORIGIN) return STAGING_INGEST_ORIGIN;
-  if (explorerOrigin === DEFAULT_EXPLORER_ORIGIN) return DEFAULT_INGEST_ORIGIN;
-  return explorerOrigin;
-}
-
 function buildObiSetupSection(traceEndpoint: string): string[] {
   const obiInstallBlock = [
         "Install the official OpenTelemetry OBI v1.0.0 Linux binary in the backend container or host:",
@@ -479,8 +475,7 @@ function buildObiSetupSection(traceEndpoint: string): string[] {
 function buildMobileHostAgentPrompt(options: BlackboxSetupPromptOptions): string {
   const framework = blackboxFrameworkLabel(options.framework);
   const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
-  const exporterBase = resolveIngestOrigin(explorerOrigin);
-  const traceEndpoint = `${exporterBase}/v1/traces`;
+  const traceEndpoint = `${explorerOrigin}/v1/traces`;
   const mcpUrl = `${explorerOrigin}/mcp`;
   const mobilePlatform = options.mobilePlatform ?? "android";
 
@@ -498,7 +493,7 @@ function buildMobileHostAgentPrompt(options: BlackboxSetupPromptOptions): string
     `- **Environment**: \`${options.environment}\``,
     `- **App Integration**: ${framework}`,
     `- **Ingestion Key**: \`${options.ingestionKey ?? options.apiKey ?? ""}\``,
-    `- **OTLP HTTP Base URL**: \`${exporterBase}\``,
+    `- **OTLP HTTP Base URL**: \`${explorerOrigin}\``,
     `- **OTLP HTTP Trace Endpoint**: \`${traceEndpoint}\``,
     "",
     "**Ingestion Key rules**:",
@@ -525,7 +520,7 @@ function buildMobileHostAgentPrompt(options: BlackboxSetupPromptOptions): string
     `  platform: "${mobilePlatform}",`,
     "  sink: {",
     '    kind: "blackbox",',
-    `    endpoint: "${exporterBase}",`,
+    `    endpoint: "${explorerOrigin}",`,
     "    softprobeApiKey: process.env.SOFTPROBE_API_KEY,",
     "  },",
     "  correlation: {",
@@ -591,8 +586,7 @@ function buildMobileHostAgentPrompt(options: BlackboxSetupPromptOptions): string
 function buildMobileOtelSdkPrompt(options: BlackboxSetupPromptOptions): string {
   const framework = blackboxFrameworkLabel(options.framework);
   const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
-  const exporterBase = resolveIngestOrigin(explorerOrigin);
-  const traceEndpoint = `${exporterBase}/v1/traces`;
+  const traceEndpoint = `${explorerOrigin}/v1/traces`;
   const mcpUrl = `${explorerOrigin}/mcp`;
 
   const ingestionKey = options.ingestionKey ?? options.apiKey ?? "";
@@ -610,7 +604,7 @@ function buildMobileOtelSdkPrompt(options: BlackboxSetupPromptOptions): string {
     `- **Environment**: \`${options.environment}\``,
     `- **App Integration**: ${framework}`,
     `- **Ingestion Key**: \`${ingestionKey}\``,
-    `- **OTLP HTTP Base URL**: \`${exporterBase}\``,
+    `- **OTLP HTTP Base URL**: \`${explorerOrigin}\``,
     `- **OTLP HTTP Trace Endpoint**: \`${traceEndpoint}\``,
     "",
     "**Ingestion Key rules**:",
@@ -715,8 +709,7 @@ export function buildBlackboxMobileSetupPrompt(options: BlackboxMobileSetupPromp
 function buildPiSetupPrompt(options: BlackboxSetupPromptOptions): string {
   const framework = blackboxFrameworkLabel(options.framework);
   const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
-  const exporterBase = resolveIngestOrigin(explorerOrigin);
-  const traceEndpoint = `${exporterBase}/v1/traces`;
+  const traceEndpoint = `${explorerOrigin}/v1/traces`;
   const mcpUrl = `${explorerOrigin}/mcp`;
   const ingestionKey = options.ingestionKey ?? options.apiKey ?? "";
 
@@ -743,7 +736,7 @@ function buildPiSetupPrompt(options: BlackboxSetupPromptOptions): string {
     `- **Environment**: \`${options.environment}\``,
     `- **App Integration**: ${framework}`,
     `- **Ingestion Key**: \`${ingestionKey}\``,
-    `- **OTLP HTTP Base URL**: \`${exporterBase}\``,
+    `- **OTLP HTTP Base URL**: \`${explorerOrigin}\``,
     `- **OTLP HTTP Trace Endpoint**: \`${traceEndpoint}\``,
     "",
     "**Ingestion Key rules**:",
@@ -807,8 +800,7 @@ function frameworkInstructions(
   options: BlackboxSetupPromptOptions,
 ): string[] {
   const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
-  const exporterBase = resolveIngestOrigin(explorerOrigin);
-  const traceEndpoint = `${exporterBase}/v1/traces`;
+  const traceEndpoint = `${explorerOrigin}/v1/traces`;
   switch (framework) {
     case "web":
       return [
@@ -859,8 +851,7 @@ export function buildBlackboxSetupPrompt(options: BlackboxSetupPromptOptions): s
   }
   const framework = blackboxFrameworkLabel(options.framework);
   const explorerOrigin = resolveExplorerOrigin(options.explorerOrigin);
-  const exporterBase = resolveIngestOrigin(explorerOrigin);
-  const traceEndpoint = `${exporterBase}/v1/traces`;
+  const traceEndpoint = `${explorerOrigin}/v1/traces`;
   const mcpUrl = `${explorerOrigin}/mcp`;
   return [
     `Set up Softprobe Blackbox application session capture for "${options.agentName}" (${framework}, environment: \`${options.environment}\`).`,
@@ -876,7 +867,7 @@ export function buildBlackboxSetupPrompt(options: BlackboxSetupPromptOptions): s
     `- **Environment**: \`${options.environment}\``,
     `- **App Integration**: ${framework}`,
     `- **Ingestion Key**: \`${options.ingestionKey ?? options.apiKey ?? ""}\``,
-    `- **OTLP HTTP Base URL**: \`${exporterBase}\``,
+    `- **OTLP HTTP Base URL**: \`${explorerOrigin}\``,
     `- **OTLP HTTP Trace Endpoint**: \`${traceEndpoint}\``,
     "",
     "**Ingestion Key rules**:",
@@ -930,7 +921,7 @@ export function buildBlackboxSetupPrompt(options: BlackboxSetupPromptOptions): s
     '- Semantic UI actions & secret-slot redaction: `captureSemanticActions: true` records user interactions as `softprobe.ui.action` (`sp-ui-action-1`) spans correlated to triggered HTTP traces. `inputCapture: "secrets-only"` records non-sensitive form inputs for replay and replaces sensitive fields with named secret slots (`PASSWORD`, `OTP`, `CARD`, `TOKEN`, `SECRET`) so raw credential values never leave the browser.',
     "- `httpBodyCapture.routes`: Keep HTTP bodies excluded by default. Find the application's real HTTP routes, configure an exact HTTP route allowlist (`method` and `path`, using a relative path for same-origin routes or a full URL / `origin` for cross-origin routes), and add `redactJsonPaths` for any app-specific sensitive JSON paths found in the code. Do not capture SQL or other non-HTTP payloads.",
     "- Built-in redaction: `RecordSdk` captures JSON bodies up to 64 KiB on a `softprobe.http.body.capture` child span (`http.request.body.content` and `http.response.body.content`) and automatically redacts `cardNumber`, `cvv`, `cvc`, `password`, and `secret` anywhere in JSON (including inside arrays) to `\"[REDACTED]\"`. Use `redactJsonPaths` for additional sensitive fields.",
-    `- Cross-origin CORS & CSP: If a backend API origin is cross-origin from the browser page, ensure the backend CORS policy allows the \`traceparent\` request header (\`Access-Control-Allow-Headers: Content-Type, traceparent\`). If the frontend sets a \`Content-Security-Policy\`, allow \`${exporterBase}\` in \`connect-src\`.`,
+    `- Cross-origin CORS & CSP: If a backend API origin is cross-origin from the browser page, ensure the backend CORS policy allows the \`traceparent\` request header (\`Access-Control-Allow-Headers: Content-Type, traceparent\`). If the frontend sets a \`Content-Security-Policy\`, allow \`${explorerOrigin}\` in \`connect-src\`.`,
     "",
     ...frameworkInstructions(options.framework, options),
     "",
@@ -1085,8 +1076,8 @@ export function auditBlackboxSetupRepo(
       /traceparent/i.test(backendFiles),
     obiConfigValidStructure:
       obiFileContent.includes('file_format: "1.0"') &&
-      (obiFileContent.includes(`${DEFAULT_INGEST_ORIGIN}/v1/traces`) ||
-        obiFileContent.includes(`${STAGING_INGEST_ORIGIN}/v1/traces`)) &&
+      (obiFileContent.includes(`${DEFAULT_EXPLORER_ORIGIN}/v1/traces`) ||
+        obiFileContent.includes(`${STAGING_EXPLORER_ORIGIN}/v1/traces`)) &&
       obiFileContent.includes('version: "2.0"') &&
       obiFileContent.includes(expected.backendPort) &&
       obiFileContent.includes("enrichment") &&

@@ -103,7 +103,7 @@ pub fn resolve_otlp_endpoint(
     {
         return Ok("http://127.0.0.1:4318".to_string());
     }
-    Ok(crate::gateway::config::otlp_origin_for_app(normalized).to_string())
+    Ok(normalized.to_string())
 }
 
 fn command_basename(program: &str) -> &str {
@@ -586,15 +586,15 @@ mod tests {
     }
 
     #[test]
-    fn resolves_the_ingest_origin_from_each_managed_app_origin() {
+    fn uses_the_same_origin_for_managed_api_and_telemetry() {
         for (app, ingest) in [
             (
                 "https://blackbox.softprobe.ai",
-                "https://blackbox-ingest.softprobe.ai",
+                "https://blackbox.softprobe.ai",
             ),
             (
                 "https://blackbox-staging.softprobe.ai/",
-                "https://blackbox-ingest-staging.softprobe.ai",
+                "https://blackbox-staging.softprobe.ai",
             ),
         ] {
             let target = ClientTarget {

@@ -1,3 +1,4 @@
+import { currentExplorerPath } from "./blackboxAgentSetup";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SessionDetailView } from "./SessionDetailView";
 import { ProductSessionListView } from "./ProductSessionListView";
@@ -383,7 +384,7 @@ export function App() {
   const onAuthReady = useCallback(() => {
     // Reboot through the regular workspace resolver after the callback has
     // persisted the selected workspace.
-    window.location.replace("/");
+    window.location.replace(currentExplorerPath());
   }, []);
 
   type Shell = "loading" | "signup" | "onboarding" | "product";
@@ -1594,14 +1595,14 @@ export function App() {
       setAvailableWorkspaces([]);
       setSignupInitial("access");
       setShell("signup");
-      window.history.replaceState({}, "", "/");
+      window.history.replaceState({}, "", currentExplorerPath());
     })();
   }
 
   async function handleWorkspaceSelection(workspaceId: string) {
     if (!workspace || workspaceId === workspace.id) return;
     await persistSelectedWorkspaceId(workspaceId);
-    window.location.replace("/");
+    window.location.replace(currentExplorerPath());
   }
 
   return (
@@ -1634,7 +1635,7 @@ export function App() {
           onDeleteAccount={async () => {
             await deleteMyAccount();
             await signOut();
-            window.location.replace("/");
+            window.location.replace(currentExplorerPath());
           }}
           onReady={(ws) => {
             setWorkspace(ws);
@@ -2173,12 +2174,12 @@ export function App() {
               onDeleteWorkspace={async () => {
                 if (!workspace) throw new Error("No workspace is selected");
                 await deleteWorkspace(workspace.id);
-                window.location.replace("/");
+                window.location.replace(currentExplorerPath());
               }}
               onDeleteAccount={async () => {
                 await deleteMyAccount();
                 await signOut();
-                window.location.replace("/");
+                window.location.replace(currentExplorerPath());
               }}
             />
           </div>

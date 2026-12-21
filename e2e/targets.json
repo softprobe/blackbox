@@ -54,7 +54,7 @@
           "python",
           "e2e/verify_managed_session.py",
           "--ingest-url",
-          "https://blackbox-ingest-staging.softprobe.ai",
+          "https://blackbox-staging.softprobe.ai",
           "--query-url",
           "https://blackbox-staging.softprobe.ai"
         ]

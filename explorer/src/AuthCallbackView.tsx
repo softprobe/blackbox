@@ -1,3 +1,4 @@
+import { currentExplorerPath } from "./blackboxAgentSetup";
 import { useEffect, useRef, useState } from "react";
 import { trackAuthCompletion } from "./analytics";
 import { applyPendingUtmMetadata, exchangeAuthCode, signOut } from "./auth/supabaseBrowser";
@@ -34,14 +35,14 @@ export function AuthCallbackView({ onReady }: AuthCallbackViewProps) {
         if (invite) {
           const workspace = await acceptWorkspaceInvite(invite, session.access_token);
           if (cancelled) return;
-          window.history.replaceState({}, "", "/");
+          window.history.replaceState({}, "", currentExplorerPath());
           onReady(workspace);
           return;
         }
         // Pass the fresh token — do not fall back to the logged-out smoke bearer.
         const workspaces = await listWorkspaces(session.access_token);
         if (workspaces.length === 0) {
-          window.history.replaceState({}, "", "/");
+          window.history.replaceState({}, "", currentExplorerPath());
           onReady(null);
           return;
         }
@@ -51,12 +52,12 @@ export function AuthCallbackView({ onReady }: AuthCallbackViewProps) {
           (workspaces.length === 1 ? workspaces[0] : undefined);
         if (selected) {
           if (selectedId !== selected.id) await persistSelectedWorkspaceId(selected.id);
-          window.history.replaceState({}, "", "/");
+          window.history.replaceState({}, "", currentExplorerPath());
           onReady(selected);
           return;
         }
         // Multiple memberships, no valid SoT — picker via signup/access shell
-        window.history.replaceState({}, "", "/");
+        window.history.replaceState({}, "", currentExplorerPath());
         onReady(null);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
@@ -90,7 +91,7 @@ export function AuthCallbackView({ onReady }: AuthCallbackViewProps) {
                 {t("auth.switchAccount")}
               </button>
             ) : (
-              <button type="button" className="btn primary signup-primary" onClick={() => { window.location.href = "/"; }}>
+              <button type="button" className="btn primary signup-primary" onClick={() => { window.location.href = currentExplorerPath(); }}>
                 {t("auth.backToSignup")}
               </button>
             )
