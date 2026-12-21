@@ -120,6 +120,12 @@ columns:
     source:
       from: resource_attribute
       key: service.name
+  - name: db_operation
+    type: string
+    nullable: true
+    source:
+      from: attribute
+      key: db.operation.name
   - name: record_category
     type: string
     nullable: true

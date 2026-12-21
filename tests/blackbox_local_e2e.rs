@@ -51,15 +51,36 @@ fn resolve_ducklake_extension_for_test() -> PathBuf {
     panic!("ducklake.duckdb_extension not found under workspace root");
 }
 
+fn link_cached_duckdb_extensions(home_dir: &Path) {
+    if let Ok(real_home) = std::env::var("HOME") {
+        let src = PathBuf::from(real_home).join(".duckdb");
+        let dst = home_dir.join(".duckdb");
+        if src.is_dir() && !dst.exists() {
+            #[cfg(unix)]
+            let _ = std::os::unix::fs::symlink(&src, &dst);
+        }
+    }
+}
+
 fn scrubbed_cli_command(bin: &str, home_dir: &Path) -> Command {
+    link_cached_duckdb_extensions(home_dir);
     let mut cmd = Command::new(bin);
     for key in [
         "AREX_DATABASE_URL",
         "DATABASE_URL",
         "GATEWAY_DATABASE_URL",
+        "THELAKE_PG_DSN",
+        "THELAKE_METADATA_SCHEMA",
+        "DUCKLAKE_METADATA_PATH",
         "AUTH_MODE",
         "SOFTPROBE_ROLES",
         "SOFTPROBE_ADMIN_API_KEY",
+        "http_proxy",
+        "https_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "all_proxy",
     ] {
         cmd.env_remove(key);
     }
@@ -149,8 +170,8 @@ async fn blackbox_up_runs_without_postgres_serves_explorer_and_cli_queries() {
     )
     .await;
 
-    // SQLite catalog and local parquet directory created without Postgres or Docker.
-    assert!(data_dir.join("catalog.sqlite").exists());
+    // SQLite catalog and local parquet warehouse directory created offline without Postgres or Docker.
+    assert!(data_dir.join("catalog.sqlite").is_file());
     assert!(data_dir.join("data").is_dir());
 
     // gRPC listener port is actively bound alongside UI/API and OTLP/HTTP.

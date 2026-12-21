@@ -2,6 +2,11 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { TraceViewerMode } from "./api";
 import { parseSpanNodeId, spanNodeId } from "./e2eForest";
 import { E2eTraceGraph } from "./E2eTraceGraph";
+import {
+  describePayloadFieldStatus,
+  sanitizeAttributeMapForPayloads,
+  sanitizeEventsForPayloads,
+} from "./payloadNormalizer";
 import { useT } from "./i18n";
 import { RichPayloadView } from "./RichPayloadView";
 import { extractArexReplayMetadata } from "./spUnifiedTrace";
@@ -117,6 +122,28 @@ export function TraceViewer({
         activeSpan.spanAttributes["http.request.method"] ||
         activeSpan.spanAttributes["http.method"] ||
         activeSpan.spanAttributes["url.path"]),
+  );
+
+  const sanitizedSpanAttributes = useMemo(
+    () =>
+      activeSpan
+        ? sanitizeAttributeMapForPayloads(activeSpan.spanAttributes, activeSpan.payloads)
+        : {},
+    [activeSpan],
+  );
+  const sanitizedResourceAttributes = useMemo(
+    () =>
+      activeSpan
+        ? sanitizeAttributeMapForPayloads(activeSpan.resourceAttributes, activeSpan.payloads)
+        : {},
+    [activeSpan],
+  );
+  const sanitizedEvents = useMemo(
+    () =>
+      activeSpan
+        ? sanitizeEventsForPayloads(activeSpan.events, activeSpan.payloads)
+        : [],
+    [activeSpan],
   );
 
   return (
@@ -491,7 +518,14 @@ export function TraceViewer({
                     </div>
                     <div className="code">
                       <RichPayloadView
-                        content={activeSpan.httpRequestBody || t("trc.noReqBody")}
+                        content={
+                          activeSpan.httpRequestBody !== null
+                            ? activeSpan.httpRequestBody
+                            : describePayloadFieldStatus(
+                                activeSpan.payloads.http.requestBody,
+                                "Request body",
+                              ) ?? t("trc.noReqBody")
+                        }
                       />
                     </div>
                   </div>
@@ -504,19 +538,26 @@ export function TraceViewer({
                     </div>
                     <div className="code">
                       <RichPayloadView
-                        content={activeSpan.httpResponseBody || t("trc.noRespBody")}
+                        content={
+                          activeSpan.httpResponseBody !== null
+                            ? activeSpan.httpResponseBody
+                            : describePayloadFieldStatus(
+                                activeSpan.payloads.http.responseBody,
+                                "Response body",
+                              ) ?? t("trc.noRespBody")
+                        }
                       />
                     </div>
                   </div>
                 </div>
               ) : null}
 
-              <section className="trace-attr-group" aria-label={t("trc.spanAttrs", { n: Object.keys(activeSpan.spanAttributes).length })}>
+              <section className="trace-attr-group" aria-label={t("trc.spanAttrs", { n: Object.keys(sanitizedSpanAttributes).length })}>
                 <h2 className="trace-attr-heading">
-                  {t("trc.spanAttrs", { n: Object.keys(activeSpan.spanAttributes).length })}
+                  {t("trc.spanAttrs", { n: Object.keys(sanitizedSpanAttributes).length })}
                 </h2>
                 <dl className="trace-attr-list">
-                  {Object.entries(activeSpan.spanAttributes).map(([k, v]) => (
+                  {Object.entries(sanitizedSpanAttributes).map(([k, v]) => (
                     <div key={k} className="trace-attr-row">
                       <dt className="mono">{k}</dt>
                       <dd className="mono">
@@ -535,12 +576,12 @@ export function TraceViewer({
                 </dl>
               </section>
 
-              <section className="trace-attr-group" aria-label={t("trc.resourceAttrs", { n: Object.keys(activeSpan.resourceAttributes).length })}>
+              <section className="trace-attr-group" aria-label={t("trc.resourceAttrs", { n: Object.keys(sanitizedResourceAttributes).length })}>
                 <h2 className="trace-attr-heading">
-                  {t("trc.resourceAttrs", { n: Object.keys(activeSpan.resourceAttributes).length })}
+                  {t("trc.resourceAttrs", { n: Object.keys(sanitizedResourceAttributes).length })}
                 </h2>
                 <dl className="trace-attr-list">
-                  {Object.entries(activeSpan.resourceAttributes).map(([k, v]) => (
+                  {Object.entries(sanitizedResourceAttributes).map(([k, v]) => (
                     <div key={k} className="trace-attr-row">
                       <dt className="mono">{k}</dt>
                       <dd className="mono">
@@ -569,11 +610,11 @@ export function TraceViewer({
                 </section>
               ) : null}
 
-              {activeSpan.events.length > 0 ? (
-                <section className="trace-attr-group" aria-label={t("trc.events", { n: activeSpan.events.length })}>
-                  <h2 className="trace-attr-heading">{t("trc.events", { n: activeSpan.events.length })}</h2>
+              {sanitizedEvents.length > 0 ? (
+                <section className="trace-attr-group" aria-label={t("trc.events", { n: sanitizedEvents.length })}>
+                  <h2 className="trace-attr-heading">{t("trc.events", { n: sanitizedEvents.length })}</h2>
                   <ul className="trace-events-list">
-                    {activeSpan.events.map((ev, idx) => (
+                    {sanitizedEvents.map((ev, idx) => (
                       <li key={`${ev.name}-${idx}`} className="trace-event-item">
                         <div className="trace-event-head">
                           <strong>{ev.name}</strong>

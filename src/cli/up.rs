@@ -12,7 +12,7 @@ use anyhow::Context;
 use clap::Args;
 use softprobe_runtime::compaction::scheduler::start_maintenance_scheduler_for_roles;
 use softprobe_runtime::config::Config;
-use softprobe_runtime::grpc_otlp;
+use softprobe_runtime::grpc_otlp::run_trace_grpc_server_local_with_hook;
 use softprobe_runtime::session_summary::start_session_summary_reducer;
 use std::collections::HashSet;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -138,6 +138,13 @@ fn resolve_bind_addr(host: &str, port: u16) -> anyhow::Result<SocketAddr> {
         .ok_or_else(|| anyhow::anyhow!("no socket address resolved for '{target}'"))
 }
 
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 pub async fn run_up(args: UpArgs) -> anyhow::Result<()> {
     let data_dir = match args.data_dir {
         Some(dir) => dir,
@@ -155,7 +162,20 @@ pub async fn run_up(args: UpArgs) -> anyhow::Result<()> {
     let workspace_id = WorkspaceId::from_str(args.workspace_id.trim())
         .with_context(|| format!("invalid workspace UUID '{}'", args.workspace_id))?;
 
-    let mut config = Config::local_sqlite(&catalog_path, &data_warehouse);
+    let mut config = if let Some(pg_dsn) =
+        non_empty_env("DUCKLAKE_METADATA_PATH").or_else(|| non_empty_env("THELAKE_PG_DSN"))
+    {
+        let mut pg_cfg = Config::default();
+        pg_cfg.ducklake.metadata_path = pg_dsn;
+        if let Some(schema) = non_empty_env("THELAKE_METADATA_SCHEMA") {
+            pg_cfg.ducklake.metadata_schema = schema;
+        }
+        pg_cfg.ducklake.data_path = format!("{}/", data_warehouse.to_string_lossy());
+        pg_cfg.ingest.flush_interval_seconds = 0;
+        pg_cfg
+    } else {
+        Config::local_sqlite(&catalog_path, &data_warehouse)
+    };
     config.ducklake.extension_path = extension_path.to_string_lossy().into_owned();
     config.session_summary.reducer_interval_ms = 1_000;
     let config = Arc::new(config);
@@ -252,14 +272,25 @@ pub async fn run_up(args: UpArgs) -> anyhow::Result<()> {
     if let Some(listener) = otlp_grpc_listener {
         let st = state.clone();
         let default_ws = local_workspace_auth(workspace_id);
+        let pre_ingest = crate::otlp_bridge::blackbox_grpc_trace_pre_ingest_hook(
+            st.clone(),
+            Some(default_ws.clone()),
+        );
         tasks.spawn(async move {
-            grpc_otlp::run_trace_grpc_server_local(listener, st, default_ws)
+            run_trace_grpc_server_local_with_hook(listener, st, default_ws, Some(pre_ingest))
                 .await
                 .map_err(|e| anyhow::anyhow!("OTLP/gRPC listener exited: {e}"))
         });
     }
 
-    println!("Blackbox local server ready");
+    println!(
+        "Blackbox local server ready (thelake={})",
+        crate::EMBEDDED_THELAKE_SHA
+    );
+    info!(
+        embedded_thelake_sha = crate::EMBEDDED_THELAKE_SHA,
+        "Blackbox local server ready"
+    );
     println!("  UI & API : http://{primary_bound}");
     println!("  MCP      : http://{primary_bound}/mcp");
     if let Some(http_addr) = otlp_http_bound {

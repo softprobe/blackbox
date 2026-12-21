@@ -24,10 +24,11 @@ pytestmark = pytest.mark.unit
 
 def _span(trace, span_id, service, name, kind, *, parent=None, request=None, response=None):
     attrs = {"session.id": "session-1", "http.response.status_code": 200}
+    events = []
     if request is not None:
-        attrs["http.request.body.content"] = json.dumps(request)
+        events.append({"name": "http.request", "attributes": {"http.request.body": json.dumps(request)}})
     if response is not None:
-        attrs["http.response.body.content"] = json.dumps(response)
+        events.append({"name": "http.response", "attributes": {"http.response.body": json.dumps(response)}})
     return {
         "trace_id": trace,
         "span_id": span_id,
@@ -36,6 +37,7 @@ def _span(trace, span_id, service, name, kind, *, parent=None, request=None, res
         "span_kind": kind,
         "parent_span_id": parent,
         "attributes": attrs,
+        "events": events,
     }
 
 
@@ -83,12 +85,13 @@ def test_native_session_requires_the_attributed_client_and_its_payloads(client_s
         browser, body, *_ = traces[step.trace_id]
         browser["service_name"] = client_service
         browser["attributes"].update(body["attributes"], **{"url.path": step.route})
+        browser["events"] = list(body["events"])
         traces[step.trace_id].remove(body)
 
     assert _errors(journey, traces, browser_payload_on_client=True, client_service=client_service) == []
 
     browser = traces[journey.steps[0].trace_id][0]
-    del browser["attributes"]["http.response.body.content"]
+    browser["events"] = [ev for ev in browser["events"] if ev["name"] != "http.response"]
     errors = _errors(journey, traces, browser_payload_on_client=True, client_service=client_service)
     assert any("missing or mismatched response body" in error for error in errors)
 
@@ -125,17 +128,28 @@ def test_order_create_requires_approved_bodies_on_one_linked_http2_span():
 def test_missing_rest_payload_and_detached_backend_fail():
     journey, traces = evidence()
     server = traces["trace-1"][2]
-    server["attributes"].pop("http.response.body.content")
+    server["events"] = [ev for ev in server["events"] if ev["name"] != "http.response"]
     server["parent_span_id"] = None
     errors = _errors(journey, traces)
     assert any("REST SERVER span rest is outside the browser call" in error for error in errors)
     assert any("missing or mismatched response body fields status" in error for error in errors)
 
 
+def test_leaked_http_body_attribute_in_span_attributes_fails():
+    journey, traces = evidence()
+    server = traces["trace-0"][2]
+    server["attributes"]["http.request.body.content"] = '{"bookingId":"booking-1"}'
+    errors = _errors(journey, traces)
+    assert any("leaked HTTP body attributes" in error for error in errors)
+
+
 def test_payment_success_does_not_substitute_for_issuance():
     journey, traces = evidence()
     issue = traces["trace-2"][-1]
-    issue["attributes"]["http.request.body.content"] = '{"bookingId":"booking-1"}'
+    issue["events"] = [
+        {"name": "http.request", "attributes": {"http.request.body": '{"bookingId":"booking-1"}'}},
+        *[ev for ev in issue["events"] if ev["name"] != "http.request"],
+    ]
     assert any("no TICKET_ISSUED evidence" in error for error in _errors(journey, traces))
 
 
@@ -291,14 +305,13 @@ def test_agent_session_verifies_messages_tool_results_and_issuance(instrumentati
                for error in verify_agent_session([*spans, duplicate], traces, **kwargs))
     traces["pay"].remove(duplicate)
     approval = traces["approve"][2]
-    approval["attributes"].pop("http.request.body.content")
-    approval["attributes"].pop("http.response.body.content")
+    approval["events"] = []
     traces["approve"][3]["parent_span_id"] = "web"
     traces["pay"].pop(4)  # A successful payment must include its order verification.
     traces["messages"][3]["attributes"]["gen_ai.operation.name"] = "chat"
     generation["attributes"].pop("output.value" if native_openinference else "gen_ai.output.messages")
-    del notification["attributes"]["http.request.body.content"]
-    del authorization["attributes"]["http.response.body.content"]
+    notification["events"] = [ev for ev in notification["events"] if ev["name"] != "http.request"]
+    authorization["events"] = [ev for ev in authorization["events"] if ev["name"] != "http.response"]
     errors = verify_agent_session(spans, traces, **kwargs)
     assert any("AI API or instrumentation on REST span" in error for error in errors)
     assert any("Agent approve span agent must connect" in error for error in errors)

@@ -108,6 +108,14 @@ pub struct LogsSearchArgs {
     pub to: Option<String>,
 }
 
+fn validate_cli_session_id(raw: &str) -> anyhow::Result<&str> {
+    crate::payload_resolver::validate_raw_session_id(raw).ok_or_else(|| {
+        anyhow::anyhow!(
+            "invalid session_id: must be 1..=128 printable non-whitespace ASCII bytes without trimming"
+        )
+    })
+}
+
 pub(crate) fn build_endpoint_url(base: &str, segments: &[&str]) -> anyhow::Result<url::Url> {
     let mut url = url::Url::parse(base).with_context(|| format!("invalid server URL '{base}'"))?;
     {
@@ -226,15 +234,16 @@ pub async fn run_sessions(
             })
         }
         SessionsCommand::Get { session_id } => {
-            let url = build_endpoint_url(&target.url, &["v1", "sessions", &session_id])?;
+            let sid = validate_cli_session_id(&session_id)?;
+            let url = build_endpoint_url(&target.url, &["v1", "sessions", sid])?;
             let res = send_json_request(client.get(url), target).await?;
             print_output(&res, json_out, |v| {
                 println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
             })
         }
         SessionsCommand::Recording { session_id, limit } => {
-            let url =
-                build_endpoint_url(&target.url, &["v1", "sessions", &session_id, "recording"])?;
+            let sid = validate_cli_session_id(&session_id)?;
+            let url = build_endpoint_url(&target.url, &["v1", "sessions", sid, "recording"])?;
             let res = send_json_request(client.get(url).query(&[("limit", limit)]), target).await?;
             print_output(&res, json_out, |v| {
                 println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
@@ -322,8 +331,9 @@ pub async fn run_traces(
         } => {
             let url = build_endpoint_url(&target.url, &["v1", "traces", &trace_id])?;
             let mut req = client.get(url);
-            if let Some(sid) = session_id {
-                req = req.query(&[("session_id", sid)]);
+            if let Some(ref sid) = session_id {
+                let valid_sid = validate_cli_session_id(sid)?;
+                req = req.query(&[("session_id", valid_sid)]);
             }
             let res = send_json_request(req, target).await?;
             print_output(&res, json_out, |v| {
@@ -403,5 +413,12 @@ mod tests {
         let err = resolve_window(Some("2026-01-02T00:00:00Z"), Some("2026-01-01T00:00:00Z"))
             .expect_err("from > to should fail");
         assert!(err.to_string().contains("--from"));
+    }
+
+    #[test]
+    fn validate_cli_session_id_enforces_raw_grammar_without_trimming() {
+        assert_eq!(validate_cli_session_id("session+1").unwrap(), "session+1");
+        assert!(validate_cli_session_id(" session+1 ").is_err());
+        assert!(validate_cli_session_id("").is_err());
     }
 }

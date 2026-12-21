@@ -8,7 +8,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
-from invariants import _status_of, verify_capture_session_spans
+from invariants import (
+    LEGACY_HTTP_BODY_ATTRIBUTES,
+    _status_of,
+    canonical_http_event_body,
+    verify_capture_session_spans,
+)
 from travel_journey import (
     BOOK, BROWSER_SERVICE, DOCUMENT_NUMBER, ISSUE, ORDER, PAY, PAYMENT_AUTH, REST_SERVICE, SEARCH,
     BrowserJourneyResult, JourneyStep,
@@ -48,8 +53,7 @@ def span_path(span: Mapping[str, Any]) -> str:
 
 
 def _body(span: Mapping[str, Any], direction: str) -> Any:
-    attrs = span.get("attributes") or {}
-    content = attrs.get(f"http.{direction}.body.content") or attrs.get(f"http.{direction}.body")
+    content = canonical_http_event_body(span, direction)
     if isinstance(content, str):
         try:
             return json.loads(content)
@@ -86,11 +90,18 @@ def _check_payload(
     request: Mapping[str, Any],
     response: Mapping[str, Any],
 ) -> list[str]:
-    return [
+    attrs = span.get("attributes") or {}
+    leaked = sorted(k for k in LEGACY_HTTP_BODY_ATTRIBUTES if k in attrs)
+    errors = [
         f"{step_name}: {span.get('span_id')} missing or mismatched {direction} body fields {', '.join(expected)}"
         for direction, expected in (("request", request), ("response", response))
         if not _contains_object(_body(span, direction), expected)
     ]
+    if leaked:
+        errors.append(
+            f"{step_name}: {span.get('span_id')} leaked HTTP body attributes into span.attributes: {leaked}"
+        )
+    return errors
 
 
 def _is_descendant(span: Mapping[str, Any], ancestor_id: str, by_id: Mapping[str, Any]) -> bool:
@@ -144,7 +155,14 @@ def verify_http2_order_create(booking: JourneyStep, trace: Sequence[Mapping[str,
     }}}}
     if not _contains_fields(response, expected):
         errors.append(f"{prefix}: response body lacks the returned order and confirmation")
-    leaked_document = DOCUMENT_NUMBER in json.dumps(attrs)
+    leaked_document = DOCUMENT_NUMBER in json.dumps(attrs) or DOCUMENT_NUMBER in json.dumps(
+        span.get("events") or []
+    )
+    leaked_body_attrs = sorted(k for k in LEGACY_HTTP_BODY_ATTRIBUTES if k in attrs)
+    if leaked_body_attrs:
+        errors.append(
+            f"{prefix}: leaked HTTP body attributes into span.attributes: {leaked_body_attrs}"
+        )
     for direction, body in (("request", request), ("response", response)):
         if not _contains_object(body, {"documentNumber": "[REDACTED]"}) or (
             leaked_document or f"sp_target_{direction}_json" in attrs

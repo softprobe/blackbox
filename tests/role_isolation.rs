@@ -241,9 +241,11 @@ async fn isolated_roles_only_mount_own_routes_and_unify_auth_config() {
         .json()
         .await
         .unwrap();
-    assert!(configs["items"].as_array().unwrap().iter().any(|item| {
-        item["config_id"].as_str() == Some(score_config_id.as_str())
-    }));
+    assert!(configs["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| { item["config_id"].as_str() == Some(score_config_id.as_str()) }));
     let key_resp: Value = client
         .post(format!(
             "{admin_seed_base}/api/workspaces/{ws_id}/ingestion-keys"

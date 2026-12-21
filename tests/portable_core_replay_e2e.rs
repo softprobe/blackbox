@@ -49,7 +49,19 @@ fn free_tcp_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
+fn link_cached_duckdb_extensions(home_dir: &Path) {
+    if let Ok(real_home) = std::env::var("HOME") {
+        let src = PathBuf::from(real_home).join(".duckdb");
+        let dst = home_dir.join(".duckdb");
+        if src.is_dir() && !dst.exists() {
+            #[cfg(unix)]
+            let _ = std::os::unix::fs::symlink(&src, &dst);
+        }
+    }
+}
+
 fn scrubbed_cli_command(bin: &Path, home_dir: &Path) -> Command {
+    link_cached_duckdb_extensions(home_dir);
     let mut cmd = Command::new(bin);
     cmd.env("HOME", home_dir);
     for key in [
@@ -57,11 +69,19 @@ fn scrubbed_cli_command(bin: &Path, home_dir: &Path) -> Command {
         "AREX_DATABASE_URL",
         "WORKSPACE_DATABASE_URL",
         "THELAKE_PG_DSN",
+        "THELAKE_METADATA_SCHEMA",
+        "DUCKLAKE_METADATA_PATH",
         "SUPABASE_JWT_SECRET",
         "SUPABASE_URL",
         "AUTH_MODE",
         "ASSERTION_HMAC_SECRET",
         "INGESTION_KEY_ENCRYPTION_KEY",
+        "http_proxy",
+        "https_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "all_proxy",
     ] {
         cmd.env_remove(key);
     }
@@ -230,6 +250,11 @@ async fn portable_core_replay_pull_replay_and_mcp_work_without_postgres() {
         }
     }
     assert!(ready, "blackbox up did not report readiness in 30s");
+    assert!(
+        data_dir.join("catalog.sqlite").is_file(),
+        "expected offline local SQLite catalog at {}",
+        data_dir.join("catalog.sqlite").display()
+    );
 
     let ui_base = format!("http://127.0.0.1:{ui_port}");
     let otlp_base = format!("http://127.0.0.1:{otlp_http_port}");
@@ -683,6 +708,7 @@ async fn portable_replay_strips_hop_by_hop_headers_and_isolates_stream_errors() 
                 recorded_headers: BTreeMap::new(),
                 recorded_body: Some(r#"{"ok":true}"#.to_string()),
                 segment_id: None,
+                payload_capture: None,
             },
             mocks: Vec::new(),
         },
@@ -716,6 +742,7 @@ async fn portable_replay_strips_hop_by_hop_headers_and_isolates_stream_errors() 
                 recorded_headers: BTreeMap::new(),
                 recorded_body: Some(r#"{"ok":true}"#.to_string()),
                 segment_id: None,
+                payload_capture: None,
             },
             mocks: Vec::new(),
         },

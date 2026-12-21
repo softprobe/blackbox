@@ -60,8 +60,10 @@ pub fn resolve_serve_config(mut config: Config) -> Config {
 pub async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
     let server_roles = resolve_serve_roles(&args)?;
     info!(
-        "Starting blackbox/softprobe-server v{} (roles={server_roles})",
-        env!("CARGO_PKG_VERSION")
+        embedded_thelake_sha = crate::EMBEDDED_THELAKE_SHA,
+        "Starting blackbox/softprobe-server v{} (roles={server_roles}, embedded_thelake_sha={})",
+        env!("CARGO_PKG_VERSION"),
+        crate::EMBEDDED_THELAKE_SHA
     );
 
     let config = Arc::new(resolve_serve_config(Config::load()?));
@@ -181,8 +183,16 @@ pub async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         };
         let grpc_addr = SocketAddr::from(([0, 0, 0, 0], grpc_port));
         let st = state.clone();
+        let pre_ingest = crate::otlp_bridge::blackbox_grpc_trace_pre_ingest_hook(st.clone(), None);
         tokio::spawn(async move {
-            if let Err(e) = grpc_otlp::run_trace_grpc_server(grpc_addr, st).await {
+            if let Err(e) = grpc_otlp::run_trace_grpc_server_with_hook(
+                grpc_addr,
+                st,
+                Some(pre_ingest),
+                std::future::pending(),
+            )
+            .await
+            {
                 tracing::error!("gRPC server exited: {e}");
             }
         });

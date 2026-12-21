@@ -2,10 +2,24 @@ import { z } from "zod";
 import { requestThelakeJson, type ExplorerConfig } from "./api";
 import type { E2eSpanInput } from "./e2eForest";
 import {
+  buildEligibleHelperHttpEvents,
+  extractValidSessionIdFromAttrs,
+  HTTP_REQUEST_HEADERS_KEY,
+  HTTP_RESPONSE_HEADERS_KEY,
+  normalizeSpanPayloads,
+  sanitizeAttributeMapForPayloads,
+  sanitizeEventsForPayloads,
+  sanitizeObservationSpanDetail,
+  validateRawSessionId,
+  type NormalizedSpanPayloads,
+} from "./payloadNormalizer";
+import {
   applyReplayFilterToTraceQl,
   extractArexReplayMetadata,
   isArexReplayMode,
   isArexReplaySpan,
+  isObsModeVisibleAttributes,
+  isObsModeVisibleSpan,
   queryExplicitlyReferencesReplay,
   resolveTraceEffectiveParents,
   type ParentStitchSource,
@@ -87,15 +101,62 @@ function stringifyAnyValue(value: unknown): string {
   return "";
 }
 
+const SESSION_ID_ATTR_KEYS = new Set(["session.id", "sp.session.id"]);
+
 function parseAttributes(raw: unknown): Record<string, string> {
   if (!Array.isArray(raw)) return {};
   const attrs: Record<string, string> = {};
   for (const item of raw) {
     const parsed = otlpKeyValueSchema.safeParse(item);
     if (!parsed.success) continue;
-    attrs[parsed.data.key] = stringifyAnyValue(parsed.data.value);
+    const key = parsed.data.key;
+    if (SESSION_ID_ATTR_KEYS.has(key)) {
+      // §2 / G11: `session.id` MUST be an OTLP stringValue matching strict raw grammar (no numeric
+      // coercion from intValue/boolValue and no trimming).
+      const valParsed = otlpAnyValueSchema.safeParse(parsed.data.value);
+      if (!valParsed.success || typeof valParsed.data.stringValue !== "string") {
+        continue;
+      }
+      const validSid = validateRawSessionId(valParsed.data.stringValue);
+      if (validSid === null) {
+        continue;
+      }
+      attrs[key] = validSid;
+      continue;
+    }
+    attrs[key] = stringifyAnyValue(parsed.data.value);
   }
   return attrs;
+}
+
+function parseAnyAttributeRecord(raw: unknown): Record<string, unknown> {
+  if (Array.isArray(raw)) {
+    return parseAttributes(raw);
+  }
+  if (raw && typeof raw === "object") {
+    return raw as Record<string, unknown>;
+  }
+  return {};
+}
+
+function extractAllRawResourceAttrSources(
+  container: Record<string, unknown>,
+): Record<string, unknown>[] {
+  const sources: Record<string, unknown>[] = [];
+  const nestedResource = container.resource;
+  if (nestedResource && typeof nestedResource === "object" && !Array.isArray(nestedResource)) {
+    const resAttrs = (nestedResource as { attributes?: unknown }).attributes;
+    if (resAttrs !== undefined) {
+      sources.push(parseAnyAttributeRecord(resAttrs));
+    }
+  }
+  if (container.resourceAttributes !== undefined) {
+    sources.push(parseAnyAttributeRecord(container.resourceAttributes));
+  }
+  if (container.resource_attributes !== undefined) {
+    sources.push(parseAnyAttributeRecord(container.resource_attributes));
+  }
+  return sources;
 }
 
 const tempoSearchTraceSchema = z.object({
@@ -200,7 +261,7 @@ export function parseTempoSearchResponse(raw: unknown): TempoSearchSummary[] {
     let spMode: string | null = null;
     for (const span of item.spanSet?.spans ?? []) {
       const attrs = parseAttributes(span.attributes);
-      const sid = (attrs["sp.session.id"] || attrs["session.id"] || "").trim();
+      const sid = extractValidSessionIdFromAttrs(attrs);
       if (sid && !sessionId) sessionId = sid;
       const aName = (attrs["agent.name"] || attrs["sp.agent.name"] || "").trim();
       if (aName && !agentName) agentName = aName;
@@ -302,6 +363,9 @@ export type TempoSpan = {
   links: TempoSpanLink[];
   httpRequestBody: string | null;
   httpResponseBody: string | null;
+  httpRequestHeaders: string | null;
+  httpResponseHeaders: string | null;
+  payloads: NormalizedSpanPayloads;
   hasHttpBody: boolean;
 };
 
@@ -416,6 +480,162 @@ export type DiagnoseTraceCorrelationOptions = {
   readonly suppressedOrphanSpanIds?: ReadonlySet<string>;
 };
 
+function parseOptionalBigInt(raw: unknown): bigint | null {
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw)) return null;
+    return BigInt(Math.trunc(raw));
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^-?\d+$/.test(trimmed)) return null;
+    try {
+      return BigInt(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Defensively removes raw Tempo `/api/search` trace summaries / spans that violate
+ * Spec B §5.4 3-state `sp.obs.mode` isolation (`direct_obs` / `obs_disabled` recording rows)
+ * or contain Arex replay attributes (unless `includeReplay` is explicitly enabled).
+ */
+export function filterRawTempoSearchReplayTraces(
+  raw: unknown,
+  options?: {
+    readonly excludeNonLegacyObsMode?: boolean;
+    readonly includeReplay?: boolean;
+  },
+): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const record = raw as Record<string, unknown>;
+  if (!Array.isArray(record.traces)) return raw;
+  const filterObsMode = options?.excludeNonLegacyObsMode ?? true;
+  const includeReplay = options?.includeReplay ?? false;
+  const filteredTraces: unknown[] = [];
+  for (const trace of record.traces) {
+    if (!trace || typeof trace !== "object") {
+      filteredTraces.push(trace);
+      continue;
+    }
+    const traceObj = trace as Record<string, unknown>;
+    const traceResourceSources = extractAllRawResourceAttrSources(traceObj);
+    const spanSet = traceObj.spanSet as { spans?: unknown; matched?: number } | undefined;
+    const spans = Array.isArray(spanSet?.spans) ? spanSet.spans : [];
+    let hasReplay = false;
+    const visibleSpans: unknown[] = [];
+    for (const span of spans) {
+      if (!span || typeof span !== "object") {
+        visibleSpans.push(span);
+        continue;
+      }
+      const spanRec = span as Record<string, unknown>;
+      const attrs = parseAnyAttributeRecord(spanRec.attributes);
+      const allResourceSources = [
+        ...extractAllRawResourceAttrSources(spanRec),
+        ...traceResourceSources,
+      ];
+      if (
+        filterObsMode &&
+        (!isObsModeVisibleAttributes(attrs) ||
+          allResourceSources.some((res) => !isObsModeVisibleAttributes(undefined, res)))
+      ) {
+        continue;
+      }
+      const isReplay =
+        extractArexReplayMetadata(attrs).isReplay ||
+        allResourceSources.some((res) => extractArexReplayMetadata(undefined, res).isReplay) ||
+        isArexReplaySpan(spanRec);
+      if (isReplay) {
+        if (!includeReplay) {
+          hasReplay = true;
+          break;
+        }
+        visibleSpans.push(span);
+        continue;
+      }
+      visibleSpans.push(span);
+    }
+    if (
+      !hasReplay &&
+      spans.length === 0 &&
+      ((filterObsMode &&
+        traceResourceSources.some((res) => !isObsModeVisibleAttributes(undefined, res))) ||
+        (!includeReplay &&
+          (traceResourceSources.some((res) => extractArexReplayMetadata(undefined, res).isReplay) ||
+            isArexReplaySpan(traceObj))))
+    ) {
+      continue;
+    }
+    if (hasReplay) continue;
+    if (spans.length > 0 && visibleSpans.length === 0) continue;
+    if (spanSet && visibleSpans.length !== spans.length) {
+      let minStartNs: bigint | null = null;
+      let maxEndNs: bigint | null = null;
+      let rootCandidate = visibleSpans[0] as
+        | {
+            name?: string;
+            attributes?: unknown;
+            startTimeUnixNano?: string | number;
+            durationNanos?: string | number;
+          }
+        | undefined;
+      for (const vs of visibleSpans) {
+        if (!vs || typeof vs !== "object") continue;
+        const sObj = vs as {
+          name?: string;
+          attributes?: unknown;
+          startTimeUnixNano?: string | number;
+          durationNanos?: string | number;
+        };
+        const startNs = parseOptionalBigInt(sObj.startTimeUnixNano);
+        if (startNs === null) continue;
+        const durNs = parseOptionalBigInt(sObj.durationNanos) ?? 0n;
+        const endNs = startNs + (durNs > 0n ? durNs : 0n);
+        if (minStartNs === null || startNs < minStartNs) {
+          minStartNs = startNs;
+          rootCandidate = sObj;
+        }
+        if (maxEndNs === null || endNs > maxEndNs) {
+          maxEndNs = endNs;
+        }
+      }
+      const rootAttrs = rootCandidate ? parseAttributes(rootCandidate.attributes) : {};
+      const nextTrace: Record<string, unknown> = {
+        ...traceObj,
+        rootServiceName:
+          rootAttrs["service.name"] || rootAttrs["sp.service.name"] || "",
+        rootTraceName:
+          typeof rootCandidate?.name === "string" ? rootCandidate.name : "",
+        spanSet: {
+          ...spanSet,
+          spans: visibleSpans,
+          matched:
+            typeof spanSet.matched === "number"
+              ? Math.min(visibleSpans.length, Math.max(0, spanSet.matched))
+              : visibleSpans.length,
+        },
+      };
+      if (minStartNs !== null) {
+        nextTrace.startTimeUnixNano = minStartNs.toString();
+        const spanRangeNs =
+          maxEndNs !== null && maxEndNs >= minStartNs ? maxEndNs - minStartNs : 0n;
+        nextTrace.durationMs = Number(spanRangeNs) / 1e6;
+      } else {
+        delete nextTrace.startTimeUnixNano;
+        delete nextTrace.durationMs;
+      }
+      delete nextTrace.serviceStats;
+      filteredTraces.push(nextTrace);
+    } else {
+      filteredTraces.push(trace);
+    }
+  }
+  return { ...record, traces: filteredTraces };
+}
+
 export function diagnoseTraceCorrelation(
   spans: readonly TempoSpan[],
   options?: DiagnoseTraceCorrelationOptions,
@@ -423,14 +643,8 @@ export function diagnoseTraceCorrelation(
   const knownHiddenParentIds = options?.knownHiddenParentIds;
   const suppressedOrphanSpanIds = options?.suppressedOrphanSpanIds;
   for (const span of spans) {
-    const sid = (
-      span.spanAttributes["sp.session.id"] ||
-      span.spanAttributes["session.id"] ||
-      span.resourceAttributes["sp.session.id"] ||
-      span.resourceAttributes["session.id"] ||
-      ""
-    ).trim();
-    if (sid) {
+    const sid = extractValidSessionIdFromAttrs(span.spanAttributes, span.resourceAttributes);
+    if (sid !== null) {
       return { kind: "correlated", sessionId: sid, source: "explicit_or_inferred" };
     }
   }
@@ -486,14 +700,6 @@ export function parseTempoTraceResponse(
         const safeEnd = endNs >= startNs ? endNs : startNs;
         const durationMs = Number((safeEnd - startNs) / 1000n) / 1000;
         const spanAttributes = parseAttributes(s.attributes);
-        const reqBody =
-          spanAttributes["http.request.body.content"] ||
-          spanAttributes["http.request.body"] ||
-          null;
-        const resBody =
-          spanAttributes["http.response.body.content"] ||
-          spanAttributes["http.response.body"] ||
-          null;
         const events: TempoSpanEvent[] = (s.events ?? []).map((ev) => {
           const evNs = parseNano(ev.timeUnixNano);
           const offsetMs =
@@ -510,6 +716,20 @@ export function parseTempoTraceResponse(
           spanId: decodeOtlpIdToHex(ln.spanId, 8),
           attributes: parseAttributes(ln.attributes),
         }));
+        const payloads = normalizeSpanPayloads({
+          spanAttributes,
+          resourceAttributes,
+          events,
+        });
+        const sanitizedSpanAttributes = sanitizeAttributeMapForPayloads(
+          spanAttributes,
+          payloads,
+        );
+        const sanitizedResourceAttributes = sanitizeAttributeMapForPayloads(
+          resourceAttributes,
+          payloads,
+        );
+        const sanitizedEvents = sanitizeEventsForPayloads(events, payloads);
         rawSpans.push({
           traceId,
           spanId,
@@ -526,14 +746,17 @@ export function parseTempoTraceResponse(
           durationMs,
           statusCode: normalizeStatusCode(s.status?.code),
           statusMessage: s.status?.message || "",
-          spanAttributes,
-          resourceAttributes,
+          spanAttributes: sanitizedSpanAttributes,
+          resourceAttributes: sanitizedResourceAttributes,
           scopeAttributes,
-          events,
+          events: sanitizedEvents,
           links,
-          httpRequestBody: reqBody,
-          httpResponseBody: resBody,
-          hasHttpBody: Boolean(reqBody || resBody),
+          httpRequestBody: payloads.http.requestBody.value,
+          httpResponseBody: payloads.http.responseBody.value,
+          httpRequestHeaders: payloads.http.requestHeaders.value,
+          httpResponseHeaders: payloads.http.responseHeaders.value,
+          payloads,
+          hasHttpBody: payloads.http.hasAnyBody,
         });
       }
     }
@@ -548,13 +771,47 @@ export function parseTempoTraceResponse(
     if (!isHelper || !span.parentSpanId) continue;
     const parent = byId.get(span.parentSpanId);
     if (!parent) continue;
-    if (span.httpRequestBody && !parent.httpRequestBody) {
-      parent.httpRequestBody = span.httpRequestBody;
+    // Spec B §5.4: never fold an isolated non-legacy recording helper's body,
+    // and never fold a replay helper onto a non-replay visible parent.
+    if (!isObsModeVisibleSpan(span)) continue;
+    if (isTempoSpanReplay(span) && !isTempoSpanReplay(parent)) continue;
+    // v3.1 §2 / §5.3.5: merge ONLY eligible `present` helper fields where parent is strictly `absent`,
+    // carrying helper `payload.truncated` / `payload.redacted` capture metadata via canonical Events
+    // without letting helper capture controls (`payload.capture`, `payload.headers.capture`) override parent policy.
+    const eligibleEvents = buildEligibleHelperHttpEvents(parent.payloads, span.payloads);
+    if (eligibleEvents.length > 0) {
+      const offsetMs =
+        span.startTimeUnixNano >= parent.startTimeUnixNano
+          ? Number((span.startTimeUnixNano - parent.startTimeUnixNano) / 1000n) / 1000
+          : 0;
+      for (const ev of eligibleEvents) {
+        parent.events.push({
+          name: ev.name,
+          timeIso: span.startTimeIso,
+          offsetMs,
+          attributes: ev.attributes,
+        });
+      }
+      parent.payloads = normalizeSpanPayloads({
+        spanAttributes: parent.spanAttributes,
+        resourceAttributes: parent.resourceAttributes,
+        events: parent.events,
+      });
+      parent.spanAttributes = sanitizeAttributeMapForPayloads(
+        parent.spanAttributes,
+        parent.payloads,
+      );
+      parent.resourceAttributes = sanitizeAttributeMapForPayloads(
+        parent.resourceAttributes,
+        parent.payloads,
+      );
+      parent.events = sanitizeEventsForPayloads(parent.events, parent.payloads);
+      parent.httpRequestBody = parent.payloads.http.requestBody.value;
+      parent.httpResponseBody = parent.payloads.http.responseBody.value;
+      parent.httpRequestHeaders = parent.payloads.http.requestHeaders.value;
+      parent.httpResponseHeaders = parent.payloads.http.responseHeaders.value;
+      parent.hasHttpBody = parent.payloads.http.hasAnyBody;
     }
-    if (span.httpResponseBody && !parent.httpResponseBody) {
-      parent.httpResponseBody = span.httpResponseBody;
-    }
-    parent.hasHttpBody = Boolean(parent.httpRequestBody || parent.httpResponseBody);
     foldedHelperIds.add(span.spanId);
   }
 
@@ -584,24 +841,27 @@ export function parseTempoTraceResponse(
   const durationMs =
     maxEnd >= minStart ? Number((maxEnd - minStart) / 1000n) / 1000 : 0;
 
-  return {
-    traceId: (rootSpan?.traceId || fallbackTraceId).toLowerCase(),
-    rootServiceName: rootSpan?.serviceName || "unknown",
-    rootTraceName: rootSpan?.name || "trace",
-    startTimeUnixNano: minStart,
-    endTimeUnixNano: maxEnd,
-    durationMs,
-    services: [...serviceSet],
-    errorCount,
-    spans,
-    correlation: diagnoseTraceCorrelation(spans),
-  };
+  return filterTempoTraceReplaySpans(
+    {
+      traceId: (rootSpan?.traceId || fallbackTraceId).toLowerCase(),
+      rootServiceName: rootSpan?.serviceName || "unknown",
+      rootTraceName: rootSpan?.name || "trace",
+      startTimeUnixNano: minStart,
+      endTimeUnixNano: maxEnd,
+      durationMs,
+      services: [...serviceSet],
+      errorCount,
+      spans,
+      correlation: diagnoseTraceCorrelation(spans),
+    },
+    true,
+  ).trace;
 }
 
 export type FilteredTempoTraceResult = {
-  trace: TempoTraceDetail;
-  hiddenReplayCount: number;
-  totalReplayCount: number;
+  readonly trace: TempoTraceDetail;
+  readonly hiddenReplayCount: number;
+  readonly totalReplayCount: number;
 };
 
 export function filterTempoTraceReplaySpans(
@@ -609,10 +869,16 @@ export function filterTempoTraceReplaySpans(
   includeReplay: boolean,
 ): FilteredTempoTraceResult {
   let totalReplayCount = 0;
+  let hiddenObsRecordingCount = 0;
   for (const span of trace.spans) {
-    if (isTempoSpanReplay(span)) totalReplayCount += 1;
+    if (!isObsModeVisibleSpan(span)) {
+      hiddenObsRecordingCount += 1;
+    } else if (isTempoSpanReplay(span)) {
+      totalReplayCount += 1;
+    }
   }
-  if (includeReplay || totalReplayCount === 0) {
+  const hiddenReplayCount = includeReplay ? 0 : totalReplayCount;
+  if (hiddenReplayCount === 0 && hiddenObsRecordingCount === 0) {
     return {
       trace,
       hiddenReplayCount: 0,
@@ -620,11 +886,11 @@ export function filterTempoTraceReplaySpans(
     };
   }
   const fullEffectiveParents = resolveTempoTraceParents(trace.spans);
-  const hiddenReplayIds = new Set<string>();
+  const hiddenIds = new Set<string>();
   const remaining: TempoSpan[] = [];
   for (const span of trace.spans) {
-    if (isTempoSpanReplay(span)) {
-      hiddenReplayIds.add(span.spanId);
+    if (!isObsModeVisibleSpan(span) || (isTempoSpanReplay(span) && !includeReplay)) {
+      hiddenIds.add(span.spanId);
     } else {
       remaining.push(span);
     }
@@ -633,6 +899,8 @@ export function filterTempoTraceReplaySpans(
     return {
       trace: {
         ...trace,
+        rootServiceName: "",
+        rootTraceName: "",
         startTimeUnixNano: 0n,
         endTimeUnixNano: 0n,
         durationMs: 0,
@@ -641,14 +909,14 @@ export function filterTempoTraceReplaySpans(
         spans: [],
         correlation: { kind: "unassigned" },
       },
-      hiddenReplayCount: totalReplayCount,
+      hiddenReplayCount,
       totalReplayCount,
     };
   }
   const suppressedOrphanSpanIds = new Set<string>();
   for (const span of remaining) {
     const fullParent = fullEffectiveParents.get(span.spanId);
-    if (fullParent && hiddenReplayIds.has(fullParent.parentId)) {
+    if (fullParent && hiddenIds.has(fullParent.parentId)) {
       suppressedOrphanSpanIds.add(span.spanId);
     }
   }
@@ -669,9 +937,9 @@ export function filterTempoTraceReplaySpans(
     maxEnd >= minStart ? Number((maxEnd - minStart) / 1000n) / 1000 : 0;
   return {
     trace: {
-      traceId: trace.traceId,
-      rootServiceName: rootSpan.serviceName || trace.rootServiceName,
-      rootTraceName: rootSpan.name || trace.rootTraceName,
+      ...trace,
+      rootServiceName: rootSpan.serviceName || "unknown",
+      rootTraceName: rootSpan.name || "trace",
       startTimeUnixNano: minStart,
       endTimeUnixNano: maxEnd,
       durationMs,
@@ -679,11 +947,11 @@ export function filterTempoTraceReplaySpans(
       errorCount,
       spans: remaining,
       correlation: diagnoseTraceCorrelation(remaining, {
-        knownHiddenParentIds: hiddenReplayIds,
+        knownHiddenParentIds: hiddenIds,
         suppressedOrphanSpanIds,
       }),
     },
-    hiddenReplayCount: totalReplayCount,
+    hiddenReplayCount,
     totalReplayCount,
   };
 }
@@ -832,17 +1100,38 @@ export function buildWaterfallRows(
 
 export function tempoSpansToE2eInputs(spans: readonly TempoSpan[]): E2eSpanInput[] {
   return spans.map((span) => {
+    const safeResAttrs = sanitizeAttributeMapForPayloads(span.resourceAttributes, span.payloads);
+    const safeSpanAttrs = sanitizeAttributeMapForPayloads(span.spanAttributes, span.payloads);
+    const safeEvents = sanitizeEventsForPayloads(span.events, span.payloads);
     const mergedAttrs: Record<string, string> = {
-      ...span.resourceAttributes,
-      ...span.spanAttributes,
+      ...safeResAttrs,
+      ...safeSpanAttrs,
       "service.name": span.serviceName,
       "sp.span.kind": span.kind,
     };
-    if (span.httpRequestBody && !mergedAttrs["http.request.body.content"]) {
+    if (
+      span.payloads.http.requestBody.status === "present" &&
+      span.httpRequestBody !== null
+    ) {
       mergedAttrs["http.request.body.content"] = span.httpRequestBody;
     }
-    if (span.httpResponseBody && !mergedAttrs["http.response.body.content"]) {
+    if (
+      span.payloads.http.responseBody.status === "present" &&
+      span.httpResponseBody !== null
+    ) {
       mergedAttrs["http.response.body.content"] = span.httpResponseBody;
+    }
+    if (
+      span.payloads.http.requestHeaders.status === "present" &&
+      span.httpRequestHeaders !== null
+    ) {
+      mergedAttrs[HTTP_REQUEST_HEADERS_KEY] = span.httpRequestHeaders;
+    }
+    if (
+      span.payloads.http.responseHeaders.status === "present" &&
+      span.httpResponseHeaders !== null
+    ) {
+      mergedAttrs[HTTP_RESPONSE_HEADERS_KEY] = span.httpResponseHeaders;
     }
     const inferredType =
       mergedAttrs["sp.span.type"] ||
@@ -852,7 +1141,7 @@ export function tempoSpansToE2eInputs(spans: readonly TempoSpan[]): E2eSpanInput
           ? "http.client"
           : "http.server"
         : "span");
-    return {
+    const e2eSpan: E2eSpanInput = {
       trace_id: span.traceId,
       span_id: span.spanId,
       parent_span_id: span.parentSpanId,
@@ -864,11 +1153,13 @@ export function tempoSpansToE2eInputs(spans: readonly TempoSpan[]): E2eSpanInput
       end_time: span.endTimeIso,
       status_code: span.statusCode,
       attributes: mergedAttrs,
-      events: span.events.map((ev) => ({
+      resource_attributes: safeResAttrs,
+      events: safeEvents.map((ev) => ({
         name: ev.name,
         attributes: ev.attributes,
       })),
     };
+    return sanitizeObservationSpanDetail(e2eSpan);
   });
 }
 
@@ -1130,6 +1421,8 @@ export type TempoSearchOptions = {
   limit?: number;
   /** Default: "recorded" (hides Arex replay traffic unless query explicitly references sp.replay.id / sp.mode). */
   replayTraffic?: ReplayTrafficFilter;
+  /** Backwards-compatible alias for `replayTraffic`. */
+  replayFilter?: ReplayTrafficFilter;
 };
 
 export async function searchTempoTraces(
@@ -1138,10 +1431,10 @@ export async function searchTempoTraces(
   signal?: AbortSignal,
 ): Promise<TempoSearchSummary[]> {
   const rawQuery = options.query.trim() || "{}";
-  const replayMode: ReplayTrafficFilter = options.replayTraffic ?? "recorded";
+  const replayMode: ReplayTrafficFilter =
+    options.replayTraffic ?? options.replayFilter ?? "recorded";
   const explicitReplay = queryExplicitlyReferencesReplay(rawQuery);
   const effectiveQuery = applyReplayFilterToTraceQl(rawQuery, replayMode);
-
   const params = new URLSearchParams();
   params.set("q", effectiveQuery);
   if (options.startSec != null) params.set("start", String(options.startSec));
@@ -1156,7 +1449,11 @@ export async function searchTempoTraces(
     undefined,
     signal,
   );
-  const parsed = parseTempoSearchResponse(raw);
+  const effectiveRaw =
+    replayMode === "recorded" && !explicitReplay
+      ? filterRawTempoSearchReplayTraces(raw)
+      : filterRawTempoSearchReplayTraces(raw, { includeReplay: true });
+  const parsed = parseTempoSearchResponse(effectiveRaw);
   if (replayMode === "recorded" && !explicitReplay) {
     return parsed.filter((item) => !item.isReplay);
   }

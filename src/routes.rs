@@ -132,6 +132,23 @@ async fn tempo_echo() -> &'static str {
     "echo"
 }
 
+async fn version_info() -> Json<Value> {
+    Json(json!({
+        "blackboxVersion": env!("CARGO_PKG_VERSION"),
+        "embeddedThelakeSha": crate::EMBEDDED_THELAKE_SHA,
+        "protocolSchemaVersion": softprobe_runtime::payload_policy::PROTOCOL_SCHEMA_VERSION,
+    }))
+}
+
+fn recording_traces_ingest_router(state: ArexState) -> Router {
+    Router::new()
+        .route(
+            "/v1/traces/recording",
+            post(crate::otlp_bridge::otlp_recording_traces_ingest_handler),
+        )
+        .with_state(state)
+}
+
 fn thelake_query_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/traces/search", post(traces::search_traces))
@@ -351,7 +368,7 @@ async fn create_unified_app_with_extensions_inner(
             prefer_extension_before_thelake,
         ));
 
-    let mut app = authed_thelake;
+    let mut app = authed_thelake.merge(Router::new().route("/v1/version", get(version_info)));
     if roles.has_ingest() {
         let metrics_ingest = Router::new()
             .route(
@@ -363,7 +380,9 @@ async fn create_unified_app_with_extensions_inner(
                 arex_state.clone(),
                 unified_thelake_auth_middleware,
             ));
-        app = app.merge(metrics_ingest);
+        app = app
+            .merge(metrics_ingest)
+            .merge(recording_traces_ingest_router(arex_state.clone()));
     }
     if arex_state.auth_config.mode == ArexAuthMode::Local
         && (roles.has_query() || roles.has_mcp() || roles.has_ui())
@@ -431,7 +450,8 @@ pub fn create_thelake_blackbox_mcp_app(state: ArexState, max_body: usize) -> Rou
         .route_layer(from_fn_with_state(
             state.clone(),
             prefer_extension_before_thelake,
-        ));
+        ))
+        .merge(Router::new().route("/v1/version", get(version_info)));
 
     if state.roles.has_ingest() {
         let metrics_ingest = Router::new()
@@ -444,7 +464,9 @@ pub fn create_thelake_blackbox_mcp_app(state: ArexState, max_body: usize) -> Rou
                 state.clone(),
                 unified_thelake_auth_middleware,
             ));
-        app = app.merge(metrics_ingest);
+        app = app
+            .merge(metrics_ingest)
+            .merge(recording_traces_ingest_router(state.clone()));
     }
 
     if state.roles.has_mcp()
@@ -485,6 +507,7 @@ pub fn create_blackbox_ui_app(state: ArexState, max_body: usize) -> Router {
     let health_routes = Router::new()
         .route("/health", get(health::health_check))
         .route("/ready", get(health::ready_check))
+        .route("/v1/version", get(version_info))
         .with_state(state.thelake.clone());
 
     let mut app = Router::new().merge(health_routes);
@@ -515,7 +538,10 @@ pub fn create_blackbox_ui_app(state: ArexState, max_body: usize) -> Router {
                 unified_thelake_auth_middleware,
             ));
 
-        app = app.merge(direct_ingest).merge(metrics_ingest);
+        app = app
+            .merge(direct_ingest)
+            .merge(metrics_ingest)
+            .merge(recording_traces_ingest_router(state.clone()));
     }
 
     if state.roles.has_query() {
@@ -732,7 +758,12 @@ async fn unified_otlp_intercept_middleware(
             .unwrap_or("")
             .to_ascii_lowercase();
         if ct.contains("protobuf") {
-            return Ok(next.run(req).await);
+            let resp = next.run(req).await;
+            return Ok(if resp.status().is_success() {
+                crate::otlp_bridge::otlp_logs_protobuf_ok_response()
+            } else {
+                resp
+            });
         }
         let (parts, req_body) = req.into_parts();
         let body = axum::body::to_bytes(req_body, max_body)

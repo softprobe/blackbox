@@ -9,6 +9,7 @@ use crate::domain::{
     ReplayPlanItem, ReplayPlanStatus, ReplayPolicy, ServiceName, TargetPayload, TestCase,
     TestCaseFilter, TestCasePayload, TestCaseSource, WorkspaceId,
 };
+use crate::payload_resolver::HttpPayloadCaptureMeta;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -95,6 +96,8 @@ pub struct ReplayCaseMetadata {
     pub environment: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_capture: Option<HttpPayloadCaptureMeta>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -138,6 +141,8 @@ pub struct ReplayCaseMock {
     pub request_match: ReplayCaseMockMatch,
     #[serde(default)]
     pub response: ReplayCaseMockResponse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_capture: Option<HttpPayloadCaptureMeta>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -249,6 +254,7 @@ impl ReplayCaseDocument {
                         attributes: resp_attrs,
                         payload_type: stub.target_response.payload_type.clone(),
                     },
+                    payload_capture: stub.payload_capture.clone(),
                 }
             })
             .collect();
@@ -337,6 +343,7 @@ impl ReplayCaseDocument {
                 suite_name: tc.suite_name.clone(),
                 environment: tc.environment,
                 version: tc.version.clone(),
+                payload_capture: tc.payload.entry.payload_capture.clone(),
             },
             request: ReplayCaseRequest {
                 method: tc.payload.entry.method.clone(),
@@ -464,6 +471,7 @@ impl ReplayCaseDocument {
                             .clone()
                             .or_else(|| Some("java.lang.String".to_string())),
                     },
+                    payload_capture: m.payload_capture.clone(),
                 }
             })
             .collect();
@@ -500,6 +508,7 @@ impl ReplayCaseDocument {
                     recorded_headers,
                     recorded_body,
                     segment_id: self.request.segment_id.clone(),
+                    payload_capture: self.metadata.payload_capture.clone(),
                 },
                 mocks,
             },
@@ -1519,6 +1528,7 @@ assertions:
                     recorded_headers: BTreeMap::new(),
                     recorded_body: Some(r#"{"offers":[]}"#.to_string()),
                     segment_id: None,
+                    payload_capture: None,
                 },
                 mocks: Vec::new(),
             },

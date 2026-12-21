@@ -254,7 +254,7 @@ async fn ext_ws_echo(ws: WebSocketUpgrade) -> impl IntoResponse {
     })
 }
 
-fn local_sqlite_config(temp: &TempDir) -> Config {
+fn local_ducklake_config(temp: &TempDir) -> Config {
     let data_dir = temp.path().join("data");
     std::fs::create_dir_all(&data_dir).expect("create data dir");
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -268,6 +268,7 @@ fn local_sqlite_config(temp: &TempDir) -> Config {
     };
     let mut cfg = Config::local_sqlite(temp.path().join("catalog.sqlite"), &data_dir);
     cfg.ducklake.extension_path = ext_path.to_string_lossy().into_owned();
+    cfg.query.cache_dir = Some(temp.path().join("cache").to_string_lossy().into_owned());
     cfg.ingest.flush_interval_seconds = 0;
     cfg.maintenance.enabled = false;
     cfg.maintenance.metadata_enabled = false;
@@ -414,7 +415,7 @@ async fn extension_host_http_uds_ws_mcp_rbac_hybrid_mocker_and_async_span_hook()
     .await;
 
     let ws_id = WorkspaceId::from_str(DEFAULT_LOCAL_WORKSPACE_UUID).unwrap();
-    let cfg = Arc::new(local_sqlite_config(&temp));
+    let cfg = Arc::new(local_ducklake_config(&temp));
     let cases_dir = temp.path().join("local-cases");
     std::fs::create_dir_all(&cases_dir).unwrap();
     let auth_cfg = ArexAuthConfig::local_with(ws_id).with_local_cases_dir(&cases_dir);
@@ -795,7 +796,7 @@ async fn extension_host_http_uds_ws_mcp_rbac_hybrid_mocker_and_async_span_hook()
     .await
     .unwrap();
     let (cloud_app, _, _) = create_unified_app_with_extensions(
-        Arc::new(local_sqlite_config(&TempDir::new().unwrap())),
+        Arc::new(local_ducklake_config(&TempDir::new().unwrap())),
         None,
         ArexAuthConfig::cloud_default(),
         Some(cloud_gw_state),
@@ -890,4 +891,230 @@ async fn extension_host_http_uds_ws_mcp_rbac_hybrid_mocker_and_async_span_hook()
     t_cloud.abort();
     t_http_ext.abort();
     t_uds_ext.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn extension_span_hook_runs_at_true_post_commit_boundary_for_http_and_grpc() {
+    use opentelemetry_proto::tonic::collector::trace::v1::trace_service_client::TraceServiceClient;
+    use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+    use opentelemetry_proto::tonic::common::v1::{any_value, AnyValue, KeyValue};
+    use opentelemetry_proto::tonic::resource::v1::Resource;
+    use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, ScopeSpans, Span};
+    use softprobe_runtime::grpc_otlp::run_trace_grpc_server_local_with_hook;
+    use softprobe_server::auth::local_workspace_auth;
+    use softprobe_server::otlp_bridge::blackbox_grpc_trace_pre_ingest_hook;
+
+    let temp = TempDir::new().expect("tempdir");
+    let ws_id = WorkspaceId::from_str(DEFAULT_LOCAL_WORKSPACE_UUID).unwrap();
+
+    let ext_state = MockHttpExtState {
+        secret: EXT_TEST_HMAC.to_string(),
+        hook_delay_ms: Arc::new(AtomicU64::new(0)),
+        hooks_received: Arc::new(Mutex::new(Vec::new())),
+        seen_mcp_calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    let ext_router = Router::new()
+        .route("/manifest", get(ext_manifest_handler))
+        .route("/hooks/spans", post(ext_span_hook_handler))
+        .with_state(ext_state.clone());
+    let ext_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ext_addr = ext_listener.local_addr().unwrap();
+    let t_ext = tokio::spawn(async move {
+        let _ = axum::serve(ext_listener, ext_router).await;
+    });
+
+    let http_client = default_replay_http_client().unwrap();
+    let host = ExtensionHost::connect_from_entries(
+        vec![ExtensionConfig {
+            name: "ext_http".to_string(),
+            endpoint: format!("http://{ext_addr}"),
+        }],
+        http_client.clone(),
+    )
+    .await
+    .expect("connect ext_http");
+
+    let mut gw_cfg = GatewayConfig::local_default(ws_id);
+    gw_cfg.assertion_hmac_secret = EXT_TEST_HMAC.to_string();
+    let gw_state = GatewayState::new(gw_cfg, http_client);
+    let (app, thelake_state, _) = create_unified_app_with_extensions(
+        Arc::new(local_ducklake_config(&temp)),
+        None,
+        ArexAuthConfig::local_with(ws_id),
+        Some(gw_state),
+        &ServerRoleSet::all(),
+        host,
+    )
+    .await
+    .expect("create unified app");
+
+    let bb_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bb_base = format!("http://{}", bb_listener.local_addr().unwrap());
+    let t_bb = tokio::spawn(async move {
+        let _ = axum::serve(bb_listener, app).await;
+    });
+
+    let grpc_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let grpc_addr = grpc_listener.local_addr().unwrap();
+    let local_auth = local_workspace_auth(ws_id);
+    let pre_ingest =
+        blackbox_grpc_trace_pre_ingest_hook(thelake_state.clone(), Some(local_auth.clone()));
+    let t_grpc = tokio::spawn(async move {
+        let _ = run_trace_grpc_server_local_with_hook(
+            grpc_listener,
+            thelake_state,
+            local_auth,
+            Some(pre_ingest),
+        )
+        .await;
+    });
+
+    let client = reqwest::Client::new();
+    let now_ns = chrono::Utc::now().timestamp_nanos_opt().unwrap() as u64;
+
+    // 1. Rejected/failed HTTP ingest (forbidden sp.rec.* on /v1/traces) MUST fire 0 hooks.
+    let bad_resp = client
+        .post(format!("{bb_base}/v1/traces"))
+        .json(&json!({
+            "resourceSpans": [{
+                "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "bad-svc" } }] },
+                "scopeSpans": [{
+                    "spans": [{
+                        "traceId": "deadbeefdeadbeefdeadbeefdeadbeef",
+                        "spanId": "deadbeef11111111",
+                        "name": "GET /rejected",
+                        "startTimeUnixNano": now_ns.to_string(),
+                        "endTimeUnixNano": (now_ns + 1_000_000).to_string(),
+                        "attributes": [
+                            { "key": "sp.rec.category", "value": { "stringValue": "Servlet" } }
+                        ]
+                    }]
+                }]
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(
+        ext_state.hooks_received.lock().await.is_empty(),
+        "rejected ingest must never trigger post-commit ExtensionSpanHook"
+    );
+
+    // 2. Delayed-commit HTTP ingest (no session.id -> held in thelake's 2s correlation window):
+    //    MUST NOT fire before DuckLake commit, and MUST fire after commit flushes!
+    let delayed_trace_id = Uuid::new_v4().simple().to_string();
+    let ok_resp = client
+        .post(format!("{bb_base}/v1/traces"))
+        .json(&json!({
+            "resourceSpans": [{
+                "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "delayed-svc" } }] },
+                "scopeSpans": [{
+                    "spans": [{
+                        "traceId": delayed_trace_id,
+                        "spanId": "aaaa222233334444",
+                        "name": "GET /delayed-commit",
+                        "kind": 2,
+                        "startTimeUnixNano": now_ns.to_string(),
+                        "endTimeUnixNano": (now_ns + 2_000_000).to_string()
+                    }]
+                }]
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    // Immediately after HTTP 200 (well inside the 2s correlation hold), hook MUST NOT have fired yet!
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        ext_state.hooks_received.lock().await.is_empty(),
+        "ExtensionSpanHook fired prematurely before DuckLake post-commit!"
+    );
+
+    // Once the correlation hold flushes and DuckLake commits, the hook fires with the committed span.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let has_delayed = ext_state
+            .hooks_received
+            .lock()
+            .await
+            .iter()
+            .any(|(_, body)| body.to_string().contains(&delayed_trace_id));
+        if has_delayed {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "delayed-commit HTTP trace never fired post-commit ExtensionSpanHook"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // 3. gRPC OTLP ingest ALSO fires the post-commit ExtensionSpanHook!
+    let grpc_trace_bytes = [0x55u8; 16];
+    let grpc_trace_hex = hex::encode(grpc_trace_bytes);
+    let mut grpc_client = TraceServiceClient::connect(format!("http://{grpc_addr}"))
+        .await
+        .expect("connect gRPC TraceServiceClient");
+    grpc_client
+        .export(ExportTraceServiceRequest {
+            resource_spans: vec![ResourceSpans {
+                resource: Some(Resource {
+                    attributes: vec![KeyValue {
+                        key: "service.name".to_string(),
+                        value: Some(AnyValue {
+                            value: Some(any_value::Value::StringValue("grpc-hook-svc".to_string())),
+                        }),
+                    }],
+                    ..Default::default()
+                }),
+                scope_spans: vec![ScopeSpans {
+                    spans: vec![Span {
+                        trace_id: grpc_trace_bytes.to_vec(),
+                        span_id: [0x66u8; 8].to_vec(),
+                        name: "GET /grpc-hook".to_string(),
+                        kind: 2,
+                        start_time_unix_nano: now_ns,
+                        end_time_unix_nano: now_ns + 2_000_000,
+                        attributes: vec![KeyValue {
+                            key: "session.id".to_string(),
+                            value: Some(AnyValue {
+                                value: Some(any_value::Value::StringValue(
+                                    "grpc-sess-1".to_string(),
+                                )),
+                            }),
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        })
+        .await
+        .expect("gRPC export must succeed");
+
+    let grpc_deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        let has_grpc = ext_state
+            .hooks_received
+            .lock()
+            .await
+            .iter()
+            .any(|(_, body)| body.to_string().contains(&grpc_trace_hex));
+        if has_grpc {
+            break;
+        }
+        assert!(
+            Instant::now() < grpc_deadline,
+            "gRPC-ingested trace did not trigger post-commit ExtensionSpanHook"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    t_grpc.abort();
+    t_bb.abort();
+    t_ext.abort();
 }

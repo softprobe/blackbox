@@ -264,9 +264,17 @@ class TestVerifyTraceDetailPayload:
                 "attributes": {
                     "session.id": session_id,
                     "http.response.status_code": "200",
-                    "http.request.body.content": '{"fromCity":"LHR","toCity":"CDG"}',
-                    "http.response.body.content": '{"flights":[{"id":"AF123"}]}',
                 },
+                "events": [
+                    {
+                        "name": "http.request",
+                        "attributes": {"http.request.body": '{"fromCity":"LHR","toCity":"CDG"}'},
+                    },
+                    {
+                        "name": "http.response",
+                        "attributes": {"http.response.body": '{"flights":[{"id":"AF123"}]}'},
+                    },
+                ],
             },
         ]
 
@@ -275,7 +283,7 @@ class TestVerifyTraceDetailPayload:
 
     def test_missing_obi_outbound_and_body_terms_reported(self) -> None:
         spans = [s for s in self._detail_spans() if s["span_id"] != "obi-cli-1"]
-        spans[-1]["attributes"]["http.request.body.content"] = '{"fromCity":"JFK"}'
+        spans[-1]["events"][0]["attributes"]["http.request.body"] = '{"fromCity":"JFK"}'
         errors = verify_trace_detail_payload(spans, "sess-web-1")
         assert any("airshopping" in err for err in errors)
         assert any("LHR" in err for err in errors)
@@ -286,3 +294,12 @@ class TestVerifyTraceDetailPayload:
         spans[0]["attributes"]["sp.capture.id"] = "cap-123"
         errors = verify_trace_detail_payload(spans, "sess-web-1")
         assert any("leaked capture attributes" in err and "sp.capture.id" in err for err in errors)
+
+    def test_leaked_http_body_attributes_in_span_attributes_reported(self) -> None:
+        spans = self._detail_spans()
+        spans[-1]["attributes"]["http.request.body.content"] = '{"fromCity":"LHR","toCity":"CDG"}'
+        errors = verify_trace_detail_payload(spans, "sess-web-1")
+        assert any(
+            "leaked HTTP body attributes" in err and "http.request.body.content" in err
+            for err in errors
+        )

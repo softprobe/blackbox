@@ -96,8 +96,10 @@ def main() -> int:
                     ):
                         errors.append(f"{step.name}: Java SERVER span lacks its exact Swift CLIENT parent")
                     if span.get("service_name") == CLIENT_SERVICE:
-                        attributes = json.dumps(span.get("attributes", {}))
-                        if any(value in attributes for value in UNAPPROVED_VALUES):
+                        serialized = json.dumps(
+                            {"attributes": span.get("attributes", {}), "events": span.get("events", [])}
+                        )
+                        if any(value in serialized for value in UNAPPROVED_VALUES):
                             errors.append(f"{step.name}: Swift CLIENT span retained an unapproved value")
             return errors
 

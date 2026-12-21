@@ -9,11 +9,29 @@ import {
   resolveWindow,
 } from "./sessionRange";
 import { parseSqlQueryResult, type SqlQueryResult } from "./sqlQuery";
+import { validateRawSessionId } from "./payloadNormalizer";
 import {
   parseReplayTrafficFilter,
   resolveTraceEffectiveParents,
   type ReplayTrafficFilter,
 } from "./spUnifiedTrace";
+
+function assertValidSessionId(sessionId: string): string {
+  const valid = validateRawSessionId(sessionId);
+  if (valid === null) {
+    throw new Error(
+      "Invalid session_id: must be 1..=128 printable non-whitespace ASCII bytes without trimming",
+    );
+  }
+  return valid;
+}
+
+function assertOptionalSessionId(sessionId: string | null | undefined): string | null {
+  if (sessionId === undefined || sessionId === null) {
+    return null;
+  }
+  return assertValidSessionId(sessionId);
+}
 
 export {
   DEMO_DEFAULT_WORKSPACE_ID,
@@ -191,7 +209,7 @@ export async function createScore(
     timestamp: input.timestamp ?? new Date().toISOString(),
     trace_id: input.traceId ?? null,
     span_id: input.spanId ?? null,
-    session_id: input.sessionId ?? null,
+    session_id: assertOptionalSessionId(input.sessionId),
     name: input.name,
     data_type: dataType,
     numeric_value: dataType === "numeric" ? input.numericValue ?? null : null,
@@ -240,6 +258,10 @@ export type SpanDetail = SpanSummary & {
   events: SpanEvent[];
   resource_attributes?: Record<string, string>;
   scores?: Score[];
+  http_request_body?: string | null;
+  http_response_body?: string | null;
+  http_request_headers?: string | null;
+  http_response_headers?: string | null;
 };
 
 export type TraceDetail = {
@@ -1362,7 +1384,10 @@ export async function evaluatePolicySessionApi(
   persistedFindings: ReviewFinding[];
   scoreFactsSubmitted: number;
 }> {
-  return workerRequest(token, "POST", withTenantQuery("/api/ops/policies/evaluate-session", input.workspaceId ?? input.tenantId), input);
+  const validatedSessionId = assertOptionalSessionId(input.sessionId);
+  const payload =
+    validatedSessionId !== null ? { ...input, sessionId: validatedSessionId } : input;
+  return workerRequest(token, "POST", withTenantQuery("/api/ops/policies/evaluate-session", input.workspaceId ?? input.tenantId), payload);
 }
 
 
@@ -1507,7 +1532,7 @@ export async function searchSpans(
     to: filters.to,
     limit: 100,
   };
-  if (filters.sessionId) payload.session_id = filters.sessionId;
+  if (filters.sessionId) payload.session_id = assertValidSessionId(filters.sessionId);
   if (filters.traceId) payload.trace_id = filters.traceId;
   if (filters.modelName) payload.model_name = filters.modelName;
   if (filters.userId) payload.user_id = filters.userId;
@@ -1806,13 +1831,14 @@ export async function searchSessionSpans(
   to: string,
   signal?: AbortSignal,
 ): Promise<SearchResult<SpanSummary>> {
+  const validSessionId = assertValidSessionId(sessionId);
   return searchSpans(
     config,
     {
       ...defaultFilters(),
       from,
       to,
-      sessionId,
+      sessionId: validSessionId,
     },
     signal,
   );
@@ -1840,7 +1866,9 @@ export async function getTrace(
     to: bounds.to,
     limit: String(TRACE_PAGE_LIMIT),
   });
-  if (sessionId) qs.set("session_id", sessionId);
+  if (sessionId !== undefined) {
+    qs.set("session_id", assertValidSessionId(sessionId));
+  }
   const first = await request<TraceDetail>(
     config,
     "GET",
@@ -1877,10 +1905,11 @@ export async function getSession(
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<SessionDetail> {
+  const validSessionId = assertValidSessionId(sessionId);
   return request<SessionDetail>(
     config,
     "GET",
-    `/v1/sessions/${encodeURIComponent(sessionId)}`,
+    `/v1/sessions/${encodeURIComponent(validSessionId)}`,
     undefined,
     signal,
   );
@@ -1912,11 +1941,12 @@ export async function getSessionRecording(
   signal?: AbortSignal,
   limit = 200,
 ): Promise<SessionRecording> {
+  const validSessionId = assertValidSessionId(sessionId);
   const qs = new URLSearchParams({ limit: String(limit) });
   return request<SessionRecording>(
     config,
     "GET",
-    `/v1/sessions/${encodeURIComponent(sessionId)}/recording?${qs}`,
+    `/v1/sessions/${encodeURIComponent(validSessionId)}/recording?${qs}`,
     undefined,
     signal,
   );
@@ -1932,7 +1962,9 @@ export async function getSpan(
 ): Promise<SpanDetail> {
   const bounds = resolveBoundedTimeWindow({ from, to });
   const qs = new URLSearchParams({ from: bounds.from, to: bounds.to });
-  if (sessionId) qs.set("session_id", sessionId);
+  if (sessionId !== undefined) {
+    qs.set("session_id", assertValidSessionId(sessionId));
+  }
   return request(
     config,
     "GET",

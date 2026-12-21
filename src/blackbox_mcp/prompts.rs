@@ -42,11 +42,19 @@ pub fn get_mcp_prompt(name: &str, args: &Value) -> Result<Value, String> {
     if name != "generate_e2e_test" {
         return Err(format!("Unknown prompt: {name}"));
     }
-    let session_id = args
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let session_id = match args.get("session_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => match crate::payload_resolver::validate_raw_session_id(s) {
+            Some(valid) => Some(valid),
+            None => {
+                return Err(
+                    "Invalid session_id: must be 1..=128 printable non-whitespace ASCII bytes without trimming"
+                        .to_string(),
+                )
+            }
+        },
+        _ => return Err("Invalid session_id: must be a string".to_string()),
+    };
     let trace_id = args
         .get("trace_id")
         .and_then(Value::as_str)
@@ -148,5 +156,10 @@ mod tests {
 
         assert!(get_mcp_prompt("unknown", &json!({})).is_err());
         assert!(get_mcp_prompt("generate_e2e_test", &json!({"platform": "roku"})).is_err());
+        assert!(
+            get_mcp_prompt("generate_e2e_test", &json!({"session_id": " session+1 "})).is_err(),
+            "padded session_id must be rejected without trimming"
+        );
+        assert!(get_mcp_prompt("generate_e2e_test", &json!({"session_id": 123})).is_err());
     }
 }

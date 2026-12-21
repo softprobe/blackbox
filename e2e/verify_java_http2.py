@@ -15,6 +15,7 @@ from uuid import uuid4
 import httpx
 
 from clients import TheLakeClient, extract_spans_payload
+from invariants import LEGACY_HTTP_BODY_ATTRIBUTES, canonical_http_event_body
 from local_stack import (
     STORAGE_MODES, _docker, _published_url, _require_running, _start_container, _wait_for_http,
     ensure_blackbox_image, start_local_blackbox_stack,
@@ -91,16 +92,23 @@ def verify_collector_parents(endpoint: str, client: TheLakeClient) -> None:
     )
     committed = extract_spans_payload(client.get_trace_details(trace_id))
     assert len(committed) == len(cases), f"Expected one committed span per Collector case, got {len(committed)}"
+
     for span in committed:
         label, parent = expected[span["span_id"]]
         assert span["parent_span_id"] == parent, f"{label} emitted unexpected parent {span['parent_span_id']}"
         attrs = span["attributes"]
-        assert json.loads(attrs["http.request.body"]) == {"cardNumber": "[REDACTED]"}, label
-        assert json.loads(attrs["http.response.body"]) == {"status": "SUCCESS"}, label
+        req_body = canonical_http_event_body(span, "request")
+        resp_body = canonical_http_event_body(span, "response")
+        assert req_body is not None and json.loads(req_body) == {"cardNumber": "[REDACTED]"}, label
+        assert resp_body is not None and json.loads(resp_body) == {"status": "SUCCESS"}, label
+        assert not attrs.keys() & LEGACY_HTTP_BODY_ATTRIBUTES, (
+            f"{label} leaked HTTP body attributes into span.attributes: {sorted(attrs.keys() & LEGACY_HTTP_BODY_ATTRIBUTES)}"
+        )
         assert not attrs.keys() & {
             "sp_tags_json", "sp.upstream.span_id", "sp_target_request_json", "sp_target_response_json", "baggage",
         }, label
         assert "fixture-only" not in json.dumps(attrs), label
+        assert "fixture-only" not in json.dumps(span.get("events") or []), label
 
 
 def wait_for_java_capture(app: str, container: str) -> None:

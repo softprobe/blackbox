@@ -24,7 +24,7 @@ import {
 } from "./productSessionMap";
 import { RichPayloadView } from "./RichPayloadView";
 import { buildSessionTestPrompt, type SessionTestPlatform } from "./sessionTestPrompt";
-import { isArexReplaySpan } from "./spUnifiedTrace";
+import { filterSessionSpansForObservation, isArexReplaySpan } from "./spUnifiedTrace";
 import {
   SESSION_VIEW_MODES,
   allEvidenceCandidates,
@@ -44,6 +44,7 @@ import {
   type SessionViewMode,
   type TrajectoryNode,
 } from "./sessionTrajectory";
+import { sanitizeObservationSpanDetail } from "./payloadNormalizer";
 import {
   coalesceHttpBodySpans,
   extractUiActionSemantics,
@@ -495,13 +496,28 @@ export function ProductSessionDetailView({
   // Trajectory / Trace always default to the full tree. "Relevant" is an
   // explicit opt-in toggle (do not auto-enable when a Finding appears).
 
+  const sessionFilter = useMemo(
+    () => filterSessionSpansForObservation(session.spans, showReplaySpans),
+    [session.spans, showReplaySpans],
+  );
+  const propFilter = useMemo(
+    () =>
+      filterSessionSpansForObservation(
+        spans as readonly (SpanSummary & Partial<SpanDetail>)[],
+        showReplaySpans,
+      ),
+    [spans, showReplaySpans],
+  );
   const coalescedSession = useMemo(
-    () => coalesceHttpBodySpans(session.spans),
-    [session.spans],
+    () => coalesceHttpBodySpans(sessionFilter.isolatedSpans.map(sanitizeObservationSpanDetail)),
+    [sessionFilter.isolatedSpans],
   );
   const coalescedProp = useMemo(
-    () => coalesceHttpBodySpans(spans),
-    [spans],
+    () =>
+      coalesceHttpBodySpans(
+        propFilter.isolatedSpans.map(sanitizeObservationSpanDetail),
+      ),
+    [propFilter.isolatedSpans],
   );
   const details = useMemo(() => {
     const map = new Map<string, SpanDetail>(coalescedSession.details);
@@ -513,39 +529,24 @@ export function ProductSessionDetailView({
 
   const replaySpanCount = useMemo(() => {
     const seen = new Set<string>();
-    for (const s of coalescedSession.spans) {
+    for (const s of sessionFilter.obsVisibleSpans) {
       if (isArexReplaySpan(s, details.get(s.span_id))) {
         seen.add(`${s.trace_id}:${s.span_id}`);
       }
     }
-    for (const s of coalescedProp.spans) {
+    for (const s of propFilter.obsVisibleSpans) {
       if (isArexReplaySpan(s as Partial<SpanDetail>, details.get(s.span_id))) {
         seen.add(`${s.trace_id}:${s.span_id}`);
       }
     }
     return seen.size;
-  }, [coalescedSession.spans, coalescedProp.spans, details]);
+  }, [sessionFilter.obsVisibleSpans, propFilter.obsVisibleSpans, details]);
 
-  const visibleSessionSpans = useMemo(
-    () =>
-      showReplaySpans
-        ? coalescedSession.spans
-        : coalescedSession.spans.filter((s) => !isArexReplaySpan(s, details.get(s.span_id))),
-    [coalescedSession.spans, details, showReplaySpans],
-  );
   const normalizedSession = useMemo(
-    () => ({ ...session, spans: visibleSessionSpans }),
-    [session, visibleSessionSpans],
+    () => ({ ...session, spans: coalescedSession.spans }),
+    [session, coalescedSession.spans],
   );
-  const effectiveSpans = useMemo(
-    () =>
-      showReplaySpans
-        ? coalescedProp.spans
-        : coalescedProp.spans.filter(
-            (s) => !isArexReplaySpan(s as Partial<SpanDetail>, details.get(s.span_id)),
-          ),
-    [coalescedProp.spans, details, showReplaySpans],
-  );
+  const effectiveSpans = coalescedProp.spans;
 
   const sessionMobileBadges = useMemo(() => {
     const platforms = new Set<"iOS" | "Android">();

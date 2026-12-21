@@ -35,13 +35,14 @@ import { ReplayPane } from "./detail/ReplayPane";
 import { WebReplayPane } from "./detail/WebReplayPane";
 import { Sline } from "./detail/Sline";
 import { buildSegments, CopyOnClick, roundOfSpan, ScoreButtons, type TraceSeg } from "./detail/shared";
+import { sanitizeObservationSpanDetail } from "./payloadNormalizer";
 import {
   coalesceHttpBodySpans,
   computeSessionPromptDeltas,
   effectiveSpanType,
   normalizeSpanPayload,
 } from "./spanSemantics";
-import { isArexReplaySpan } from "./spUnifiedTrace";
+import { filterSessionSpansForObservation } from "./spUnifiedTrace";
 import "./detail/WebReplayPane.css";
 
 type Props = {
@@ -153,19 +154,15 @@ export function SessionDetailView({
   useEffect(() => {
     setShowReplaySpans(false);
   }, [session.session_id]);
-  const coalesced = useMemo(() => coalesceHttpBodySpans(spans), [spans]);
-  const replaySpanCount = useMemo(
-    () =>
-      coalesced.spans.filter((s) => isArexReplaySpan(s, coalesced.details.get(s.span_id))).length,
-    [coalesced.spans, coalesced.details],
+  const { isolatedSpans, replaySpanCount } = useMemo(
+    () => filterSessionSpansForObservation(spans, showReplaySpans),
+    [spans, showReplaySpans],
   );
-  const effectiveSpans = useMemo(
-    () =>
-      showReplaySpans
-        ? coalesced.spans
-        : coalesced.spans.filter((s) => !isArexReplaySpan(s, coalesced.details.get(s.span_id))),
-    [coalesced.spans, coalesced.details, showReplaySpans],
+  const coalesced = useMemo(
+    () => coalesceHttpBodySpans(isolatedSpans.map(sanitizeObservationSpanDetail)),
+    [isolatedSpans],
   );
+  const effectiveSpans = coalesced.spans;
   const details = coalesced.details;
   const sessionPromptDeltas = useMemo(
     () => computeSessionPromptDeltas(effectiveSpans, details),

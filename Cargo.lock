@@ -3843,6 +3843,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "toml",
+ "tonic 0.14.10",
  "tower",
  "tower-http 0.5.2",
  "tracing",
@@ -4221,7 +4222,7 @@ dependencies = [
 [[package]]
 name = "thelake"
 version = "0.1.0"
-source = "git+https://github.com/softprobe/thelake.git?branch=main#30062b5f856c02d582af00fb52f140bbd9aae07b"
+source = "git+https://github.com/softprobe/thelake.git?branch=main#d8a7731d7dfa3edb968691852dccd9194f70a1e0"
 dependencies = [
  "anyhow",
  "arrow",

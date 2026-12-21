@@ -794,11 +794,20 @@ printf '%s\n' "$OTEL_EBPF_AUTO_TARGET_EXE" "$OTEL_EXPORTER_OTLP_ENDPOINT" \
         let receipt = dir.path().join("env.txt");
         let env = BTreeMap::from([
             ("OBI_ENV_RECEIPT".into(), receipt.display().to_string()),
-            ("OTEL_EXPORTER_OTLP_ENDPOINT".into(), "http://127.0.0.1:4318".into()),
-            ("OTEL_EXPORTER_OTLP_HEADERS".into(), "Authorization=Bearer test-key".into()),
+            (
+                "OTEL_EXPORTER_OTLP_ENDPOINT".into(),
+                "http://127.0.0.1:4318".into(),
+            ),
+            (
+                "OTEL_EXPORTER_OTLP_HEADERS".into(),
+                "Authorization=Bearer test-key".into(),
+            ),
             ("OTEL_SERVICE_NAME".into(), "travel-ota".into()),
         ]);
-        let mut target = Command::new("sleep").arg("30").spawn().expect("start service");
+        let mut target = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("start service");
         let exe = fs::read_link(format!("/proc/{}/exe", target.id()));
         let sidecar = spawn_obi_sidecar(&obi, target.id(), &env).and_then(|mut proc| {
             anyhow::ensure!(proc.wait()?.success(), "OBI test script failed");

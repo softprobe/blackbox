@@ -170,7 +170,11 @@ def main() -> int:
             if Counter(browser_ids) != Counter(business_browser_ids):
                 errors.append("Expected exactly the four browser CLIENT spans without recorder or background telemetry")
             if any(
-                any(secret in json.dumps(span.get("attributes")) for secret in ("4111111111111111", DOCUMENT_NUMBER))
+                any(
+                    secret in json.dumps(span.get("attributes"))
+                    or secret in json.dumps(span.get("events"))
+                    for secret in ("4111111111111111", DOCUMENT_NUMBER)
+                )
                 for trace in traces.values() for span in trace
             ):
                 errors.append("Persisted spans exposed a raw payment card or document number")

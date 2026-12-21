@@ -20,7 +20,11 @@ use uuid::Uuid;
 
 use super::semantic_actions::{
     downstream_http_labels, format_semantic_actions_timeline, infer_semantic_actions_from_spans,
-    mobile_platform, parse_attr_map, strip_sp_json_prefix,
+    mobile_platform, parse_attr_map,
+};
+use crate::payload_resolver::{
+    coalesce_http_body_spans as resolve_and_coalesce_http_body_spans,
+    is_valid_session_id as is_valid_canonical_session_id,
 };
 
 pub fn is_blackbox_core_tool_name(name: &str) -> bool {
@@ -458,92 +462,8 @@ async fn resolve_bounds(
     (from_iso, to_iso)
 }
 
-fn non_empty_body_value(v: Option<&Value>) -> Option<Value> {
-    let val = v?;
-    if val.is_null() {
-        return None;
-    }
-    if val.as_str().is_some_and(|s| s.is_empty()) {
-        return None;
-    }
-    Some(val.clone())
-}
-
 pub fn coalesce_http_body_spans(spans: Vec<Value>) -> Vec<Value> {
-    let mut bodies_by_parent: HashMap<String, Vec<Value>> = HashMap::new();
-    let mut regular = Vec::new();
-    for sp in spans {
-        let attrs = parse_attr_map(&sp);
-        let span_type = attrs
-            .get("sp.span.type")
-            .or_else(|| attrs.get("sp_span_type"))
-            .or_else(|| attrs.get("span_type"))
-            .or_else(|| attrs.get("observation_type"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if span_type == "http_body" {
-            if let Some(parent_id) = attrs
-                .get("sp.parent.span_id")
-                .or_else(|| attrs.get("sp_parent_span_id"))
-                .or_else(|| sp.get("parent_span_id"))
-                .or_else(|| sp.get("parentSpanId"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                bodies_by_parent
-                    .entry(parent_id.to_string())
-                    .or_default()
-                    .push(sp);
-                continue;
-            }
-        }
-        regular.push(sp);
-    }
-
-    for sp in &mut regular {
-        let sid = sp
-            .get("span_id")
-            .or_else(|| sp.get("spanId"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let attrs = parse_attr_map(sp);
-        let mut req_body = non_empty_body_value(sp.get("input"))
-            .or_else(|| non_empty_body_value(attrs.get("http.request.body")));
-        let mut res_body = non_empty_body_value(sp.get("output"))
-            .or_else(|| non_empty_body_value(attrs.get("http.response.body")));
-        if let Some(body_spans) = bodies_by_parent.remove(&sid) {
-            for bs in body_spans {
-                let battrs = parse_attr_map(&bs);
-                if req_body.is_none() {
-                    req_body = non_empty_body_value(bs.get("input"))
-                        .or_else(|| non_empty_body_value(battrs.get("http.request.body")));
-                }
-                if res_body.is_none() {
-                    res_body = non_empty_body_value(bs.get("output"))
-                        .or_else(|| non_empty_body_value(battrs.get("http.response.body")));
-                }
-            }
-        }
-        if let Some(obj) = sp.as_object_mut() {
-            if let Some(r) = req_body {
-                let cleaned = r
-                    .as_str()
-                    .map(|s| json!(strip_sp_json_prefix(s)))
-                    .unwrap_or(r);
-                obj.insert("input".to_string(), cleaned);
-            }
-            if let Some(r) = res_body {
-                let cleaned = r
-                    .as_str()
-                    .map(|s| json!(strip_sp_json_prefix(s)))
-                    .unwrap_or(r);
-                obj.insert("output".to_string(), cleaned);
-            }
-        }
-    }
-    regular
+    resolve_and_coalesce_http_body_spans(spans)
 }
 
 pub fn normalize_span_identities_and_titles(mut spans: Vec<Value>) -> Vec<Value> {
@@ -1065,7 +985,7 @@ pub async fn execute_mcp_tool(
             let Some(sid) = args.get("session_id").and_then(Value::as_str) else {
                 return invalid_arg("session_id is required");
             };
-            if !is_valid_safe_telemetry_id(sid) {
+            if !is_valid_canonical_session_id(sid) {
                 return invalid_arg("Invalid session_id");
             }
             let explicit_from = args
@@ -1154,7 +1074,7 @@ pub async fn execute_mcp_tool(
             let Some(sid) = args.get("session_id").and_then(Value::as_str) else {
                 return invalid_arg("session_id is required");
             };
-            if !is_valid_safe_telemetry_id(sid) {
+            if !is_valid_canonical_session_id(sid) {
                 return invalid_arg("Invalid session_id");
             }
             let (from, to) = resolve_bounds(
@@ -1211,7 +1131,7 @@ pub async fn execute_mcp_tool(
             let Some(sid) = args.get("session_id").and_then(Value::as_str) else {
                 return invalid_arg("session_id is required");
             };
-            if !is_valid_safe_telemetry_id(sid) {
+            if !is_valid_canonical_session_id(sid) {
                 return invalid_arg("Invalid session_id");
             }
             let limit = args
@@ -1237,10 +1157,11 @@ pub async fn execute_mcp_tool(
             {
                 return invalid_arg("from_time/to_time must be valid RFC3339 UTC timestamps");
             }
-            let sid_arg = args.get("session_id").and_then(Value::as_str);
-            if sid_arg.is_some_and(|s| !is_valid_safe_telemetry_id(s)) {
-                return invalid_arg("Invalid session_id");
-            }
+            let sid_arg = match args.get("session_id") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if is_valid_canonical_session_id(s) => Some(s.as_str()),
+                _ => return invalid_arg("Invalid session_id"),
+            };
             if args
                 .get("trace_id")
                 .and_then(Value::as_str)
@@ -1285,7 +1206,10 @@ pub async fn execute_mcp_tool(
             if !span_types.is_empty() {
                 req.insert("span_types".to_string(), json!(span_types));
             }
-            for k in ["session_id", "trace_id", "model_name", "user_id", "cursor"] {
+            if let Some(sid) = sid_arg {
+                req.insert("session_id".to_string(), json!(sid));
+            }
+            for k in ["trace_id", "model_name", "user_id", "cursor"] {
                 if let Some(v) = args
                     .get(k)
                     .and_then(Value::as_str)
@@ -1331,7 +1255,11 @@ pub async fn execute_mcp_tool(
                 return invalid_arg("Invalid span_id");
             }
             let trace_id = args.get("trace_id").and_then(Value::as_str);
-            let session_id = args.get("session_id").and_then(Value::as_str);
+            let session_id = match args.get("session_id") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if is_valid_canonical_session_id(s) => Some(s.as_str()),
+                _ => return invalid_arg("Invalid session_id"),
+            };
             if let Some(tid) = trace_id {
                 if !is_valid_safe_telemetry_id(tid) {
                     return invalid_arg("Invalid trace_id");
@@ -1528,7 +1456,7 @@ pub async fn execute_mcp_tool(
             let Some(sid) = args.get("session_id").and_then(Value::as_str) else {
                 return invalid_arg("session_id is required");
             };
-            if !is_valid_safe_telemetry_id(sid) {
+            if !is_valid_canonical_session_id(sid) {
                 return invalid_arg("Invalid session_id");
             }
             let (from, to) = resolve_bounds(
@@ -1934,7 +1862,7 @@ pub async fn execute_mcp_tool(
             let Some(sid) = args.get("session_id").and_then(Value::as_str) else {
                 return invalid_arg("session_id is required");
             };
-            if !is_valid_safe_telemetry_id(sid) {
+            if !is_valid_canonical_session_id(sid) {
                 return invalid_arg("Invalid session_id");
             }
             let explicit_from = args

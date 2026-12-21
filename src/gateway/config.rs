@@ -109,6 +109,9 @@ pub struct GatewayConfig {
     pub lisavm_api_token: Option<String>,
     pub demo_workspace_id: WorkspaceId,
     pub demo_agent_ingestion_key: Option<String>,
+    pub recording_ingest_token: Option<String>,
+    pub recording_assertion_secret: Option<String>,
+    pub recording_workspace_id: Option<WorkspaceId>,
     pub dev_fixtures: bool,
     pub policy_source_upload_dir: PathBuf,
 }
@@ -172,6 +175,15 @@ impl GatewayConfig {
             }
         });
 
+        let recording_ingest_token = optional_env("SOFTPROBE_RECORDING_INGEST_TOKEN")
+            .or_else(|| optional_env("SP_THELAKE_RECORDING_BEARER_TOKEN"))
+            .or_else(|| optional_env("RECORDING_INGEST_TOKEN"));
+        let recording_assertion_secret = optional_env("SOFTPROBE_RECORDING_ASSERTION_SECRET")
+            .or_else(|| optional_env("RECORDING_ASSERTION_SECRET"))
+            .or_else(|| optional_env("RECORDING_ASSERTION_HMAC_SECRET"));
+        let recording_workspace_id = optional_env("SOFTPROBE_RECORDING_WORKSPACE_ID")
+            .and_then(|v| WorkspaceId::from_str(&v).ok());
+
         Ok(Self {
             auth_mode,
             local_workspace_id,
@@ -217,6 +229,9 @@ impl GatewayConfig {
             lisavm_api_token: optional_env("LISAVM_API_TOKEN"),
             demo_workspace_id,
             demo_agent_ingestion_key: optional_env("DEMO_AGENT_INGESTION_KEY"),
+            recording_ingest_token,
+            recording_assertion_secret,
+            recording_workspace_id,
             dev_fixtures,
             policy_source_upload_dir,
         })
@@ -262,6 +277,9 @@ impl GatewayConfig {
             demo_workspace_id: WorkspaceId::from_str(DEMO_DEFAULT_WORKSPACE_UUID)
                 .expect("valid default demo workspace UUID"),
             demo_agent_ingestion_key: None,
+            recording_ingest_token: None,
+            recording_assertion_secret: None,
+            recording_workspace_id: None,
             dev_fixtures: false,
             policy_source_upload_dir: std::env::temp_dir().join("softprobe-policy-uploads"),
         }

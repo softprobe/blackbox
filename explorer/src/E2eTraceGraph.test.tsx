@@ -21,6 +21,8 @@ import {
 } from "./e2eForest";
 import langchainFixture from "./fixtures/langchain-react-agent-spans.json";
 import travelSessionFixture from "./fixtures/otel-travel-session-spans.json";
+import { TraceViewer } from "./TraceViewer";
+import { parseTempoTraceResponse } from "./tempoApi";
 
 const TURN2_TRACE = "10000000000000000000000000000006";
 const TURN5_TRACE = "10000000000000000000000000000003";
@@ -611,6 +613,150 @@ describe("E2eSpanDetails drawer", () => {
     expect(detailsHtml).toContain(">UI<");
     expect(detailsHtml).toContain(">Android<");
     expect(detailsHtml).toContain(">Host Agent<");
+  });
+
+  it("R1 P1-10A/B: never renders suppressed payloads or disabled/omitted legacy headers in E2eSpanDetails or TraceViewer", () => {
+    // 1. Suppressed span with raw body in attributes, resource_attributes, and events
+    const suppressedSpan: E2eSpanInput = {
+      trace_id: "cccccccccccccccccccccccccccccccc",
+      span_id: "1111111111111111",
+      parent_span_id: null,
+      name: "POST /secret",
+      span_type: "http.server",
+      service_name: "vault-api",
+      start_time: "2026-12-20T00:00:00.000Z",
+      end_time: "2026-12-20T00:00:00.050Z",
+      status_code: "OK",
+      http_request_body: "ENCRYPTED_PHYSICAL_LEAK",
+      attributes: {
+        "http.request.method": "POST",
+        "url.path": "/secret",
+        "payload.capture": "policy_suppressed",
+        "sp.http.request.body": "ENCRYPTED_NEVER_SHOW",
+        "http.request.header.authorization": "sp.json:BEARER_LEAK",
+      },
+      resource_attributes: {
+        "service.name": "vault-api",
+        "sp.http.request.body": "RES_SECRET_LEAK",
+      },
+      events: [
+        {
+          name: "http.request",
+          attributes: {
+            "http.request.body": "EVENT_SECRET_LEAK",
+            "http.request.headers": '{"authorization":"EVENT_HDR_LEAK"}',
+          },
+        },
+      ],
+    };
+    const suppressedHtml = renderToStaticMarkup(
+      <E2eSpanDetails
+        span={suppressedSpan}
+        children={[]}
+        sessionSpans={[suppressedSpan]}
+        onSelect={() => {}}
+      />,
+    );
+    for (const secret of [
+      "ENCRYPTED_PHYSICAL_LEAK",
+      "ENCRYPTED_NEVER_SHOW",
+      "BEARER_LEAK",
+      "RES_SECRET_LEAK",
+      "EVENT_SECRET_LEAK",
+      "EVENT_HDR_LEAK",
+    ]) {
+      expect(suppressedHtml).not.toContain(secret);
+    }
+    expect(suppressedHtml).toContain("Request body suppressed by capture policy.");
+
+    // 2. Absent body + headers disabled/omitted must NOT fall back to legacy http.request.header.* attributes
+    const disabledHeadersSpan: E2eSpanInput = {
+      trace_id: "cccccccccccccccccccccccccccccccc",
+      span_id: "2222222222222222",
+      parent_span_id: null,
+      name: "GET /headers-off",
+      span_type: "http.server",
+      service_name: "vault-api",
+      start_time: "2026-12-20T00:00:00.000Z",
+      end_time: "2026-12-20T00:00:00.050Z",
+      status_code: "OK",
+      attributes: {
+        "http.request.method": "GET",
+        "url.path": "/headers-off",
+        "payload.headers.capture": "disabled",
+        "http.request.header.x-secret": "sp.json:LEAKED_REQ_HEADER",
+        "http.response.header.set-cookie": "LEAKED_RESP_HEADER",
+      },
+      events: [],
+    };
+    const disabledHeadersHtml = renderToStaticMarkup(
+      <E2eSpanDetails
+        span={disabledHeadersSpan}
+        children={[]}
+        sessionSpans={[disabledHeadersSpan]}
+        onSelect={() => {}}
+      />,
+    );
+    expect(disabledHeadersHtml).not.toContain("LEAKED_REQ_HEADER");
+    expect(disabledHeadersHtml).not.toContain("LEAKED_RESP_HEADER");
+
+    // 3. TraceViewer raw inspector also hides suppressed values even if passed directly
+    const parsedTrace = parseTempoTraceResponse("cccccccccccccccccccccccccccccccc", {
+      batches: [
+        {
+          resource: {
+            attributes: [
+              { key: "service.name", value: { stringValue: "vault-api" } },
+              { key: "sp.http.request.body", value: { stringValue: "RES_SECRET_LEAK" } },
+            ],
+          },
+          scopeSpans: [
+            {
+              spans: [
+                {
+                  traceId: "cccccccccccccccccccccccccccccccc",
+                  spanId: "1111111111111111",
+                  name: "POST /secret",
+                  kind: 2,
+                  startTimeUnixNano: "1710000000000000000",
+                  endTimeUnixNano: "1710000000050000000",
+                  attributes: [
+                    { key: "http.request.method", value: { stringValue: "POST" } },
+                    { key: "payload.capture", value: { stringValue: "policy_suppressed" } },
+                    { key: "sp.http.request.body", value: { stringValue: "ENCRYPTED_NEVER_SHOW" } },
+                  ],
+                  events: [
+                    {
+                      name: "http.request",
+                      timeUnixNano: "1710000000010000000",
+                      attributes: [
+                        { key: "http.request.body", value: { stringValue: "EVENT_SECRET_LEAK" } },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const viewerHtml = renderToStaticMarkup(
+      <TraceViewer
+        trace={parsedTrace}
+        selectedSpanId="1111111111111111"
+        viewMode="waterfall"
+        onSelectSpan={() => {}}
+        onViewModeChange={() => {}}
+        onBack={() => {}}
+        onOpenSession={() => {}}
+        onFilterInTraceQl={() => {}}
+      />,
+    );
+    expect(viewerHtml).not.toContain("ENCRYPTED_NEVER_SHOW");
+    expect(viewerHtml).not.toContain("RES_SECRET_LEAK");
+    expect(viewerHtml).not.toContain("EVENT_SECRET_LEAK");
+    expect(viewerHtml).toContain("Request body suppressed by capture policy.");
   });
 
   it("renders pi.turn as Agent Turn and pi.generation as LLM call with plum service tone", () => {

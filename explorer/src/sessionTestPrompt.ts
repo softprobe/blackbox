@@ -1,3 +1,5 @@
+import { validateRawSessionId } from "./payloadNormalizer";
+
 export type TestAuthoringPlatform = "web" | "ios" | "android";
 export type SessionTestPlatform = TestAuthoringPlatform;
 export type TestAuthoringFlow = "spec" | "session" | "regression";
@@ -14,13 +16,13 @@ export interface SessionTestPromptInput {
 export function resolveTestAuthoringFlow(
   input: Pick<SessionTestPromptInput, "sessionId" | "traceId">,
 ): TestAuthoringFlow {
-  if (input.sessionId?.trim()) return "session";
+  if (validateRawSessionId(input.sessionId) !== null) return "session";
   if (input.traceId?.trim()) return "regression";
   return "spec";
 }
 
 export function buildSessionTestPrompt(input: SessionTestPromptInput): string {
-  const sessionId = input.sessionId?.trim() || undefined;
+  const sessionId = validateRawSessionId(input.sessionId) ?? undefined;
   const traceId = input.traceId?.trim() || undefined;
   const workspaceId = input.workspaceId?.trim() || undefined;
   const goal = input.goal?.trim() || undefined;

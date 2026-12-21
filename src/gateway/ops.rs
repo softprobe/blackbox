@@ -442,6 +442,22 @@ fn str_field(v: &Value, camel: &str, snake: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Strictly validate an optional `sessionId`/`session_id` JSON field against the canonical raw
+/// `session.id` grammar (`0x21..=0x7E`, `1..=128`B) WITHOUT trimming (§2, G11).
+fn raw_session_id_field(v: &Value) -> Result<Option<String>, String> {
+    let raw = match v.get("sessionId").or_else(|| v.get("session_id")) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => return Err("Invalid session_id: must be a string".to_string()),
+    };
+    crate::payload_resolver::validate_raw_session_id(raw)
+        .map(|s| Some(s.to_string()))
+        .ok_or_else(|| {
+            "Invalid session_id: must be 1..=128 printable non-whitespace ASCII bytes without trimming"
+                .to_string()
+        })
+}
+
 fn parse_structured_rule_from_value(v: &Value, policy_id: &str) -> Option<StructuredPolicyRule> {
     let id = str_field(v, "id", "rule_id").unwrap_or_else(|| "R-01".to_string());
     let title = str_field(v, "title", "title").or_else(|| str_field(v, "text", "text"))?;
@@ -538,7 +554,9 @@ async fn fetch_spans_for_finding(
         let mut filter = Map::new();
         if let Some(tid) = trace_id.filter(|s| !s.is_empty()) {
             filter.insert("trace_ids".to_string(), json!([tid]));
-        } else if let Some(sid) = session_id.filter(|s| !s.is_empty()) {
+        } else if let Some(sid) =
+            session_id.and_then(crate::payload_resolver::validate_raw_session_id)
+        {
             filter.insert("session_id".to_string(), json!(sid));
         } else {
             break;
@@ -627,7 +645,7 @@ fn find_internal_finding(
     let eval_run_id = str_field(finding, "evalRunId", "eval_run_id")?;
     let eval_name = str_field(finding, "evalName", "eval_name")?;
     let result = str_field(finding, "result", "result")?;
-    let session_id = str_field(finding, "sessionId", "session_id");
+    let session_id = raw_session_id_field(finding).ok()?;
     let trace_id = str_field(finding, "traceId", "trace_id");
     let span_id = str_field(finding, "spanId", "span_id");
     if session_id.is_none() && trace_id.is_none() && span_id.is_none() {
@@ -1080,7 +1098,7 @@ pub async fn finding_trace_handler(
         Err(res) => return *res,
     };
     let trace_id = str_field(&finding, "traceId", "trace_id");
-    let session_id = str_field(&finding, "sessionId", "session_id");
+    let session_id = raw_session_id_field(&finding).ok().flatten();
     let spans =
         fetch_spans_for_finding(&state, ws_id, trace_id.as_deref(), session_id.as_deref()).await;
 
@@ -2414,8 +2432,11 @@ pub async fn evaluate_session_handler(
         Ok(w) => w,
         Err(r) => return r,
     };
-    let session_id =
-        str_field(&body, "sessionId", "session_id").unwrap_or_else(|| "session-adhoc".to_string());
+    let session_id = match raw_session_id_field(&body) {
+        Ok(Some(sid)) => sid,
+        Ok(None) => "session-adhoc".to_string(),
+        Err(msg) => return gateway_error(StatusCode::BAD_REQUEST, &msg),
+    };
     let agent_name =
         str_field(&body, "agent", "agent_name").unwrap_or_else(|| "Unknown Agent".to_string());
     let filter_policy_id = str_field(&body, "policyId", "policy_id");
@@ -2582,4 +2603,43 @@ pub async fn evaluate_session_handler(
             "scoreFactsSubmitted": scores_submitted,
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_session_id_field_rejects_padded_and_non_string_values_without_trimming() {
+        assert_eq!(raw_session_id_field(&json!({})).unwrap(), None);
+        assert_eq!(
+            raw_session_id_field(&json!({ "sessionId": "session+1" })).unwrap(),
+            Some("session+1".to_string())
+        );
+        assert_eq!(
+            raw_session_id_field(&json!({ "session_id": "sess=abc" })).unwrap(),
+            Some("sess=abc".to_string())
+        );
+        assert!(
+            raw_session_id_field(&json!({ "sessionId": " session+1 " })).is_err(),
+            "padded sessionId must be rejected without trimming"
+        );
+        assert!(
+            raw_session_id_field(&json!({ "session_id": " session+1 " })).is_err(),
+            "padded session_id must be rejected without trimming"
+        );
+        assert!(raw_session_id_field(&json!({ "sessionId": 123 })).is_err());
+        assert!(find_internal_finding(
+            &json!({
+                "findingId": "f1",
+                "evalRunId": "r1",
+                "evalName": "e1",
+                "result": "FAIL",
+                "sessionId": " session+1 "
+            }),
+            Uuid::new_v4(),
+            None
+        )
+        .is_none());
+    }
 }
