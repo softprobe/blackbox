@@ -18,6 +18,10 @@ import {
   unitLabel,
   type TKey,
 } from "./i18n";
+import { shellZh } from "./i18n/shell";
+import { manageZh } from "./i18n/manage";
+import { inspectZh } from "./i18n/inspect";
+import { authZh } from "./i18n/auth";
 
 const HAN = /[\u4e00-\u9fff]/;
 const PH = /\{(\w+)\}/g;
@@ -38,6 +42,25 @@ describe("i18n EN/CN consistency", () => {
       );
     });
     expect(n).toBeGreaterThan(200);
+  });
+
+  it("modular dictionaries have disjoint keys with zero overwrites", () => {
+    const modules = [
+      ["shell", shellZh],
+      ["manage", manageZh],
+      ["inspect", inspectZh],
+      ["auth", authZh],
+    ] as const;
+    const seen = new Map<string, string>();
+    const collisions: string[] = [];
+    for (const [modName, dict] of modules) {
+      for (const key of Object.keys(dict)) {
+        const prev = seen.get(key);
+        if (prev) collisions.push(`${key} (${prev} & ${modName})`);
+        else seen.set(key, modName);
+      }
+    }
+    expect(collisions).toEqual([]);
   });
 
   it("unit helpers pick singular/plural for English and same glyph for Chinese", () => {

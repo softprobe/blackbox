@@ -6,7 +6,7 @@ use crate::auth::{
     WorkspaceContext,
 };
 use crate::blackbox_mcp::{blackbox_mcp_oauth_routes, unified_mcp_routes, UnifiedMcpState};
-use crate::blackbox_ui::{blackbox_ui_spa_fallback, blackbox_ui_static_routes};
+use crate::blackbox_ui::{blackbox_ui_spa_fallback, blackbox_ui_static_routes, explorer_is_hosted};
 use crate::crypto::DEV_ASSERTION_SECRET;
 use crate::domain::{
     validate_record_id, validate_target_endpoint, PolicyKind, ReplayPlan, ReplayPlanConfig,
@@ -292,10 +292,13 @@ async fn create_unified_app_with_extensions_inner(
 
     let thelake_roles = roles.to_thelake_roles();
     let mut runtime_roles = thelake_roles.clone();
-    if !runtime_roles.has_query() && (roles.has_mcp() || roles.has_admin()) {
-        // MCP tools and Gateway ops execute in-process queries via `internal_thelake_router`
-        // while keeping external HTTP query routes unmounted for role isolation.
+    // MCP reads telemetry, and score writes read their configuration and deduplication keys.
+    if roles.has_mcp() || roles.has_ingest() || roles.has_admin() {
         runtime_roles.insert(softprobe_runtime::roles::ThelakeRole::Query);
+    }
+    // The admin listener writes score definitions and promoted schemas.
+    if roles.has_admin() {
+        runtime_roles.insert(softprobe_runtime::roles::ThelakeRole::Ingest);
     }
     let (mut thelake_router, thelake_state) = api::create_router_with_runtime_roles_and_hooks(
         config.clone(),
@@ -637,10 +640,11 @@ async fn blackbox_ui_or_extension_fallback(
 ) -> Response {
     let method = req.method().clone();
     let uri = req.uri().clone();
+    let hosted = explorer_is_hosted(&state.gateway);
     if let Some(resp) = extension_proxy_fallback(State(state), req).await {
         return resp;
     }
-    blackbox_ui_spa_fallback(method, uri).await
+    blackbox_ui_spa_fallback(method, uri, hosted).await
 }
 
 async fn prefer_extension_for_arex_middleware(

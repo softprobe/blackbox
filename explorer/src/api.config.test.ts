@@ -33,8 +33,8 @@ describe("loadConfig", () => {
 
   it("identifies URLs that must use the Vite /v1 proxy in local DEV", () => {
     expect(shouldUseViteProxy("")).toBe(true);
-    expect(shouldUseViteProxy("https://thelake.softprobe.ai")).toBe(true);
-    expect(shouldUseViteProxy("https://thelake.softprobe.ai/")).toBe(true);
+    expect(shouldUseViteProxy("https://blackbox.softprobe.ai")).toBe(true);
+    expect(shouldUseViteProxy("https://blackbox.softprobe.ai/")).toBe(true);
     expect(shouldUseViteProxy("http://127.0.0.1:8091")).toBe(true);
     expect(shouldUseViteProxy("http://localhost:8091")).toBe(true);
     expect(shouldUseViteProxy("https://staging.example.com")).toBe(false);
@@ -45,7 +45,7 @@ describe("loadConfig", () => {
     localStorage.setItem(
       KEY,
       JSON.stringify({
-        baseUrl: "https://thelake.softprobe.ai",
+        baseUrl: "https://blackbox.softprobe.ai",
         softprobeApiKey: "configured-key",
       }),
     );

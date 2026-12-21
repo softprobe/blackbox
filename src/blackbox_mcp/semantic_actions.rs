@@ -137,6 +137,54 @@ fn ms_to_iso(ms: i64) -> String {
         .to_rfc3339()
 }
 
+pub(super) fn mobile_platform(action: &Value) -> Option<&str> {
+    action
+        .get("platform")
+        .and_then(Value::as_str)
+        .filter(|platform| matches!(*platform, "android" | "ios"))
+}
+
+fn http_path(raw: &str) -> String {
+    url::Url::parse(raw).map_or_else(
+        |_| raw.split(['?', '#']).next().unwrap_or_default().to_owned(),
+        |url| url.path().to_owned(),
+    )
+}
+
+pub(super) fn downstream_http_labels(spans: &[Value]) -> Vec<String> {
+    let servers: HashSet<_> = spans
+        .iter()
+        .filter(|span| span["span_kind"] == "SERVER")
+        .filter_map(|span| span["span_id"].as_str())
+        .collect();
+    spans
+        .iter()
+        .filter_map(|span| {
+            if span["span_kind"] != "CLIENT" || !servers.contains(span["parent_span_id"].as_str()?)
+            {
+                return None;
+            }
+            let attrs = parse_attr_map(span);
+            let method = attr_str(&attrs, &["http.request.method", "http.method"])?;
+            let path = attr_str(&attrs, &["http.route", "url.path", "url.full", "http.url"])?;
+            let status = attr_str(&attrs, &["http.response.status_code", "http.status_code"])?;
+            Some(format!("{method} {} [{status}]", http_path(&path)))
+        })
+        .collect()
+}
+
+fn mobile_trace_label(action: &Value, trace_id: &str) -> Option<String> {
+    mobile_platform(action)?;
+    let detail = action["causedTraces"]
+        .as_array()?
+        .iter()
+        .find(|entry| entry["traceId"] == trace_id)?;
+    let method = detail["method"].as_str()?;
+    let path = http_path(detail["url"].as_str()?);
+    let status = detail["status"].as_u64()?;
+    Some(format!("{method} {path} [{status}]"))
+}
+
 pub fn infer_semantic_actions_from_spans(
     spans: &[Value],
     max_actions: usize,
@@ -248,6 +296,12 @@ pub fn infer_semantic_actions_from_spans(
             if NAV_ACTIONS.contains(&kind.as_str()) && !page_url.is_empty() {
                 nav_markers.push((page_url.clone(), st_ms, kind.clone()));
             }
+            let platform = mobile_platform(&action_payload)
+                .map(str::to_owned)
+                .or_else(|| {
+                    attr_str(&attrs, &["sp.ui.action.platform", "sp.platform"])
+                        .filter(|platform| matches!(platform.as_str(), "android" | "ios"))
+                });
             if let Some(obj) = action_payload.as_object_mut() {
                 obj.entry("kind".to_string()).or_insert_with(|| json!(kind));
                 obj.insert("source".to_string(), json!("explicit_ui_action"));
@@ -255,6 +309,33 @@ pub fn infer_semantic_actions_from_spans(
                 obj.insert("endedAt".to_string(), json!(ms_to_iso(en_ms)));
                 if !caused.is_empty() {
                     obj.insert("causedTraceIds".to_string(), json!(caused));
+                }
+                if let Some(platform) = platform {
+                    obj.insert("platform".to_string(), json!(platform));
+                    if let Some(source) = attr_str(
+                        &attrs,
+                        &["sp.ui.action.capture_source", "sp.capture.source"],
+                    ) {
+                        obj.entry("captureSource").or_insert(json!(source));
+                    }
+                    if let Some(bundle) = attr_str(
+                        &attrs,
+                        &[
+                            "app.bundle_id",
+                            "sp.app.bundle_id",
+                            "ios.app.bundle_id",
+                            "android.app.package",
+                            "device.app.identifier",
+                        ],
+                    )
+                    .or_else(|| {
+                        span.get("service_name")
+                            .and_then(Value::as_str)
+                            .filter(|name| name.contains('.'))
+                            .map(str::to_owned)
+                    }) {
+                        obj.entry("bundleId").or_insert(json!(bundle));
+                    }
                 }
             }
             actions.push(redact_sensitive_json(action_payload));
@@ -348,10 +429,22 @@ pub fn format_semantic_actions_timeline(
     actions: &[Value],
     trace_summaries: &HashMap<String, Value>,
 ) -> String {
-    let mut lines = vec![format!(
-        "Session: {session_id} | Actions: {}",
-        actions.len()
-    )];
+    let mut header = format!("Session: {session_id}");
+    if let Some(mobile) = actions
+        .iter()
+        .find(|action| mobile_platform(action).is_some())
+    {
+        if let Some(platform) = mobile_platform(mobile) {
+            header.push_str(&format!(" | Platform: {platform}"));
+        }
+        for (key, label) in [("captureSource", "Capture"), ("bundleId", "Bundle")] {
+            if let Some(value) = mobile.get(key).and_then(Value::as_str) {
+                header.push_str(&format!(" | {label}: {value}"));
+            }
+        }
+    }
+    header.push_str(&format!(" | Actions: {}", actions.len()));
+    let mut lines = vec![header];
     let mut flow = 1;
     let mut starts_flow = true;
     for (i, act) in actions.iter().enumerate() {
@@ -381,9 +474,32 @@ pub fn format_semantic_actions_timeline(
         if !target.is_empty() {
             line.push_str(&format!(" -> {target}"));
         }
+        if mobile_platform(act).is_some() {
+            if let Some(id) = act.pointer("/verb/target/testId").and_then(Value::as_str) {
+                line.push_str(&format!(" [testId={}]", json!(id)));
+            }
+            if act.pointer("/verb/value/kind").and_then(Value::as_str) == Some("secret") {
+                if let Some(slot) = act.pointer("/verb/value/slot").and_then(Value::as_str) {
+                    line.push_str(&format!(" = <secret:{slot}>"));
+                }
+            }
+        }
         lines.push(line);
         if let Some(ids) = act.get("causedTraceIds").and_then(Value::as_array) {
             for trace_id in ids.iter().filter_map(Value::as_str) {
+                if let Some(detail) = mobile_trace_label(act, trace_id) {
+                    lines.push(format!("     -> trace {trace_id} {detail}"));
+                    if let Some(entries) = trace_summaries
+                        .get(trace_id)
+                        .and_then(|trace| trace["downstream"].as_array())
+                    {
+                        let labels = entries.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+                        if !labels.is_empty() {
+                            lines.push(format!("        downstream: {}", labels.join(", ")));
+                        }
+                    }
+                    continue;
+                }
                 let trace = match trace_summaries
                     .get(trace_id)
                     .and_then(|s| s["rootName"].as_str())

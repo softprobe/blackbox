@@ -26,6 +26,15 @@ jobs:
       - name: Verify protocol v1 golden fixtures
         run: python3 docs/protocol-v1-golden/verify_golden_fixtures.py
 
+  thelake-main:
+    name: TheLake dependency is on main
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash scripts/check-thelake-dependency.sh
+
   helm:
     name: Blackbox Helm chart
     runs-on: ubuntu-24.04

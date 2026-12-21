@@ -215,6 +215,37 @@ async fn isolated_roles_only_mount_own_routes_and_unify_auth_config() {
     assert_eq!(ws_resp.status(), StatusCode::CREATED);
     let ws_json: Value = ws_resp.json().await.unwrap();
     let ws_id = ws_json["workspace"]["id"].as_str().unwrap().to_string();
+    let ws_assertion = mint_workspace_assertion(&ws_id);
+    let score_config_id = Uuid::new_v4().to_string();
+    let config_response = client
+        .post(format!("{admin_seed_base}/v1/score-configs"))
+        .bearer_auth(&ws_assertion)
+        .json(&json!({
+            "config_id": score_config_id,
+            "timestamp": Utc::now(),
+            "name": "role-check",
+            "data_type": "boolean",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(config_response.status(), StatusCode::CREATED);
+    let configs: Value = client
+        .get(format!("{admin_seed_base}/v1/score-configs"))
+        .bearer_auth(&ws_assertion)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(configs["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| { item["config_id"].as_str() == Some(score_config_id.as_str()) }));
     let key_resp: Value = client
         .post(format!(
             "{admin_seed_base}/api/workspaces/{ws_id}/ingestion-keys"
@@ -231,7 +262,6 @@ async fn isolated_roles_only_mount_own_routes_and_unify_auth_config() {
     gw_state.config.demo_agent_ingestion_key = Some(spk.clone());
     t_admin_seed.abort();
 
-    let ws_assertion = mint_workspace_assertion(&ws_id);
     let ingest_assertion = mint_ingest_only_assertion(&ws_id);
     let mcp_jwt = mint_mcp_oauth_jwt(&owner_uid, "role-owner@softprobe.ai", None);
     let no_ws_uid = Uuid::new_v4().to_string();
@@ -301,6 +331,23 @@ async fn isolated_roles_only_mount_own_routes_and_unify_auth_config() {
 
         match role_name {
             "ingest" => {
+                let response = client
+                    .post(format!("{base}/v1/scores"))
+                    .bearer_auth(&ws_assertion)
+                    .json(&json!({
+                        "score_id": Uuid::new_v4(),
+                        "timestamp": Utc::now(),
+                        "session_id": "role-isolation",
+                        "name": "role-check",
+                        "data_type": "boolean",
+                        "boolean_value": true,
+                        "config_id": score_config_id,
+                        "source": "api",
+                    }))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::CREATED);
                 assert_eq!(
                     client
                         .post(format!("{base}/v1/traces"))

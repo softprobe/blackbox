@@ -10,6 +10,8 @@ This suite verifies browser SDK and OpenTelemetry eBPF Instrumentation (OBI) cap
 
 All three modes use `AUTH_MODE=local` and local Parquet storage. The harness starts Blackbox and, for Postgres modes, a fresh Postgres container on a per-mode Docker network. It starts the demo and OBI on that network when capture tests need them. Browser-facing listeners are published on ephemeral loopback ports. The suite reveals a fresh workspace ingestion key from the disposable Blackbox instance and removes the stack and run data on exit.
 
+The workspace invitation browser test runs the packaged Explorer with a disposable PostgreSQL database and test Supabase and EmailEngine endpoints. It checks the message received by the relay, follows the delivered link, verifies persisted membership, and confirms that inviting an existing member sends no additional email. Run it with `make e2e` or select `e2e/test_workspace_invitation.py` in pytest. The `gateway_and_blackbox_mcp` Rust integration test covers the invitation API through `make test`.
+
 The SQLite lane verifies the local single-workspace contract and the on-disk catalog. The PostgreSQL lanes provision a second workspace through the storage control API. They check that workspace storage is physically separate or shared as configured, and that trace and session queries return only the caller's own spans even when both workspaces write the same identifiers. The PostgreSQL isolated lane uses the metadata schema `telemetry` to cover the same name appearing inside telemetry attribute keys.
 
 ## Build contract
@@ -83,7 +85,7 @@ The readback compares all four browser CLIENT spans with their Java SERVER child
 
 ## Verify a Managed Cloud session
 
-Provide a test workspace's `INGESTION_KEY` and a separate authenticated `BLACKBOX_API_KEY` for queries. Use the [documented OTLP base URL](https://docs.softprobe.ai/en/blackbox/configuration#send-telemetry) through its owning deployment. The command below uses the staging deployment. It drives new synthetic classic trips directly to the staging endpoint and via an OpenTelemetry Collector. Both paths verify committed business payloads, correlation, masked browser actions and replay.
+Provide a test workspace's `INGESTION_KEY` and a separate authenticated `BLACKBOX_API_KEY` for queries. Pass the environment's OTLP origin as `--ingest-url` and the Explorer origin as `--query-url`. The registered staging target drives synthetic classic trips through `https://blackbox-staging.softprobe.ai` directly and via an OpenTelemetry Collector, then queries committed business payloads, correlation, masked browser actions and replay through `https://blackbox-staging.softprobe.ai`.
 
 ```sh
 CI=true python3 e2e/verify_target.py --target demo-ota-managed-staging --dry-run --json

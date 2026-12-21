@@ -206,7 +206,7 @@ async fn blackbox_up_runs_without_postgres_serves_explorer_and_cli_queries() {
     assert_eq!(js_resp.status(), reqwest::StatusCode::OK);
     let js_body = js_resp.text().await.expect("js text");
     assert!(
-        !js_body.contains("/api/thelake/"),
+        js_body.contains("/v1/sessions/search"),
         "embedded Explorer JS must use canonical same-origin routes"
     );
 
@@ -437,7 +437,7 @@ async fn blackbox_up_runs_without_postgres_serves_explorer_and_cli_queries() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(mcp_tool_names.len(), 23, "local tools: {mcp_tool_names:?}");
+    assert_eq!(mcp_tool_names.len(), 24, "local tools: {mcp_tool_names:?}");
     for core_replay_tool in [
         "create_test_case",
         "update_test_case",
@@ -529,7 +529,7 @@ async fn blackbox_up_runs_without_postgres_serves_explorer_and_cli_queries() {
     assert_eq!(rpc_lines[1]["id"], 11);
     assert_eq!(
         rpc_lines[1]["result"]["tools"].as_array().unwrap().len(),
-        23
+        24
     );
     assert_eq!(rpc_lines[2]["id"], 12);
     assert_eq!(rpc_lines[2]["result"]["isError"], false);

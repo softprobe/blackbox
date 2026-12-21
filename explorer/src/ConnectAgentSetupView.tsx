@@ -4,6 +4,7 @@ import { ConnectAgentCopiedModal } from "./ConnectAgentCopiedModal";
 import { ConnectAgentStep } from "./ConnectAgentStep";
 import { CreateAgentStep } from "./CreateAgentStep";
 import { useAgentConnectFlow } from "./useAgentConnectFlow";
+import { useT } from "./i18n";
 
 type ConnectAgentSetupViewProps = {
   workspaceId: string;
@@ -26,6 +27,7 @@ export function ConnectAgentSetupView({
   onAgentSaved,
   onOpenFindings,
 }: ConnectAgentSetupViewProps) {
+  const t = useT();
   const reconnecting = Boolean(existingAgent);
   const [stage, setStage] = useState<Stage>(reconnecting ? "install" : "create");
   const [saving, setSaving] = useState(false);
@@ -72,16 +74,14 @@ export function ConnectAgentSetupView({
     <div className="page setup-wrap">
       <div className="page-head">
         <div>
-              <h1>{reconnecting ? "Connect Blackbox Agent" : "Create Blackbox Agent"}</h1>
+          <h1>{reconnecting ? t("onb.connectTitle") : t("onb.createTitle")}</h1>
           <div className="page-sub">
-            {reconnecting
-              ? "Add Blackbox MCP access, generate the setup prompt, and verify a captured Session."
-              : "Create an app integration, connect your coding client, and verify capture."}
+            {reconnecting ? t("onb.connectSub") : t("onb.createSub")}
           </div>
         </div>
         <div className="page-head-actions">
           <button type="button" className="btn" onClick={onCancel}>
-            Cancel
+            {t("ui.cancel")}
           </button>
         </div>
       </div>
@@ -92,8 +92,8 @@ export function ConnectAgentSetupView({
         >
           <div className="step-mark">{createDone ? "✓" : "1"}</div>
           <div>
-            <b>Create Blackbox Agent</b>
-            <small>App type</small>
+            <b>{t("onb.createTitle")}</b>
+            <small>{t("onb.step1Sub")}</small>
           </div>
         </div>
         <div
@@ -101,8 +101,8 @@ export function ConnectAgentSetupView({
         >
           <div className="step-mark">{installDone ? "✓" : "2"}</div>
           <div>
-            <b>Connect coding client</b>
-            <small>MCP, OAuth &amp; setup prompt</small>
+            <b>{t("onb.step2Title")}</b>
+            <small>{t("onb.step2Sub")}</small>
           </div>
         </div>
       </div>
@@ -128,9 +128,9 @@ export function ConnectAgentSetupView({
           workspaceName={workspaceName}
           stepIndex={stepIndex}
           stepTotal={2}
-          title="Create a Blackbox Agent"
-          lead="Choose the app integration for your Blackbox Agent."
-          createLabel="Create"
+          title={t("onb.createCardTitle")}
+          lead={t("onb.createCardLead")}
+          createLabel={t("onb.createBtn")}
         />
       ) : null}
 
@@ -152,8 +152,8 @@ export function ConnectAgentSetupView({
           onVerify={() => void flow.verifyConnection()}
           onBack={reconnecting ? undefined : () => setStage("create")}
           onContinueVerified={saving ? undefined : () => void finish()}
-          verifiedContinueLabel="Finish setup"
-          verifiedHint="Capture is verified. Finish setup to return to Agents."
+          verifiedContinueLabel={t("onb.finishSetup")}
+          verifiedHint={t("onb.verifiedHintAgents")}
           workspaceName={workspaceName}
           stepIndex={stepIndex}
           stepTotal={2}
@@ -163,14 +163,14 @@ export function ConnectAgentSetupView({
       {stage === "ready" ? (
         <div className="setup-card ready">
           <div className="ready-mark">✓</div>
-          <h2>Softprobe is ready</h2>
-          <p>{flow.displayName} is capturing</p>
+          <h2>{t("onb.readyTitle")}</h2>
+          <p>{t("onb.isCapturing", { name: flow.displayName })}</p>
           <div style={{ display: "flex", justifyContent: "center", gap: 8 }}>
             <button type="button" className="btn" onClick={() => handleReadyDone("agents")}>
-              Back to Agents
+              {t("onb.backToAgents")}
             </button>
             <button type="button" className="btn primary" onClick={() => handleReadyDone("findings")}>
-              Open Findings
+              {t("onb.openFindings")}
             </button>
           </div>
         </div>

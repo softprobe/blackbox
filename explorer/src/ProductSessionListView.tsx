@@ -7,7 +7,6 @@ import {
   mapSessionToListRow,
   parseFindingFilter,
   serializeFindingFilter,
-  findingFilterLabel,
   type FindingFilterKey,
   type ProductListRow,
 } from "./productSessionMap";
@@ -19,6 +18,7 @@ import {
 } from "./sessionRange";
 import { TimeRangePicker } from "./TimeRangePicker";
 import { validateRawSessionId } from "./payloadNormalizer";
+import { useT, type T, type TKey } from "./i18n";
 
 type Props = {
   items: SessionSummary[];
@@ -48,17 +48,17 @@ const DEFAULT_FINDING: Record<FindingFilterKey, boolean> = {
   dismissed: true,
 };
 
-function statusTag(row: ProductListRow): { className: string; label: string } {
+function statusTag(row: ProductListRow, t: T): { className: string; label: string } {
   if (row.findingCount > 1 && row.findingStatus) {
     return {
       className: row.findingStatus === "needs-review" ? "warning" : row.findingStatus === "confirmed" ? "confirmed" : "neutral",
-      label: `${row.findingCount} Findings`,
+      label: t("fnd.countTag", { n: row.findingCount }),
     };
   }
-  if (row.findingStatus === "needs-review") return { className: "warning", label: "Needs review" };
-  if (row.findingStatus === "confirmed") return { className: "confirmed", label: "Confirmed" };
-  if (row.findingStatus === "dismissed") return { className: "neutral", label: "Dismissed" };
-  return { className: "success", label: "No finding" };
+  if (row.findingStatus === "needs-review") return { className: "warning", label: t("fnd.needsReview") };
+  if (row.findingStatus === "confirmed") return { className: "confirmed", label: t("fnd.confirmed") };
+  if (row.findingStatus === "dismissed") return { className: "neutral", label: t("fnd.dismissed") };
+  return { className: "success", label: t("fnd.noFinding") };
 }
 
 export function ProductSessionListView({
@@ -81,6 +81,7 @@ export function ProductSessionListView({
   onFindingStatesChange,
   initialScrollTop = 0,
 }: Props) {
+  const t = useT();
   const findingFilter = useMemo(() => parseFindingFilter(findingStates), [findingStates]);
   const setFindingFilter = (next: Record<FindingFilterKey, boolean>) => onFindingStatesChange(serializeFindingFilter(next));
   const [filterOpen, setFilterOpen] = useState(false);
@@ -140,7 +141,10 @@ export function ProductSessionListView({
     () => timeRangeValueFromParts(range, from, to),
     [range, from, to],
   );
-  const rangeLabel = formatTimeRangeLabel(timeRange);
+  const rangeLabel =
+    timeRange.kind === "preset"
+      ? t(`trp.${timeRange.key}` as TKey)
+      : formatTimeRangeLabel(timeRange);
 
   function handleTimeRangeChange(next: TimeRangeValue) {
     if (next.kind === "preset") {
@@ -171,12 +175,12 @@ export function ProductSessionListView({
     <div className="page">
       <div className="page-head">
         <div>
-          <h1>Sessions</h1>
-          <div className="page-sub">Complete records of agent activity.</div>
+          <h1>{t("psl.title")}</h1>
+          <div className="page-sub">{t("psl.sub")}</div>
         </div>
         <div className="page-head-actions">
           <button type="button" className="btn small" disabled={loading} onClick={onRefresh}>
-            Refresh
+            {t("ui.refresh")}
           </button>
         </div>
       </div>
@@ -187,15 +191,15 @@ export function ProductSessionListView({
             <TimeRangePicker
               value={timeRange}
               onChange={handleTimeRangeChange}
-              ariaLabel="Session time range"
+              ariaLabel={t("trp.sessionAria")}
             />
             {dimensionCount === 0 ? (
-              <span className="filter-default">{rangeLabel} · All Agents</span>
+              <span className="filter-default">{t("psl.defaultSummary", { range: rangeLabel })}</span>
             ) : (
               <>
                 {agent ? (
                   <button type="button" className="filter-chip" onClick={() => onAgentChange("")}>
-                    <b>Agent:</b> {agent} <span className="x">×</span>
+                    <b>{t("psl.agentChip")}</b> {agent} <span className="x">×</span>
                   </button>
                 ) : null}
                 {findingFiltered ? (
@@ -204,7 +208,17 @@ export function ProductSessionListView({
                     className="filter-chip"
                     onClick={() => setFindingFilter({ ...DEFAULT_FINDING })}
                   >
-                    <b>Finding:</b> {findingFilterLabel(findingFilter)} <span className="x">×</span>
+                    <b>{t("psl.findingChip")}</b>{" "}
+                    {(() => {
+                      const picked: string[] = [];
+                      if (findingFilter["needs-review"]) picked.push(t("fnd.needsReview"));
+                      if (findingFilter.confirmed) picked.push(t("fnd.confirmed"));
+                      if (findingFilter.dismissed) picked.push(t("fnd.dismissed"));
+                      if (findingFilter["no-finding"]) picked.push(t("fnd.noFinding"));
+                      if (picked.length === 0) return t("psl.findingNone");
+                      return picked.length === 1 ? picked[0] : `${picked[0]} +${picked.length - 1}`;
+                    })()}{" "}
+                    <span className="x">×</span>
                   </button>
                 ) : null}
               </>
@@ -216,18 +230,18 @@ export function ProductSessionListView({
                 className="session-id-input"
                 type="search"
                 aria-label="Session ID"
-                placeholder="Session ID"
+                placeholder={t("psl.sessionIdPh")}
                 spellCheck={false}
                 value={sessionQuery}
                 onChange={(event) => setSessionQuery(event.target.value)}
               />
               <button type="submit" className="btn small" disabled={!sessionQuery.trim()}>
-                Open
+                {t("ui.open")}
               </button>
             </form>
             {dimensionCount > 0 ? (
               <button type="button" className="btn ghost small" onClick={clearFilters}>
-                Clear
+                {t("ui.clear")}
               </button>
             ) : null}
             <div className="filter-wrap">
@@ -244,7 +258,7 @@ export function ProductSessionListView({
                 <svg viewBox="0 0 16 16" aria-hidden="true">
                   <path d="M2 3h12l-4.5 5v4l-3 1V8Z" />
                 </svg>
-                <span>Filter</span>
+                <span>{t("psl.filter")}</span>
                 {dimensionCount > 0 ? (
                   <span className="filter-count">{dimensionCount}</span>
                 ) : null}
@@ -255,14 +269,14 @@ export function ProductSessionListView({
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="filter-section">
-                    <div className="filter-menu-title">Agent</div>
+                    <div className="filter-menu-title">{t("psl.agent")}</div>
                     <select
                       className="filter-select"
-                      aria-label="Filter Sessions by Agent"
+                      aria-label={t("psl.filterByAgentAria")}
                       value={agent}
                       onChange={(e) => onAgentChange(e.target.value)}
                     >
-                      <option value="">All Agents</option>
+                      <option value="">{t("psl.allAgents")}</option>
                       {agentOptions.map((a) => (
                         <option key={a} value={a}>
                           {a}
@@ -271,13 +285,13 @@ export function ProductSessionListView({
                     </select>
                   </div>
                   <div className="filter-section">
-                    <div className="filter-menu-title">Finding</div>
+                    <div className="filter-menu-title">{t("psl.finding")}</div>
                     {(
                       [
-                        ["needs-review", "Needs review"],
-                        ["no-finding", "No finding"],
-                        ["confirmed", "Confirmed"],
-                        ["dismissed", "Dismissed"],
+                        ["needs-review", t("fnd.needsReview")],
+                        ["no-finding", t("fnd.noFinding")],
+                        ["confirmed", t("fnd.confirmed")],
+                        ["dismissed", t("fnd.dismissed")],
                       ] as const
                     ).map(([key, label]) => (
                       <label key={key} className="filter-option">
@@ -293,7 +307,7 @@ export function ProductSessionListView({
                   <div className="filter-popover-footer">
                     {dimensionCount > 0 ? (
                       <button type="button" onClick={clearFilters}>
-                        Clear filters
+                        {t("psl.clearFilters")}
                       </button>
                     ) : null}
                   </div>
@@ -305,33 +319,31 @@ export function ProductSessionListView({
 
         <div className="table-scroll" ref={scrollRef}>
           <div className="table-head session-table-head">
-            <div>Session</div>
-            <div>Agent</div>
-            <div>Date</div>
-            <div>Activity</div>
-            <div>Finding</div>
+            <div>{t("psl.colSession")}</div>
+            <div>{t("psl.colAgent")}</div>
+            <div>{t("psl.colDate")}</div>
+            <div>{t("psl.colActivity")}</div>
+            <div>{t("psl.colFinding")}</div>
             <div />
           </div>
 
           {visible.length === 0 ? (
             <div className="empty-state">
-              <b>{loading ? "Loading Sessions…" : "No Sessions match these filters"}</b>
+              <b>{loading ? t("psl.loadingTitle") : t("psl.emptyTitle")}</b>
               <span>
-                {loading
-                  ? "Fetching captured Sessions from thelake."
-                  : "Change the range or Agent filter, or clear Finding filters."}
+                {loading ? t("psl.loadingSub") : t("psl.emptySub")}
               </span>
             </div>
           ) : (
             visible.map((row) => {
-              const tag = statusTag(row);
+              const tag = statusTag(row, t);
               return (
                 <div
                   key={row.sessionId}
                   className="table-row session-table-row"
                   role="link"
                   tabIndex={0}
-                  aria-label={`Open Session ${row.sessionId}`}
+                  aria-label={t("psl.openSessionAria", { id: row.sessionId })}
                   onClick={() => onOpen(row.sessionId)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
@@ -341,7 +353,13 @@ export function ProductSessionListView({
                   }}
                 >
                   <div>
-                    <div className="session-primary">{row.summary}</div>
+                    <div className="session-primary">
+                      {row.summary === "Captured session"
+                        ? t("psl.capturedSession")
+                        : row.summary === `${row.agent} session`
+                          ? t("psl.agentSession", { agent: row.agent })
+                          : row.summary}
+                    </div>
                     <div className="session-secondary">{row.sessionId}</div>
                   </div>
                   <div className="session-agent">{row.agent}</div>
@@ -350,17 +368,17 @@ export function ProductSessionListView({
                     <span className="observed-time">{row.time}</span>
                   </div>
                   <div>
-                    <span className="activity-main">{row.nodeCount} nodes</span>
+                    <span className="activity-main">{t("psl.nodesCount", { n: row.nodeCount })}</span>
                     {row.errorCount > 0 ? (
                       <span className="activity-sub">
-                        {row.errorCount} error{row.errorCount === 1 ? "" : "s"}
+                        {t("psl.errorsCount", { n: row.errorCount })}
                       </span>
                     ) : null}
                   </div>
                   <div>
                     <span className={`tag ${tag.className}`}>{tag.label}</span>
                   </div>
-                  <div className="chev" title="Open Session">
+                  <div className="chev" title={t("psl.openSessionTitle")}>
                     ›
                   </div>
                 </div>
@@ -371,13 +389,13 @@ export function ProductSessionListView({
           <div className="table-pagination">
             {visible.length > 0 ? (
               <span>
-                Showing {visible.length}
-                {truncated ? " · results may be truncated" : ""}
+                {t("psl.showing", { n: visible.length })}
+                {truncated ? t("psl.truncated") : ""}
               </span>
             ) : null}
             {onLoadMore ? (
               <button type="button" className="btn small" disabled={loading} onClick={onLoadMore}>
-                Load more
+                {t("psl.loadMore")}
               </button>
             ) : null}
           </div>

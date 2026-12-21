@@ -2550,7 +2550,7 @@ dependencies = [
  "prost 0.14.6",
  "serde",
  "serde_json",
- "tonic 0.14.11",
+ "tonic 0.14.10",
  "tonic-prost",
 ]
 
@@ -3843,7 +3843,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "toml",
- "tonic 0.14.11",
+ "tonic 0.14.10",
  "tower",
  "tower-http 0.5.2",
  "tracing",
@@ -4222,6 +4222,7 @@ dependencies = [
 [[package]]
 name = "thelake"
 version = "0.1.0"
+source = "git+https://github.com/softprobe/thelake.git?branch=main#d8a7731d7dfa3edb968691852dccd9194f70a1e0"
 dependencies = [
  "anyhow",
  "arrow",
@@ -4267,7 +4268,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-postgres",
- "tonic 0.14.11",
+ "tonic 0.14.10",
  "tower",
  "tower-http 0.5.2",
  "tracing",
@@ -4534,9 +4535,9 @@ dependencies = [
 
 [[package]]
 name = "tonic"
-version = "0.14.11"
+version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1dfb7aff91a5e87d127cd57d64b28c318ecce73f8c494cdfa3dede165eaa5064"
+checksum = "4afa42e3e9b8699a6306ba7dc44fb6f276300b0e1ea1a53f6e7a1571575c7673"
 dependencies = [
  "async-trait",
  "axum",
@@ -4565,13 +4566,13 @@ dependencies = [
 
 [[package]]
 name = "tonic-prost"
-version = "0.14.11"
+version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b9b1c05c69c6c411668895468406dc13fe15785ca349e50d3817ccc24b21dbc"
+checksum = "661635665bad9a3fe07d971e82b445144a7821a2e30658a8ba42ac16a7018179"
 dependencies = [
  "bytes",
  "prost 0.14.6",
- "tonic 0.14.11",
+ "tonic 0.14.10",
 ]
 
 [[package]]

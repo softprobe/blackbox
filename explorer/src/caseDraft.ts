@@ -1,7 +1,7 @@
 /**
  * 把一条 session 导出成评估用例草稿。
  *
- * **这不是 trace export。** `POST /v1/llm/trace-exports` 在 openapi 里不存在，
+ * **这不是 trace export。** `POST /v1/trace-exports` 在 openapi 里不存在，
  * LLM agent 的回放执行侧也还是设计稿。所以这里产出的是一份人能拿走、自己接
  * Promptfoo 的 JSON —— 没有 digest、不可复现、不构成不可变导出。
  * 界面上必须把这件事说清楚，否则就是又一个假装建成了什么的按钮。

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useT } from "./i18n";
 
 /** Shared product overlay with keyboard dismissal, focus containment, and focus return. */
 export function ProductDialog({ title, children, footer, onClose, busy = false, drawer = false }: {
@@ -9,6 +10,7 @@ export function ProductDialog({ title, children, footer, onClose, busy = false, 
   busy?: boolean;
   drawer?: boolean;
 }) {
+  const t = useT();
   const titleId = useId();
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -54,7 +56,7 @@ export function ProductDialog({ title, children, footer, onClose, busy = false, 
       <div className={drawer ? "drawer-head" : "modal-head"}>
         <h2 id={titleId}>{title}</h2>
         <button type="button" className="icon-btn" style={{ marginLeft: "auto" }}
-          aria-label="Close dialog" disabled={busy} onClick={onClose}>×</button>
+          aria-label={t("ui.closeDialog")} disabled={busy} onClick={onClose}>×</button>
       </div>
       <div className={drawer ? "drawer-body" : "modal-body"}>{children}</div>
       {footer ? <div className={drawer ? "drawer-foot" : "modal-foot"}>{footer}</div> : null}

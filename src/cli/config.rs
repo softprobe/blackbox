@@ -303,7 +303,7 @@ mod tests {
         run_login_at(
             &cfg_path,
             &LoginArgs {
-                url: "https://explorer-staging.softprobe.ai/".to_string(),
+                url: "https://blackbox-staging.softprobe.ai/".to_string(),
                 token: Some("spk_test_secret".to_string()),
                 name: "cloud".to_string(),
             },
@@ -324,7 +324,7 @@ mod tests {
 
         let cloud = resolve_client_target_from(Some(&cfg_path), None, None, None).expect("cloud");
         assert_eq!(cloud.profile_name, "cloud");
-        assert_eq!(cloud.url, "https://explorer-staging.softprobe.ai");
+        assert_eq!(cloud.url, "https://blackbox-staging.softprobe.ai");
         assert_eq!(cloud.token.as_deref(), Some("spk_test_secret"));
 
         // Overriding `--url` to another host must not leak the active cloud profile's token.

@@ -16,12 +16,15 @@ import {
 import {
   applyReplayFilterToTraceQl,
   extractArexReplayMetadata,
+  isArexReplayMode,
   isArexReplaySpan,
   isObsModeVisibleAttributes,
   isObsModeVisibleSpan,
   queryExplicitlyReferencesReplay,
   resolveTraceEffectiveParents,
+  type ParentStitchSource,
   type ReplayTrafficFilter,
+  type ResolvedSpanParent,
 } from "./spUnifiedTrace";
 
 export type TraceIdHex = string & { readonly __brand: "TraceIdHex" };
@@ -213,6 +216,9 @@ export type TempoSearchSummary = {
   agentName: string | null;
   agentId: string | null;
   orphanParentSpanId: string | null;
+  isReplay?: boolean;
+  replayId?: string | null;
+  spMode?: string | null;
 };
 
 function nanoStringToMs(raw: string): number {
@@ -250,6 +256,9 @@ export function parseTempoSearchResponse(raw: unknown): TempoSearchSummary[] {
     let agentName: string | null = null;
     let agentId: string | null = null;
     let orphanParentSpanId: string | null = null;
+    let isReplay = false;
+    let replayId: string | null = null;
+    let spMode: string | null = null;
     for (const span of item.spanSet?.spans ?? []) {
       const attrs = parseAttributes(span.attributes);
       const sid = extractValidSessionIdFromAttrs(attrs);
@@ -260,6 +269,16 @@ export function parseTempoSearchResponse(raw: unknown): TempoSearchSummary[] {
       if (aId && !agentId) agentId = aId;
       const orphan = (attrs["sp.orphan_parent_span_id"] || "").trim();
       if (orphan && !orphanParentSpanId) orphanParentSpanId = orphan;
+      const replayMeta = extractArexReplayMetadata(attrs);
+      if (replayMeta.isReplay) isReplay = true;
+      if (replayMeta.replayId && !replayId) replayId = replayMeta.replayId;
+      if (replayMeta.mode) {
+        if (isArexReplayMode(replayMeta.mode)) {
+          if (!spMode || !isArexReplayMode(spMode)) spMode = replayMeta.mode;
+        } else if (!spMode) {
+          spMode = replayMeta.mode;
+        }
+      }
     }
     return {
       traceId: item.traceID.toLowerCase(),
@@ -278,6 +297,9 @@ export function parseTempoSearchResponse(raw: unknown): TempoSearchSummary[] {
       agentName,
       agentId,
       orphanParentSpanId,
+      isReplay,
+      replayId,
+      spMode,
     };
   });
 }
@@ -437,6 +459,27 @@ export function isTempoSpanReplay(span: TempoSpan): boolean {
   return isArexReplaySpan(span);
 }
 
+export function resolveTempoTraceParents(
+  spans: readonly TempoSpan[],
+): Map<string, ResolvedSpanParent> {
+  return resolveTraceEffectiveParents(spans, {
+    getId: (span) => span.spanId,
+    getParentId: (span) => span.parentSpanId,
+    getAttributes: (span) => span.spanAttributes,
+    compareChronologically: (a, b) => {
+      if (a.startTimeUnixNano !== b.startTimeUnixNano) {
+        return a.startTimeUnixNano < b.startTimeUnixNano ? -1 : 1;
+      }
+      return a.spanId.localeCompare(b.spanId);
+    },
+  });
+}
+
+export type DiagnoseTraceCorrelationOptions = {
+  readonly knownHiddenParentIds?: ReadonlySet<string>;
+  readonly suppressedOrphanSpanIds?: ReadonlySet<string>;
+};
+
 function parseOptionalBigInt(raw: unknown): bigint | null {
   if (typeof raw === "number") {
     if (!Number.isFinite(raw)) return null;
@@ -595,11 +638,10 @@ export function filterRawTempoSearchReplayTraces(
 
 export function diagnoseTraceCorrelation(
   spans: readonly TempoSpan[],
-  options?: {
-    readonly knownHiddenParentIds?: ReadonlySet<string>;
-    readonly suppressedOrphanSpanIds?: ReadonlySet<string>;
-  },
+  options?: DiagnoseTraceCorrelationOptions,
 ): TraceCorrelationDiagnostic {
+  const knownHiddenParentIds = options?.knownHiddenParentIds;
+  const suppressedOrphanSpanIds = options?.suppressedOrphanSpanIds;
   for (const span of spans) {
     const sid = extractValidSessionIdFromAttrs(span.spanAttributes, span.resourceAttributes);
     if (sid !== null) {
@@ -607,14 +649,14 @@ export function diagnoseTraceCorrelation(
     }
   }
   const presentIds = new Set(spans.map((s) => s.spanId));
-  const hiddenParentIds = options?.knownHiddenParentIds;
-  const suppressedOrphanSpanIds = options?.suppressedOrphanSpanIds;
+  const effectiveParents = resolveTempoTraceParents(spans);
   for (const span of spans) {
-    if (suppressedOrphanSpanIds?.has(span.spanId)) continue;
     if (
       span.parentSpanId &&
+      !effectiveParents.has(span.spanId) &&
       !presentIds.has(span.parentSpanId) &&
-      !hiddenParentIds?.has(span.parentSpanId)
+      !knownHiddenParentIds?.has(span.parentSpanId) &&
+      !suppressedOrphanSpanIds?.has(span.spanId)
     ) {
       return {
         kind: "orphan_parent",
@@ -793,9 +835,9 @@ export function parseTempoTraceResponse(
     if (span.statusCode === "ERROR") errorCount += 1;
   }
 
-  const idSet = new Set(spans.map((s) => s.spanId));
+  const effectiveParents = resolveTempoTraceParents(spans);
   const rootSpan =
-    spans.find((s) => !s.parentSpanId || !idSet.has(s.parentSpanId)) ?? spans[0];
+    spans.find((s) => !effectiveParents.has(s.spanId)) ?? spans[0];
   const durationMs =
     maxEnd >= minStart ? Number((maxEnd - minStart) / 1000n) / 1000 : 0;
 
@@ -843,17 +885,7 @@ export function filterTempoTraceReplaySpans(
       totalReplayCount,
     };
   }
-  const fullEffectiveParents = resolveTraceEffectiveParents(trace.spans, {
-    getId: (s) => s.spanId,
-    getParentId: (s) => s.parentSpanId,
-    getAttributes: (s) => s.spanAttributes,
-    compareChronologically: (a, b) =>
-      a.startTimeUnixNano === b.startTimeUnixNano
-        ? a.spanId.localeCompare(b.spanId)
-        : a.startTimeUnixNano < b.startTimeUnixNano
-          ? -1
-          : 1,
-  });
+  const fullEffectiveParents = resolveTempoTraceParents(trace.spans);
   const hiddenIds = new Set<string>();
   const remaining: TempoSpan[] = [];
   for (const span of trace.spans) {
@@ -888,8 +920,8 @@ export function filterTempoTraceReplaySpans(
       suppressedOrphanSpanIds.add(span.spanId);
     }
   }
-  let minStart = remaining[0].startTimeUnixNano;
-  let maxEnd = remaining[0].endTimeUnixNano;
+  let minStart = remaining[0]!.startTimeUnixNano;
+  let maxEnd = remaining[0]!.endTimeUnixNano;
   const serviceSet = new Set<string>();
   let errorCount = 0;
   for (const span of remaining) {
@@ -898,9 +930,9 @@ export function filterTempoTraceReplaySpans(
     serviceSet.add(span.serviceName);
     if (span.statusCode === "ERROR") errorCount += 1;
   }
-  const idSet = new Set(remaining.map((s) => s.spanId));
+  const effectiveParents = resolveTempoTraceParents(remaining);
   const rootSpan =
-    remaining.find((s) => !s.parentSpanId || !idSet.has(s.parentSpanId)) ?? remaining[0];
+    remaining.find((s) => !effectiveParents.has(s.spanId)) ?? remaining[0]!;
   const durationMs =
     maxEnd >= minStart ? Number((maxEnd - minStart) / 1000n) / 1000 : 0;
   return {
@@ -934,6 +966,8 @@ export type WaterfallRow = {
   isCriticalPath: boolean;
   serviceColorIndex: number;
   matchedSearch: boolean;
+  stitchedVia?: Exclude<ParentStitchSource, "parent_span_id">;
+  isReplay?: boolean;
 };
 
 function hashServiceIndex(serviceName: string): number {
@@ -952,14 +986,15 @@ export function buildWaterfallRows(
 ): WaterfallRow[] {
   const { spans, startTimeUnixNano, endTimeUnixNano } = trace;
   if (spans.length === 0) return [];
-  const idSet = new Set(spans.map((s) => s.spanId));
+  const effectiveParents = resolveTempoTraceParents(spans);
   const childrenByParent = new Map<string, TempoSpan[]>();
   const roots: TempoSpan[] = [];
   for (const span of spans) {
-    if (span.parentSpanId && idSet.has(span.parentSpanId)) {
-      const list = childrenByParent.get(span.parentSpanId) ?? [];
+    const resolved = effectiveParents.get(span.spanId);
+    if (resolved) {
+      const list = childrenByParent.get(resolved.parentId) ?? [];
       list.push(span);
-      childrenByParent.set(span.parentSpanId, list);
+      childrenByParent.set(resolved.parentId, list);
     } else {
       roots.push(span);
     }
@@ -1036,6 +1071,12 @@ export function buildWaterfallRows(
     const rawWidthPct = (Number(spanNs) / Number(totalRangeNs)) * 100;
     const widthPct = Math.max(0.8, Math.min(100 - offsetPct, rawWidthPct));
 
+    const resolvedParent = effectiveParents.get(span.spanId);
+    const stitchedVia =
+      resolvedParent && resolvedParent.source !== "parent_span_id"
+        ? resolvedParent.source
+        : undefined;
+
     rows.push({
       span,
       depth,
@@ -1046,6 +1087,8 @@ export function buildWaterfallRows(
       isCriticalPath: criticalIds.has(span.spanId),
       serviceColorIndex: hashServiceIndex(span.serviceName),
       matchedSearch: matchesSpan(span),
+      ...(stitchedVia ? { stitchedVia } : {}),
+      ...(isTempoSpanReplay(span) ? { isReplay: true } : {}),
     });
     if (!collapsed) {
       for (const child of kids) walk(child, depth + 1, visited);
@@ -1104,6 +1147,8 @@ export function tempoSpansToE2eInputs(spans: readonly TempoSpan[]): E2eSpanInput
       parent_span_id: span.parentSpanId,
       name: span.name,
       span_type: inferredType,
+      service_name: span.serviceName,
+      span_kind: span.kind,
       start_time: span.startTimeIso,
       end_time: span.endTimeIso,
       status_code: span.statusCode,
@@ -1374,6 +1419,9 @@ export type TempoSearchOptions = {
   minDuration?: string;
   maxDuration?: string;
   limit?: number;
+  /** Default: "recorded" (hides Arex replay traffic unless query explicitly references sp.replay.id / sp.mode). */
+  replayTraffic?: ReplayTrafficFilter;
+  /** Backwards-compatible alias for `replayTraffic`. */
   replayFilter?: ReplayTrafficFilter;
 };
 
@@ -1382,13 +1430,11 @@ export async function searchTempoTraces(
   options: TempoSearchOptions,
   signal?: AbortSignal,
 ): Promise<TempoSearchSummary[]> {
-  const replayMode: ReplayTrafficFilter = options.replayFilter ?? "recorded";
-  const baseQuery = options.query.trim() || "{}";
-  const explicitReplay = queryExplicitlyReferencesReplay(baseQuery);
-  const effectiveQuery =
-    options.replayFilter !== undefined && !explicitReplay
-      ? applyReplayFilterToTraceQl(baseQuery, replayMode)
-      : baseQuery;
+  const rawQuery = options.query.trim() || "{}";
+  const replayMode: ReplayTrafficFilter =
+    options.replayTraffic ?? options.replayFilter ?? "recorded";
+  const explicitReplay = queryExplicitlyReferencesReplay(rawQuery);
+  const effectiveQuery = applyReplayFilterToTraceQl(rawQuery, replayMode);
   const params = new URLSearchParams();
   params.set("q", effectiveQuery);
   if (options.startSec != null) params.set("start", String(options.startSec));
@@ -1407,7 +1453,11 @@ export async function searchTempoTraces(
     replayMode === "recorded" && !explicitReplay
       ? filterRawTempoSearchReplayTraces(raw)
       : filterRawTempoSearchReplayTraces(raw, { includeReplay: true });
-  return parseTempoSearchResponse(effectiveRaw);
+  const parsed = parseTempoSearchResponse(effectiveRaw);
+  if (replayMode === "recorded" && !explicitReplay) {
+    return parsed.filter((item) => !item.isReplay);
+  }
+  return parsed;
 }
 
 export async function getTempoTrace(

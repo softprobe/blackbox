@@ -15,6 +15,8 @@ import { childSpans, parseSpanNodeId, parseTraceNodeId, resolveSpanSelection, tr
 import { E2eSpanDetails, E2eTraceGraph, UiActionScreenshotCard, USER_ID } from "./E2eTraceGraph";
 import { FindingComposerDrawer } from "./FindingComposerDrawer";
 import { FindingReview } from "./FindingReview";
+import { SessionEvaluateModal } from "./SessionEvaluateModal";
+import { SessionLabels } from "./SessionLabels";
 import {
   findingsForSession,
   formatSessionClock,
@@ -22,7 +24,7 @@ import {
 } from "./productSessionMap";
 import { RichPayloadView } from "./RichPayloadView";
 import { buildSessionTestPrompt, type SessionTestPlatform } from "./sessionTestPrompt";
-import { filterSessionSpansForObservation } from "./spUnifiedTrace";
+import { filterSessionSpansForObservation, isArexReplaySpan } from "./spUnifiedTrace";
 import {
   SESSION_VIEW_MODES,
   allEvidenceCandidates,
@@ -49,6 +51,7 @@ import {
   formatUiCaptureSourceBadge,
   formatUiPlatformBadge,
 } from "./spanSemantics";
+import { useT, type T } from "./i18n";
 
 type Props = {
   session: SessionDetail;
@@ -68,10 +71,10 @@ type Props = {
   onFindingPublished: (finding: FindingItem) => void;
 };
 
-function statusLabel(status: FindingItem["status"]): string {
-  if (status === "needs-review") return "Needs review";
-  if (status === "confirmed") return "Confirmed";
-  return "Dismissed";
+function statusLabel(status: FindingItem["status"], t: T): string {
+  if (status === "needs-review") return t("fnd.needsReview");
+  if (status === "confirmed") return t("fnd.confirmed");
+  return t("fnd.dismissed");
 }
 
 function statusClass(status: FindingItem["status"]): string {
@@ -156,11 +159,12 @@ function NodeEvidence({
   detail?: SpanDetail | SpanSummary;
   onSelectStep?: (stepId: string) => void;
 }) {
+  const t = useT();
   const label = nodeKindLabel(node.kind);
   const failed = node.status === "Failed";
   const listTitle =
     node.kind === "round"
-      ? [node.model || "Model step", node.duration, node.tokens ? `${node.tokens} tokens` : null]
+      ? [node.model || t("psd.modelStep"), node.duration, node.tokens ? `${node.tokens} tokens` : null]
           .filter(Boolean)
           .join(" · ")
       : nodeListTitle(node);
@@ -204,38 +208,38 @@ function NodeEvidence({
     primary = (
       <div className="io-grid">
         <CodeCard
-          title={node.kind === "skill" ? "Skill" : "Input"}
+          title={node.kind === "skill" ? t("psd.skill") : t("psd.input")}
           meta={label}
-          content={input || "No input captured."}
+          content={input || t("psd.noInput")}
         />
         <CodeCard
-          title={failed ? "Error" : "Output"}
-          meta={failed ? "Failed" : "Result"}
-          content={output || "No payload captured."}
+          title={failed ? t("psd.error") : t("psd.output")}
+          meta={failed ? t("psd.failed") : t("psd.result")}
+          content={output || t("psd.noPayload")}
         />
       </div>
     );
   } else if (node.kind === "retriever") {
     primary = (
       <div className="io-grid">
-        <CodeCard title="Input" meta={label} content={input || "No query captured."} />
+        <CodeCard title={t("psd.input")} meta={label} content={input || t("psd.noQuery")} />
         <CodeCard
-          title={failed ? "Error" : "Documents"}
+          title={failed ? t("psd.error") : t("psd.documents")}
           meta={
             failed
-              ? "Failed"
+              ? t("psd.failed")
               : node.retrievedDocuments?.length
-                ? `${node.retrievedDocuments.length} retrieved`
-                : "Result"
+                ? t("psd.retrievedCount", { n: node.retrievedDocuments.length })
+                : t("psd.result")
           }
-          content={output || "No documents captured."}
+          content={output || t("psd.noDocs")}
         />
       </div>
     );
   } else if (node.kind === "user" || node.kind === "assistant" || node.kind === "thought") {
     primary = (
       <CodeCard
-        title={node.kind === "thought" ? "Thought" : "Message"}
+        title={node.kind === "thought" ? t("psd.thought") : t("psd.message")}
         meta={label}
         content={output || input || ""}
         message
@@ -248,33 +252,33 @@ function NodeEvidence({
       node.kind === "round" && Boolean(node.reasoningText) && !hasChildThought;
     const inputMeta =
       node.kind === "round" && (node.priorHistoryCount ?? 0) > 0
-        ? `${label} · +${node.priorHistoryCount} prior`
+        ? t("psd.priorShort", { label, n: node.priorHistoryCount ?? 0 })
         : label;
     const outputMeta =
       node.kind === "round" && node.toolCalls?.length
-        ? `${node.toolCalls.length} tool call${node.toolCalls.length === 1 ? "" : "s"}`
+        ? t("psd.toolCallsCount", { n: node.toolCalls.length })
         : label;
     primary = (
       <div className="io-grid">
-        {input ? <CodeCard title="Input" meta={inputMeta} content={input} /> : null}
+        {input ? <CodeCard title={t("psd.input")} meta={inputMeta} content={input} /> : null}
         {showInlineReasoning && node.reasoningText ? (
-          <CodeCard title="Reasoning" meta={label} content={node.reasoningText} message />
+          <CodeCard title={t("psd.reasoning")} meta={label} content={node.reasoningText} message />
         ) : null}
         {output ? (
           <CodeCard
-            title={failed && output === node.errorText ? "Error" : "Output"}
-            meta={failed && output === node.errorText ? "Failed" : outputMeta}
+            title={failed && output === node.errorText ? t("psd.error") : t("psd.output")}
+            meta={failed && output === node.errorText ? t("psd.failed") : outputMeta}
             content={output}
             message={!node.toolCalls?.length}
           />
         ) : null}
         {failed && node.errorText && output !== node.errorText ? (
-          <CodeCard title="Error" meta="Failed" content={node.errorText} />
+          <CodeCard title={t("psd.error")} meta={t("psd.failed")} content={node.errorText} />
         ) : null}
         {kids.length > 0 ? (
           <div className="code-card">
             <div className="code-head">
-              Child steps ({kids.length})
+              {t("psd.childSteps", { n: kids.length })}
               <span>{label}</span>
             </div>
             <div className="round-children-list">
@@ -292,7 +296,7 @@ function NodeEvidence({
                   ) : null}
                   {child.status === "Failed" ? (
                     <span className="tag danger" style={{ marginLeft: "auto" }}>
-                      Failed
+                      {t("psd.failed")}
                     </span>
                   ) : null}
                 </button>
@@ -300,13 +304,13 @@ function NodeEvidence({
             </div>
           </div>
         ) : !input && !output && !showInlineReasoning ? (
-          <CodeCard title="Output" meta={label} content="No assistant text on this node." message />
+          <CodeCard title={t("psd.output")} meta={label} content={t("psd.noAssistantText")} message />
         ) : null}
       </div>
     );
   } else {
     primary = (
-      <CodeCard title="Details" meta={label} content={output || input || node.label} message />
+      <CodeCard title={t("psd.details")} meta={label} content={output || input || node.label} message />
     );
   }
 
@@ -325,7 +329,7 @@ function NodeEvidence({
               {uiCaptureSourceBadge}
             </span>
           ) : null}
-          {failed ? <span className="tag danger">Failed</span> : null}
+          {failed ? <span className="tag danger">{t("psd.failed")}</span> : null}
         </div>
       ) : null}
       {uiSemantics?.screenshotUrl ? (
@@ -338,31 +342,33 @@ function NodeEvidence({
       {primary}
       {node.kind === "round" && (node.priorHistoryCount ?? 0) > 0 && node.priorHistoryText ? (
         <RawDetails
-          title={`Prior conversation context (${node.priorHistoryCount} message${node.priorHistoryCount === 1 ? "" : "s"})`}
+          title={t("psd.priorContext", { n: node.priorHistoryCount ?? 0 })}
           content={node.priorHistoryText}
         />
       ) : null}
       {node.kind === "round" && node.systemText ? (
-        <RawDetails title="System instructions" content={node.systemText} />
+        <RawDetails title={t("psd.systemInstructions")} content={node.systemText} />
       ) : null}
-      <RawDetails title="Node metadata" content={metadataText} />
-      <RawDetails title="Raw span" content={raw} />
+      <RawDetails title={t("psd.nodeMetadata")} content={metadataText} />
+      <RawDetails title={t("psd.rawSpan")} content={raw} />
     </div>
   );
 }
 
-function viewModeLabel(mode: SessionViewMode): string {
+function viewModeLabel(mode: SessionViewMode, t: T): string {
   switch (mode) {
     case "trace":
-      return "Trace";
+      return t("psd.mode.trace");
     case "evidence":
-      return "Evidence";
+      return t("psd.mode.evidence");
     case "e2e":
-      return "Graph";
+      return t("psd.mode.e2e");
     case "replay":
-      return "Replay";
+      return t("psd.mode.replay");
+    case "labels":
+      return t("psd.mode.labels");
     default:
-      return "Trajectory";
+      return t("psd.mode.trajectory");
   }
 }
 
@@ -383,6 +389,7 @@ export function ProductSessionDetailView({
   onBack,
   onFindingPublished,
 }: Props) {
+  const t = useT();
   const published = useMemo(
     () => findingsForSession(session.session_id, findings),
     [session.session_id, findings],
@@ -390,6 +397,7 @@ export function ProductSessionDetailView({
   const [search, setSearch] = useState("");
   const [relevantOnly, setRelevantOnly] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
+  const [evaluateOpen, setEvaluateOpen] = useState(false);
   const [authoring, setAuthoring] = useState(false);
   const [inspectorExpanded, setInspectorExpanded] = useState(false);
   const [graphDetailsOpen, setGraphDetailsOpen] = useState(true);
@@ -451,6 +459,11 @@ export function ProductSessionDetailView({
   }, [graphFullscreen, viewMode]);
   const [recordingProbe, setRecordingProbe] = useState<"pending" | "yes" | "no">("pending");
   const [showInternalSpans, setShowInternalSpans] = useState(false);
+  const [showReplaySpans, setShowReplaySpans] = useState(false);
+
+  useEffect(() => {
+    setShowReplaySpans(false);
+  }, [session.session_id]);
 
   useEffect(() => {
     if (!config) {
@@ -474,7 +487,7 @@ export function ProductSessionDetailView({
   }, [viewMode, recordingProbe, onViewModeChange]);
 
   const viewModes = SESSION_VIEW_MODES.filter(
-    (mode) => mode !== "trace" && mode !== "evidence" && (mode !== "replay" || recordingProbe === "yes"),
+    (mode) => mode !== "trace" && mode !== "evidence" && (mode !== "replay" || recordingProbe === "yes") && (mode !== "labels" || (config && !isDemoMode())),
   );
 
   const finding =
@@ -484,16 +497,16 @@ export function ProductSessionDetailView({
   // explicit opt-in toggle (do not auto-enable when a Finding appears).
 
   const sessionFilter = useMemo(
-    () => filterSessionSpansForObservation(session.spans, false),
-    [session.spans],
+    () => filterSessionSpansForObservation(session.spans, showReplaySpans),
+    [session.spans, showReplaySpans],
   );
   const propFilter = useMemo(
     () =>
       filterSessionSpansForObservation(
         spans as readonly (SpanSummary & Partial<SpanDetail>)[],
-        false,
+        showReplaySpans,
       ),
-    [spans],
+    [spans, showReplaySpans],
   );
   const coalescedSession = useMemo(
     () => coalesceHttpBodySpans(sessionFilter.isolatedSpans.map(sanitizeObservationSpanDetail)),
@@ -506,12 +519,6 @@ export function ProductSessionDetailView({
       ),
     [propFilter.isolatedSpans],
   );
-  const normalizedSession = useMemo(
-    () => ({ ...session, spans: coalescedSession.spans }),
-    [session, coalescedSession.spans],
-  );
-  const effectiveSpans = coalescedProp.spans;
-
   const details = useMemo(() => {
     const map = new Map<string, SpanDetail>(coalescedSession.details);
     for (const [id, d] of coalescedProp.details) {
@@ -519,6 +526,27 @@ export function ProductSessionDetailView({
     }
     return map;
   }, [coalescedSession.details, coalescedProp.details]);
+
+  const replaySpanCount = useMemo(() => {
+    const seen = new Set<string>();
+    for (const s of sessionFilter.obsVisibleSpans) {
+      if (isArexReplaySpan(s, details.get(s.span_id))) {
+        seen.add(`${s.trace_id}:${s.span_id}`);
+      }
+    }
+    for (const s of propFilter.obsVisibleSpans) {
+      if (isArexReplaySpan(s as Partial<SpanDetail>, details.get(s.span_id))) {
+        seen.add(`${s.trace_id}:${s.span_id}`);
+      }
+    }
+    return seen.size;
+  }, [sessionFilter.obsVisibleSpans, propFilter.obsVisibleSpans, details]);
+
+  const normalizedSession = useMemo(
+    () => ({ ...session, spans: coalescedSession.spans }),
+    [session, coalescedSession.spans],
+  );
+  const effectiveSpans = coalescedProp.spans;
 
   const sessionMobileBadges = useMemo(() => {
     const platforms = new Set<"iOS" | "Android">();
@@ -538,8 +566,11 @@ export function ProductSessionDetailView({
   }, [normalizedSession.spans, details]);
 
   const trajectory = useMemo(
-    () => buildSessionTrajectory(effectiveSpans, details),
-    [effectiveSpans, details],
+    () =>
+      buildSessionTrajectory(coalescedProp.spans, details, {
+        includeReplaySpans: showReplaySpans,
+      }),
+    [coalescedProp.spans, details, showReplaySpans],
   );
   const clock = formatSessionClock(listSummary?.start_time ?? normalizedSession.from);
   const tech = mapSessionTechnical(normalizedSession, listSummary, trajectory);
@@ -735,9 +766,20 @@ export function ProductSessionDetailView({
     null;
 
   const e2eSpans = useMemo(() => uniqueSpans(normalizedSession.spans), [normalizedSession.spans]);
+  useEffect(() => {
+    if (
+      selectedGraphTraceId &&
+      !normalizedSession.spans.some((s) => s.trace_id === selectedGraphTraceId)
+    ) {
+      setSelectedGraphTraceId(undefined);
+    }
+  }, [selectedGraphTraceId, normalizedSession.spans]);
   const selectedE2eSpan = selectedGraphTraceId
     ? undefined
-    : resolveSpanSelection(normalizedSession.spans, graphStepId);
+    : resolveSpanSelection(normalizedSession.spans, graphStepId, {
+        details,
+        includeReplaySpans: showReplaySpans,
+      });
   const e2eAt = useMemo(
     () =>
       selectedE2eSpan
@@ -776,7 +818,7 @@ export function ProductSessionDetailView({
   );
 
   const agent = listSummary?.agent_name || finding?.agent || "—";
-  const metaLine = `${agent} · ${clock.date}${clock.time ? ` · ${clock.time}` : ""} · ${trajectory.roundCount} LLM calls`;
+  const metaLine = `${agent} · ${clock.date}${clock.time ? ` · ${clock.time}` : ""} · ${t("psd.llmCalls", { n: trajectory.roundCount })}`;
 
   function openComposer() {
     if (!selectedStepId) return;
@@ -831,7 +873,7 @@ export function ProductSessionDetailView({
                 ))}
                 {finding ? (
                   <span className={`tag ${statusClass(finding.status)}`}>
-                    Finding · {statusLabel(finding.status)}
+                    {t("psd.findingPrefix", { status: statusLabel(finding.status, t) })}
                   </span>
                 ) : null}
               </div>
@@ -844,6 +886,15 @@ export function ProductSessionDetailView({
             </p>
           </div>
           <div className="finding-actions">
+            {!demoMode ? (
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => setEvaluateOpen(true)}
+              >
+                {t("psd.evaluatePolicy")}
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn small"
@@ -874,35 +925,35 @@ export function ProductSessionDetailView({
                 })();
               }}
             >
-              {promptCopied ? "Copied test prompt" : "Copy test prompt"}
+              {promptCopied ? t("psd.copiedTestPrompt") : t("psd.copyTestPrompt")}
             </button>
             <details className="session-technical">
-              <summary>Session details</summary>
+              <summary>{t("psd.sessionDetails")}</summary>
               <div className="technical-grid">
                 <div className="technical-cell">
-                  <label>Model</label>
+                  <label>{t("psd.model")}</label>
                   <div>{tech.model}</div>
                 </div>
                 <div className="technical-cell">
-                  <label>Duration</label>
+                  <label>{t("psd.duration")}</label>
                   <div>{tech.duration}</div>
                 </div>
                 <div className="technical-cell">
-                  <label>Tokens</label>
+                  <label>{t("psd.tokens")}</label>
                   <div>{tech.tokens}</div>
                 </div>
                 <div className="technical-cell">
-                  <label>Source</label>
+                  <label>{t("psd.source")}</label>
                   <div>{tech.source}</div>
                 </div>
                 <div className="technical-cell">
-                  <label>Trace ID</label>
+                  <label>{t("psd.traceId")}</label>
                   <div>{tech.trace}</div>
                 </div>
               </div>
             </details>
             <button type="button" className="btn small" onClick={onBack}>
-              ← Back
+              {t("ui.back")}
             </button>
           </div>
         </div>
@@ -910,7 +961,7 @@ export function ProductSessionDetailView({
 
       {published.length > 1 ? (
         <div className="finding-picker">
-          <span>Published Findings</span>
+          <span>{t("psd.publishedFindings")}</span>
           <select
             value={finding?.id ?? ""}
             onChange={(e) => {
@@ -929,12 +980,12 @@ export function ProductSessionDetailView({
       {finding ? (
         <div className="summary-grid finding-summary">
           <div className="summary-cell">
-            <div className="label">Finding</div>
+            <div className="label">{t("fnd.colFinding")}</div>
             <h2 className="finding-inline-title">{finding.title}</h2>
             <div className="text">{finding.why || finding.what}</div>
             {findingEvidenceNodes.length > 0 ? (
               <div className="finding-evidence-steps">
-                <span className="finding-evidence-label">Evidence steps</span>
+                <span className="finding-evidence-label">{t("psd.evidenceSteps")}</span>
                 {findingEvidenceNodes.map((n) => {
                   const span = selectionSpanId(n.id);
                   const isCurrent = selectedStepId === span || selectedStepId === n.id;
@@ -963,26 +1014,32 @@ export function ProductSessionDetailView({
           </div>
           <div className="summary-cell">
             <div className="label">
-              Policy Rule · <span className="rule-ref-inline">{finding.policy} ({finding.rule})</span>
+              {t("fnd.colRule")} · <span className="rule-ref-inline">{finding.policy} ({finding.rule})</span>
             </div>
             <div className="text">{policyRuleDisplay?.ruleText || finding.expected}</div>
             {policyRuleDisplay?.citationText ? (
-              <div className="rule-citation">Citation · {policyRuleDisplay.citationText}</div>
+              <div className="rule-citation">{t("pol.citationPrefix", { text: policyRuleDisplay.citationText })}</div>
             ) : null}
           </div>
         </div>
       ) : (
         <div className="summary-grid">
           <div className="summary-cell">
-            <div className="label">Session result</div>
-            <div className="text">{tech.outcome}</div>
+            <div className="label">{t("psd.sessionResult")}</div>
+            <div className="text">
+              {tech.outcome === "Completed"
+                ? t("psd.outcomeCompleted")
+                : tech.outcome === "Completed with errors"
+                  ? t("psd.outcomeErrors")
+                  : tech.outcome}
+            </div>
           </div>
           <div className="summary-cell">
-            <div className="label">Finding</div>
+            <div className="label">{t("fnd.colFinding")}</div>
             <div className="rule-ref" style={{ color: "var(--success)" }}>
-              No published Finding
+              {t("psd.noPublishedFinding")}
             </div>
-            <div className="text">No customer-visible Finding is attached to this Session.</div>
+            <div className="text">{t("psd.noCustomerFinding")}</div>
           </div>
         </div>
       )}
@@ -991,50 +1048,74 @@ export function ProductSessionDetailView({
         ref={showingFullscreenGraph ? graphFullscreenRef : undefined}
         className={`inspector${viewMode === "e2e" ? " inspector--e2e" : ""}${
           viewMode === "e2e" && !graphDetailsOpen ? " inspector--e2e-full" : ""
-        }${viewMode === "replay" ? " inspector--replay" : ""}${
+        }${viewMode === "replay" || viewMode === "labels" ? " inspector--replay" : ""}${
           showingFullscreenGraph ? " inspector--e2e-fullscreen" : ""
         }`}
         role={showingFullscreenGraph ? "dialog" : undefined}
         aria-modal={showingFullscreenGraph ? true : undefined}
-        aria-label={showingFullscreenGraph ? "Full-screen session graph" : undefined}
+        aria-label={showingFullscreenGraph ? t("psd.fullscreenGraphAria") : undefined}
       >
         <div className="trajectory">
           <div className="pane-head">
             {!showingFullscreenGraph ? (
-              <div className="view-mode-switch" role="tablist" aria-label="Session view mode">
+              <div className="view-mode-switch" role="tablist" aria-label={t("psd.viewModeAria")} onKeyDown={(event) => {
+                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="tab"]'));
+                const current = tabs.findIndex((tab) => tab === document.activeElement);
+                if (current < 0 || tabs.length === 0) return;
+                event.preventDefault();
+                const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (current + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+                tabs[next]?.focus();
+              }}>
                 {viewModes.map((mode) => (
                   <button
                     key={mode}
+                    id={`session-view-${mode}`}
                     type="button"
                     role="tab"
                     aria-selected={viewMode === mode}
+                    tabIndex={viewMode === mode ? 0 : -1}
                     className={`btn small${viewMode === mode ? " active" : ""}`}
                     onClick={() => onViewModeChange(mode)}
                   >
-                    {viewModeLabel(mode)}
+                    {viewModeLabel(mode, t)}
                   </button>
                 ))}
               </div>
             ) : (
-              <span className="caps">{viewModeLabel(viewMode)}</span>
+              <span className="caps">{viewModeLabel(viewMode, t)}</span>
             )}
             <div className="pane-head-actions">
               <span className="mono pane-count">
-                {viewMode === "replay"
-                  ? "page recording"
+                {viewMode === "labels"
+                  ? ""
+                  : viewMode === "replay"
+                  ? t("psd.pageRecording")
                   : viewMode === "e2e"
-                  ? `${e2eSpans.length} spans`
+                  ? t("psd.spansCount", { n: e2eSpans.length })
                   : relevantOnly
-                    ? `${visible.length} relevant`
-                    : `${visible.length} nodes`}
+                    ? t("psd.relevantCount", { n: visible.length })
+                    : t("psl.nodesCount", { n: visible.length })}
               </span>
+              {replaySpanCount > 0 && viewMode !== "labels" && viewMode !== "replay" ? (
+                <button
+                  type="button"
+                  className={`btn small trace-replay-toggle${showReplaySpans ? " active" : ""}`}
+                  aria-pressed={showReplaySpans}
+                  onClick={() => setShowReplaySpans((v) => !v)}
+                >
+                  {showReplaySpans
+                    ? t("psd.hideReplay", { n: replaySpanCount })
+                    : t("psd.showReplay", { n: replaySpanCount })}
+                </button>
+              ) : null}
               {viewMode === "e2e" && !graphDetailsOpen ? (
                 <button
                   type="button"
                   className="btn small"
                   onClick={() => setGraphDetailsOpen(true)}
                 >
-                  Show details
+                  {t("psd.showDetails")}
                 </button>
               ) : null}
               {!showingFullscreenGraph ? (
@@ -1044,27 +1125,30 @@ export function ProductSessionDetailView({
                   onClick={() => setInspectorExpanded((v) => !v)}
                   title={
                     inspectorExpanded
-                      ? "Restore session header and finding summary"
-                      : "Expand inspector to full height"
+                      ? t("psd.restoreHeaderTitle")
+                      : t("psd.expandInspectorTitle")
                   }
                 >
-                  {inspectorExpanded ? "⤡ Exit full view" : "⤢ Full view"}
+                  {inspectorExpanded ? t("psd.exitFullView") : t("psd.fullView")}
                 </button>
               ) : null}
             </div>
           </div>
-          {viewMode === "replay" && recordingProbe === "yes" && config ? (
+          {config && !demoMode && <div role="tabpanel" aria-labelledby="session-view-labels" hidden={viewMode !== "labels"} className="session-label-tab"><SessionLabels config={config} session={session} selectedSpan={selectedDetail ?? selectedE2eSpan} onSelectStep={(id) => { onSelectStep(id); onViewModeChange("e2e"); }} /></div>}
+          {viewMode === "labels" ? null : viewMode === "replay" && recordingProbe === "yes" && config ? (
             <WebReplayPane config={config} session={normalizedSession} />
           ) : viewMode === "e2e" ? (
             <E2eTraceGraph
-              spans={normalizedSession.spans}
+              spans={coalescedSession.spans}
               details={details}
               selectedId={selectedGraphTraceId ? traceNodeId(selectedGraphTraceId) : graphStepId}
               evidenceIds={evidenceIds}
               primaryViolationId={finding?.spanId}
-              layoutHint={`${graphDetailsOpen}:${inspectorExpanded}:${showingFullscreenGraph}`}
+              layoutHint={`${graphDetailsOpen}:${inspectorExpanded}:${showingFullscreenGraph}:${showReplaySpans ? "replay" : "recorded"}`}
               showInternalSpans={showInternalSpans}
               onToggleInternalSpans={setShowInternalSpans}
+              includeReplaySpans={showReplaySpans}
+              onToggleReplaySpans={setShowReplaySpans}
               onSelect={selectGraphNode}
               onOpenFullscreen={showingFullscreenGraph ? undefined : openGraphFullscreen}
             />
@@ -1073,8 +1157,8 @@ export function ProductSessionDetailView({
           <div className="step-toolbar">
             <input
               className="step-search"
-              placeholder={`Search ${viewModeLabel(viewMode)}`}
-              aria-label={`Search ${viewModeLabel(viewMode)}`}
+              placeholder={t("psd.searchModePh", { mode: viewModeLabel(viewMode, t) })}
+              aria-label={t("psd.searchModePh", { mode: viewModeLabel(viewMode, t) })}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -1082,7 +1166,7 @@ export function ProductSessionDetailView({
               <div
                 className="step-scope-switch"
                 role="group"
-                aria-label="Show all steps or Finding-relevant only"
+                aria-label={t("psd.scopeAria")}
               >
                 <button
                   type="button"
@@ -1090,16 +1174,16 @@ export function ProductSessionDetailView({
                   aria-pressed={!relevantOnly}
                   onClick={() => setRelevantOnly(false)}
                 >
-                  All
+                  {t("ui.all")}
                 </button>
                 <button
                   type="button"
                   className={`btn small${relevantOnly ? " active" : ""}`}
                   aria-pressed={relevantOnly}
                   onClick={() => setRelevantOnly(true)}
-                  title="Finding pins and failed acts"
+                  title={t("psd.relevantTitle")}
                 >
-                  Relevant
+                  {t("psd.relevant")}
                 </button>
               </div>
             ) : null}
@@ -1107,20 +1191,36 @@ export function ProductSessionDetailView({
           <div className="trace-steps" ref={traceStepsRef}>
             {viewMode === "evidence" && !finding ? (
               <div className="empty-state">
-                <b>No published Finding</b>
-                <span>Publish a Finding to pin evidence nodes for review.</span>
+                <b>{t("psd.noPublishedFinding")}</b>
+                <span>{t("psd.evidenceEmptySub")}</span>
               </div>
             ) : visible.length === 0 ? (
-              <div className="empty-state">
-                <b>{listRoots.length === 0 ? "No nodes yet" : "No matching nodes"}</b>
-                <span>
-                  {listRoots.length === 0
-                    ? "This Session has no trajectory nodes."
-                    : relevantOnly
-                      ? "No Finding pins or failed acts match. Switch to All to see the full tree."
-                      : "Change the search or view mode."}
-                </span>
-              </div>
+              listRoots.length === 0 && replaySpanCount > 0 && !showReplaySpans ? (
+                <div className="empty-state trace-replay-empty" role="status">
+                  <b>{t("psd.replayHiddenTitle")}</b>
+                  <span>
+                    {t("psd.replayHiddenSub", { n: replaySpanCount })}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn small btn--primary"
+                    onClick={() => setShowReplaySpans(true)}
+                  >
+                    {t("psd.showReplaySpans")}
+                  </button>
+                </div>
+              ) : (
+                <div className="empty-state">
+                  <b>{listRoots.length === 0 ? t("psd.noNodesYet") : t("psd.noMatchingNodes")}</b>
+                  <span>
+                    {listRoots.length === 0
+                      ? t("psd.noNodesSub")
+                      : relevantOnly
+                        ? t("psd.noRelevantSub")
+                        : t("psd.changeSearchSub")}
+                  </span>
+                </div>
+              )
             ) : (
               (() => {
                 const renderRow = (n: TrajectoryNode) => {
@@ -1134,7 +1234,7 @@ export function ProductSessionDetailView({
                   const title =
                     n.kind === "round"
                       ? [
-                          n.model || "Model step",
+                          n.model || t("psd.modelStep"),
                           summary && !isOpen ? summary : null,
                           n.duration,
                           n.tokens ? `${n.tokens} tok` : null,
@@ -1172,7 +1272,7 @@ export function ProductSessionDetailView({
                         <button
                           type="button"
                           className={`traj-chevron${isOpen ? " open" : ""}`}
-                          aria-label={isOpen ? "Collapse" : "Expand"}
+                          aria-label={isOpen ? t("psd.collapse") : t("psd.expand")}
                           onClick={(e) => {
                             e.stopPropagation();
                             toggleExpanded(n.id);
@@ -1190,7 +1290,7 @@ export function ProductSessionDetailView({
                               className={`tag ${isPrimaryHarm ? "danger" : "warning"} evidence-tag`}
                               style={{ marginLeft: "auto" }}
                             >
-                              {isPrimaryHarm ? "Violation" : "Evidence"}
+                              {isPrimaryHarm ? t("psd.violation") : t("psd.evidence")}
                             </span>
                           ) : null}
                           {n.status === "Failed" ? (
@@ -1198,7 +1298,7 @@ export function ProductSessionDetailView({
                               className="tag danger"
                               style={{ marginLeft: isEvidence ? 4 : "auto" }}
                             >
-                              Failed
+                              {t("psd.failed")}
                             </span>
                           ) : null}
                         </div>
@@ -1220,7 +1320,7 @@ export function ProductSessionDetailView({
                           type="button"
                           className={`evidence-pick${draftEvidenceIds.has(span) ? " selected" : ""}`}
                           aria-label={
-                            draftEvidenceIds.has(span) ? "Remove evidence" : "Add evidence"
+                            draftEvidenceIds.has(span) ? t("fcm.removeEvidenceAria") : t("psd.addEvidenceAria")
                           }
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1263,10 +1363,10 @@ export function ProductSessionDetailView({
           )}
         </div>
 
-        {viewMode === "replay" || (viewMode === "e2e" && !graphDetailsOpen) ? null : (
+        {viewMode === "labels" || viewMode === "replay" || (viewMode === "e2e" && !graphDetailsOpen) ? null : (
         <div className="evidence">
           <div className="pane-head">
-            <span className="caps">Details</span>
+            <span className="caps">{t("psd.details")}</span>
             <span className="mono">
               {viewMode === "e2e"
                 ? selectedE2eSpan?.span_type || (selectedStepId === USER_ID ? "user" : "")
@@ -1281,7 +1381,7 @@ export function ProductSessionDetailView({
                 onClick={openComposer}
                 disabled={composerOpen}
               >
-                Create Finding
+                {t("fcm.createTitle")}
               </button>
             ) : null}
             <div className="step-nav">
@@ -1290,7 +1390,7 @@ export function ProductSessionDetailView({
                   <button
                     type="button"
                     className="icon-btn"
-                    aria-label="Previous span"
+                    aria-label={t("psd.prevSpan")}
                     disabled={e2eAt <= 0}
                     onClick={() => {
                       if (e2eAt > 0) onSelectStep(e2eSpans[e2eAt - 1]!.span_id);
@@ -1300,13 +1400,13 @@ export function ProductSessionDetailView({
                   </button>
                   <span>
                     {e2eAt >= 0 && e2eSpans.length
-                      ? `${e2eAt + 1} of ${e2eSpans.length}`
+                      ? t("psd.indexOf", { i: e2eAt + 1, n: e2eSpans.length })
                       : "—"}
                   </span>
                   <button
                     type="button"
                     className="icon-btn"
-                    aria-label="Next span"
+                    aria-label={t("psd.nextSpan")}
                     disabled={e2eAt < 0 || e2eAt >= e2eSpans.length - 1}
                     onClick={() => {
                       if (e2eAt >= 0 && e2eAt < e2eSpans.length - 1) {
@@ -1320,9 +1420,9 @@ export function ProductSessionDetailView({
                     type="button"
                     className="btn small"
                     onClick={() => setGraphDetailsOpen(false)}
-                    title="Hide details pane to view full-width graph"
+                    title={t("psd.hideDetailsTitle")}
                   >
-                    Hide ×
+                    {t("psd.hide")}
                   </button>
                 </>
               ) : (
@@ -1330,7 +1430,7 @@ export function ProductSessionDetailView({
                   <button
                     type="button"
                     className="icon-btn"
-                    aria-label="Previous node"
+                    aria-label={t("psd.prevNode")}
                     disabled={visibleAt <= 0}
                     onClick={() => {
                       if (visibleAt > 0) onSelectStep(selectionSpanId(visible[visibleAt - 1]!.id));
@@ -1340,13 +1440,13 @@ export function ProductSessionDetailView({
                   </button>
                   <span>
                     {selected && visible.length
-                      ? `${Math.max(1, visibleAt + 1)} of ${visible.length}`
+                      ? t("psd.indexOf", { i: Math.max(1, visibleAt + 1), n: visible.length })
                       : "—"}
                   </span>
                   <button
                     type="button"
                     className="icon-btn"
-                    aria-label="Next node"
+                    aria-label={t("psd.nextNode")}
                     disabled={visibleAt < 0 || visibleAt >= visible.length - 1}
                     onClick={() => {
                       if (visibleAt >= 0 && visibleAt < visible.length - 1) {
@@ -1364,8 +1464,8 @@ export function ProductSessionDetailView({
                 ref={graphFullscreenCloseRef}
                 type="button"
                 className="icon-btn e2e-fullscreen-close"
-                aria-label="Close full-screen graph"
-                title="Close full-screen graph"
+                aria-label={t("psd.closeFullscreen")}
+                title={t("psd.closeFullscreen")}
                 onClick={() => setGraphFullscreen(false)}
               >
                 ×
@@ -1382,24 +1482,24 @@ export function ProductSessionDetailView({
                   sessionSpans={normalizedSession.spans}
                   details={details}
                   children={selectedGraphTraceId
-                    ? childSpans(normalizedSession.spans, undefined, selectedGraphTraceId, { showInternalSpans, details })
+                    ? childSpans(normalizedSession.spans, undefined, selectedGraphTraceId, { showInternalSpans, includeReplaySpans: showReplaySpans, details })
                     : selectedE2eSpan
-                      ? childSpans(normalizedSession.spans, { traceId: selectedE2eSpan.trace_id, spanId: selectedE2eSpan.span_id }, undefined, { showInternalSpans, details })
+                      ? childSpans(normalizedSession.spans, { traceId: selectedE2eSpan.trace_id, spanId: selectedE2eSpan.span_id }, undefined, { showInternalSpans, includeReplaySpans: showReplaySpans, details })
                       : []}
                   onSelect={selectGraphNode}
                 />
               ) : (
                 <div className="empty-state">
-                  <b>No span selected</b>
-                  <span>Choose a span in the graph.</span>
+                  <b>{t("psd.noSpanSelected")}</b>
+                  <span>{t("psd.chooseSpan")}</span>
                 </div>
               )
             ) : selected ? (
               <NodeEvidence node={selected} detail={selectedDetail} onSelectStep={onSelectStep} />
             ) : (
               <div className="empty-state">
-                <b>No node selected</b>
-                <span>Choose a node from the {viewModeLabel(viewMode).toLowerCase()}.</span>
+                <b>{t("psd.noNodeSelected")}</b>
+                <span>{t("psd.chooseNode", { mode: viewModeLabel(viewMode, t).toLowerCase() })}</span>
               </div>
             )}
           </div>
@@ -1425,6 +1525,18 @@ export function ProductSessionDetailView({
           onSelectFinding(item.id);
         }}
         onAuthoringChange={setAuthoring}
+      />
+
+      <SessionEvaluateModal
+        open={evaluateOpen}
+        workspaceId={workspaceId}
+        sessionId={session.session_id}
+        agentName={agentName}
+        onClose={() => setEvaluateOpen(false)}
+        onFindingCreated={(item) => {
+          onFindingPublished(item);
+          onSelectFinding(item.id);
+        }}
       />
     </section>
   );

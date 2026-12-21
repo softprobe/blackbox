@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { currentExplorerPath } from "./blackboxAgentSetup";
+import { useEffect, useRef, useState } from "react";
 import { getSession, signOut } from "./auth/supabaseBrowser";
 import { acceptWorkspaceInvite } from "./auth/workspaces";
 import type { WorkspaceView } from "./auth/workspaceView";
+import { useT } from "./i18n";
 import { SignupView } from "./SignupView";
 
 type InviteRouteViewProps = {
@@ -10,6 +12,9 @@ type InviteRouteViewProps = {
 };
 
 export function InviteRouteView({ token, onReady }: InviteRouteViewProps) {
+  const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [state, setState] = useState<"checking" | "signin" | "error">("checking");
   const [error, setError] = useState("");
   const [switchAccount, setSwitchAccount] = useState(false);
@@ -26,11 +31,11 @@ export function InviteRouteView({ token, onReady }: InviteRouteViewProps) {
       try {
         const workspace = await acceptWorkspaceInvite(token, session.access_token);
         if (cancelled) return;
-        window.history.replaceState({}, "", "/");
+        window.history.replaceState({}, "", currentExplorerPath());
         onReady(workspace);
       } catch (err) {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Unable to accept this invitation");
+        setError(err instanceof Error ? err.message : tRef.current("auth.invErr"));
         setSwitchAccount(/different email|invited account/i.test(err instanceof Error ? err.message : ""));
         setState("error");
       }
@@ -45,13 +50,13 @@ export function InviteRouteView({ token, onReady }: InviteRouteViewProps) {
   }
 
   return (
-    <div className="signup-view" aria-label="Workspace invitation">
+    <div className="signup-view" aria-label={t("auth.kickerInvite")}>
       <main className="signup-shell">
         <section className="signup-card">
-          <div className="signup-kicker">Workspace invitation</div>
-          <h1>{state === "checking" ? "Joining workspace…" : "Unable to join workspace"}</h1>
+          <div className="signup-kicker">{t("auth.kickerInvite")}</div>
+          <h1>{state === "checking" ? t("auth.invJoining") : t("auth.invFailed")}</h1>
           <p className="signup-lead">
-            {state === "checking" ? "Checking your sign-in and invitation." : error}
+            {state === "checking" ? t("auth.invChecking") : error}
           </p>
           {state === "error" ? (
             <div className="signup-provider-list">
@@ -66,11 +71,11 @@ export function InviteRouteView({ token, onReady }: InviteRouteViewProps) {
                     });
                   }}
                 >
-                  Sign in with another account
+                  {t("auth.switchAccount")}
                 </button>
               ) : null}
-              <button type="button" className="btn ghost signup-secondary" onClick={() => { window.location.href = "/"; }}>
-                Back to Softprobe
+              <button type="button" className="btn ghost signup-secondary" onClick={() => { window.location.href = currentExplorerPath(); }}>
+                {t("auth.backSoftprobe")}
               </button>
             </div>
           ) : null}

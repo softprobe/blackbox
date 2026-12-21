@@ -1,3 +1,4 @@
+use crate::gateway::config::explorer_path_for_origin;
 use crate::gateway::middleware::GatewayAppState;
 use axum::extract::{Path, State};
 use axum::http::{header, Method, StatusCode, Uri};
@@ -14,15 +15,15 @@ const EMBEDDED_SUPABASE_ANON_KEY: &str = "blackbox-supabase-anon-key-placeholder
 pub struct BlackboxUiAssets;
 
 pub fn blackbox_ui_static_routes(gateway: GatewayAppState) -> Router {
-    Router::new()
-        .route(
-            "/",
-            get(|| async { blackbox_ui_asset_response("index.html", None) }),
-        )
-        .route(
-            "/index.html",
-            get(|| async { blackbox_ui_asset_response("index.html", None) }),
-        )
+    let index = get(|| async { blackbox_ui_asset_response("index.html", None) });
+    let routes = if explorer_is_hosted(&gateway) {
+        Router::new().route("/explorer", index)
+    } else {
+        Router::new()
+            .route("/", index.clone())
+            .route("/index.html", index)
+    };
+    routes
         .route(
             "/favicon.svg",
             get(|| async { blackbox_ui_asset_response("favicon.svg", None) }),
@@ -53,11 +54,26 @@ async fn blackbox_ui_asset_handler(
     blackbox_ui_asset_response(&format!("assets/{path}"), Some(&gateway))
 }
 
-pub async fn blackbox_ui_spa_fallback(method: Method, uri: Uri) -> Response {
+pub fn explorer_is_hosted(gateway: &GatewayAppState) -> bool {
+    gateway
+        .gateway
+        .config
+        .explorer_public_url
+        .as_deref()
+        .is_some_and(|origin| !explorer_path_for_origin(origin).is_empty())
+}
+
+pub async fn blackbox_ui_spa_fallback(method: Method, uri: Uri, hosted: bool) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if is_reserved_non_spa_path(uri.path()) {
+    let path = uri.path();
+    if is_reserved_non_spa_path(path)
+        || (hosted
+            && !path.starts_with("/explorer/")
+            && !path.starts_with("/invite/")
+            && !matches!(path.trim_end_matches('/'), "/auth/callback" | "/auth/cli"))
+    {
         return StatusCode::NOT_FOUND.into_response();
     }
     blackbox_ui_asset_response("index.html", None)

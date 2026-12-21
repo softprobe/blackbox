@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { TraceViewerMode } from "./api";
 import { parseSpanNodeId, spanNodeId } from "./e2eForest";
 import { E2eTraceGraph } from "./E2eTraceGraph";
@@ -7,9 +7,13 @@ import {
   sanitizeAttributeMapForPayloads,
   sanitizeEventsForPayloads,
 } from "./payloadNormalizer";
+import { useT } from "./i18n";
 import { RichPayloadView } from "./RichPayloadView";
+import { extractArexReplayMetadata } from "./spUnifiedTrace";
 import {
   buildWaterfallRows,
+  filterTempoTraceReplaySpans,
+  resolveTempoTraceParents,
   tempoSpansToE2eInputs,
   type TempoSpan,
   type TempoTraceDetail,
@@ -26,6 +30,7 @@ type TraceViewerProps = {
   trace: TempoTraceDetail;
   selectedSpanId?: string;
   viewMode: TraceViewerMode;
+  defaultShowReplaySpans?: boolean;
   onSelectSpan: (spanId: string) => void;
   onViewModeChange: (mode: TraceViewerMode) => void;
   onBack: () => void;
@@ -37,12 +42,14 @@ export function TraceViewer({
   trace,
   selectedSpanId,
   viewMode,
+  defaultShowReplaySpans = false,
   onSelectSpan,
   onViewModeChange,
   onBack,
   onOpenSession,
   onFilterInTraceQl,
 }: TraceViewerProps) {
+  const t = useT();
   const waterfallTabId = useId();
   const graphTabId = useId();
   const searchInTraceId = useId();
@@ -52,32 +59,53 @@ export function TraceViewer({
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [searchText, setSearchText] = useState("");
   const [copiedTraceId, setCopiedTraceId] = useState(false);
+  const [showReplaySpans, setShowReplaySpans] = useState(defaultShowReplaySpans);
+
+  useEffect(() => {
+    setShowReplaySpans(defaultShowReplaySpans);
+  }, [trace.traceId, defaultShowReplaySpans]);
+
+  useEffect(() => {
+    setCollapsedIds(new Set());
+  }, [trace.traceId, showReplaySpans]);
+
+  const {
+    trace: visibleTrace,
+    hiddenReplayCount,
+    totalReplayCount,
+  } = useMemo(
+    () => filterTempoTraceReplaySpans(trace, showReplaySpans),
+    [trace, showReplaySpans],
+  );
 
   const activeSpan: TempoSpan | undefined = useMemo(() => {
     if (selectedSpanId) {
       const parsedRef = parseSpanNodeId(selectedSpanId);
       const rawId = parsedRef ? parsedRef.spanId : selectedSpanId;
-      const match = trace.spans.find((s) => s.spanId === rawId);
+      const match = visibleTrace.spans.find((s) => s.spanId === rawId);
       if (match) return match;
     }
-    return trace.spans[0];
-  }, [trace.spans, selectedSpanId]);
+    return visibleTrace.spans[0];
+  }, [visibleTrace.spans, selectedSpanId]);
 
   const rows = useMemo(
-    () => buildWaterfallRows(trace, collapsedIds, searchText),
-    [trace, collapsedIds, searchText],
+    () => buildWaterfallRows(visibleTrace, collapsedIds, searchText),
+    [visibleTrace, collapsedIds, searchText],
   );
 
-  const e2eInputs = useMemo(() => tempoSpansToE2eInputs(trace.spans), [trace.spans]);
+  const e2eInputs = useMemo(
+    () => tempoSpansToE2eInputs(visibleTrace.spans),
+    [visibleTrace.spans],
+  );
 
   const parentSpanIdsWithChildren = useMemo(() => {
     const parents = new Set<string>();
-    const allIds = new Set(trace.spans.map((s) => s.spanId));
-    for (const s of trace.spans) {
-      if (s.parentSpanId && allIds.has(s.parentSpanId)) parents.add(s.parentSpanId);
+    const effectiveParents = resolveTempoTraceParents(visibleTrace.spans);
+    for (const resolved of effectiveParents.values()) {
+      parents.add(resolved.parentId);
     }
     return parents;
-  }, [trace.spans]);
+  }, [visibleTrace.spans]);
 
   function toggleCollapse(spanId: string) {
     setCollapsedIds((prev) => {
@@ -123,48 +151,60 @@ export function TraceViewer({
       <div className="trace-viewer__topbar">
         <div className="trace-viewer__title-group">
           <button type="button" className="btn btn--sm" onClick={onBack}>
-            &larr; Traces
+            {t("trc.backTraces")}
           </button>
-          <span className="traces-svc-badge">{trace.rootServiceName}</span>
-          <h1 className="trace-viewer__title">{trace.rootTraceName}</h1>
+          <span className="traces-svc-badge">{visibleTrace.rootServiceName}</span>
+          <h1 className="trace-viewer__title">{visibleTrace.rootTraceName}</h1>
           <button
             type="button"
             className="trace-viewer__id-pill mono"
             onClick={() => {
-              void navigator.clipboard?.writeText(trace.traceId);
+              void navigator.clipboard?.writeText(visibleTrace.traceId);
               setCopiedTraceId(true);
               setTimeout(() => setCopiedTraceId(false), 1500);
             }}
           >
-            {copiedTraceId ? "Copied trace ID" : `trace ${trace.traceId.slice(0, 12)}…`}
+            {copiedTraceId ? t("trc.copiedTraceId") : `trace ${visibleTrace.traceId.slice(0, 12)}…`}
           </button>
         </div>
 
         <div className="trace-viewer__meta-actions">
-          <span className="trace-viewer__stat mono">{formatMs(trace.durationMs)}</span>
-          <span className="trace-viewer__stat">{trace.spans.length} spans</span>
-          <span className="trace-viewer__stat">{trace.services.length} services</span>
-          {trace.errorCount > 0 ? (
-            <span className="tag danger">{trace.errorCount} errors</span>
+          <span className="trace-viewer__stat mono">{formatMs(visibleTrace.durationMs)}</span>
+          <span className="trace-viewer__stat">{t("psd.spansCount", { n: visibleTrace.spans.length })}</span>
+          <span className="trace-viewer__stat">{t("trc.servicesCount", { n: visibleTrace.services.length })}</span>
+          {visibleTrace.errorCount > 0 ? (
+            <span className="tag danger">{t("trc.errorsCount", { n: visibleTrace.errorCount })}</span>
           ) : null}
-          {trace.correlation.kind === "correlated" ? (
+          {totalReplayCount > 0 ? (
+            <button
+              type="button"
+              className={`btn btn--sm trace-replay-toggle${showReplaySpans ? " is-active" : ""}`}
+              aria-pressed={showReplaySpans}
+              onClick={() => setShowReplaySpans((prev) => !prev)}
+            >
+              {showReplaySpans
+                ? t("psd.hideReplay", { n: totalReplayCount })
+                : t("psd.showReplay", { n: hiddenReplayCount })}
+            </button>
+          ) : null}
+          {visibleTrace.correlation.kind === "correlated" ? (
             <button
               type="button"
               className="btn btn--sm btn--primary"
               onClick={() => {
-                if (trace.correlation.kind === "correlated") {
-                  onOpenSession(trace.correlation.sessionId);
+                if (visibleTrace.correlation.kind === "correlated") {
+                  onOpenSession(visibleTrace.correlation.sessionId);
                 }
               }}
             >
-              Open Session {trace.correlation.sessionId}
+              {t("trc.openSession", { id: visibleTrace.correlation.sessionId })}
             </button>
           ) : null}
 
           <div
             className="trace-viewer__tablist"
             role="tablist"
-            aria-label="Trace visualization mode"
+            aria-label={t("trc.vizModeAria")}
             onKeyDown={(e) => {
               if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
                 e.preventDefault();
@@ -185,7 +225,7 @@ export function TraceViewer({
               tabIndex={viewMode === "waterfall" ? 0 : -1}
               onClick={() => onViewModeChange("waterfall")}
             >
-              Waterfall
+              {t("trc.waterfall")}
             </button>
             <button
               ref={graphTabRef}
@@ -197,27 +237,23 @@ export function TraceViewer({
               tabIndex={viewMode === "graph" ? 0 : -1}
               onClick={() => onViewModeChange("graph")}
             >
-              Graph
+              {t("trc.graph")}
             </button>
           </div>
         </div>
       </div>
 
-      {trace.correlation.kind === "orphan_parent" ? (
+      {visibleTrace.spans.length === 0 && hiddenReplayCount > 0 ? null : visibleTrace.correlation.kind === "orphan_parent" ? (
         <div className="trace-diag-banner trace-diag-banner--orphan" role="status">
-          <strong>Browser span missing.</strong> Backend service{" "}
-          <code className="mono">{trace.correlation.serviceName}</code> received W3C{" "}
-          <code className="mono">traceparent</code> referencing parent span{" "}
-          <code className="mono">{trace.correlation.orphanParentSpanId}</code>, while that parent span never arrived.
-          The backend trace was persisted immediately; check browser{" "}
-          <code className="mono">Content-Security-Policy connect-src</code>, adblockers, or{" "}
-          <code className="mono">RecordSdk.init</code>.
+          <strong>{t("trc.orphanBannerTitle")}</strong> {t("trc.orphanBannerBody1")}
+          <code className="mono">{visibleTrace.correlation.serviceName}</code>
+          {t("trc.orphanBannerBody2")}
+          <code className="mono">{visibleTrace.correlation.orphanParentSpanId}</code>
+          {t("trc.orphanBannerBody3")}
         </div>
-      ) : trace.correlation.kind === "unassigned" ? (
+      ) : visibleTrace.correlation.kind === "unassigned" ? (
         <div className="trace-diag-banner trace-diag-banner--unassigned" role="status">
-          <strong>Standalone / non-browser trace.</strong> No{" "}
-          <code className="mono">sp.session.id</code> or browser{" "}
-          <code className="mono">parentSpanId</code> was attached (such as a direct API call, webhook, or background job).
+          <strong>{t("trc.unassignedBannerTitle")}</strong> {t("trc.unassignedBannerBody")}
         </div>
       ) : null}
 
@@ -231,14 +267,14 @@ export function TraceViewer({
             <div className="trace-waterfall-panel">
               <div className="trace-waterfall-toolbar">
                 <label htmlFor={searchInTraceId} className="visually-hidden">
-                  Find in trace spans
+                  {t("trc.findInTrace")}
                 </label>
                 <input
                   id={searchInTraceId}
                   type="search"
                   className="trace-waterfall-search"
                   value={searchText}
-                  placeholder="Highlight spans by operation, service, or attribute…"
+                  placeholder={t("trc.findInTracePh")}
                   autoCorrect="off"
                   autoCapitalize="none"
                   spellCheck={false}
@@ -254,30 +290,58 @@ export function TraceViewer({
                       )
                     }
                   >
-                    {collapsedIds.size > 0 ? "Expand all" : "Collapse all"}
+                    {collapsedIds.size > 0 ? t("trc.expandAll") : t("trc.collapseAll")}
                   </button>
                 ) : null}
                 <span className="trace-critical-legend">
                   <span className="trace-critical-swatch" aria-hidden="true" />
-                  Critical path
+                  {t("trc.criticalPath")}
                 </span>
               </div>
 
               <div className="trace-waterfall-ruler" aria-hidden="true">
-                <div className="trace-waterfall-ruler__label">Service &amp; operation</div>
+                <div className="trace-waterfall-ruler__label">{t("trc.svcAndOp")}</div>
                 <div className="trace-waterfall-ruler__ticks mono">
                   <span>0ms</span>
-                  <span>{formatMs(trace.durationMs * 0.25)}</span>
-                  <span>{formatMs(trace.durationMs * 0.5)}</span>
-                  <span>{formatMs(trace.durationMs * 0.75)}</span>
-                  <span>{formatMs(trace.durationMs)}</span>
+                  <span>{formatMs(visibleTrace.durationMs * 0.25)}</span>
+                  <span>{formatMs(visibleTrace.durationMs * 0.5)}</span>
+                  <span>{formatMs(visibleTrace.durationMs * 0.75)}</span>
+                  <span>{formatMs(visibleTrace.durationMs)}</span>
                 </div>
               </div>
 
+              {rows.length === 0 && hiddenReplayCount > 0 ? (
+                <div className="empty-state trace-replay-empty" role="status">
+                  <b>{t("psd.replayHiddenTitle")}</b>
+                  <span>
+                    {hiddenReplayCount === 1
+                      ? t("trc.allReplayHiddenOne", { n: hiddenReplayCount })
+                      : t("trc.allReplayHiddenMany", { n: hiddenReplayCount })}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn--sm btn--primary"
+                    onClick={() => setShowReplaySpans(true)}
+                  >
+                    {t("psd.showReplaySpans")}
+                  </button>
+                </div>
+              ) : (
               <div className="trace-waterfall-list" role="list">
                 {rows.map((row) => {
                   const selected = activeSpan?.spanId === row.span.spanId;
                   const dimmed = Boolean(searchText.trim()) && !row.matchedSearch;
+                  const replayMeta = row.isReplay
+                    ? extractArexReplayMetadata(row.span.spanAttributes, row.span.resourceAttributes)
+                    : null;
+                  const replayBadgeTitle = replayMeta
+                    ? [
+                        replayMeta.mode ? `mode=${replayMeta.mode}` : null,
+                        replayMeta.replayId ? `rid=${replayMeta.replayId}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")
+                    : undefined;
                   return (
                     <div
                       key={row.span.spanId}
@@ -324,6 +388,22 @@ export function TraceViewer({
                             {row.span.serviceName}
                           </span>
                           <span className="trace-wf-name">{row.span.name}</span>
+                          {row.stitchedVia ? (
+                            <span
+                              className="trace-wf-stitch-badge mono"
+                              title={`Parent stitched via ${row.stitchedVia}`}
+                            >
+                              stitched
+                            </span>
+                          ) : null}
+                          {row.isReplay ? (
+                            <span
+                              className="tag trace-wf-replay-badge"
+                              title={replayBadgeTitle || "Arex replay span"}
+                            >
+                              REPLAY
+                            </span>
+                          ) : null}
                           {row.span.hasHttpBody ? (
                             <span className="trace-wf-body-badge mono" aria-label="HTTP body captured">
                               {"{}"}
@@ -365,6 +445,7 @@ export function TraceViewer({
                   );
                 })}
               </div>
+              )}
             </div>
           </div>
 
@@ -374,24 +455,43 @@ export function TraceViewer({
             hidden={viewMode !== "graph"}
           >
             {viewMode === "graph" ? (
-              <div className="trace-graph-panel">
-                <E2eTraceGraph
-                  spans={e2eInputs}
-                  selectedId={
-                    activeSpan ? spanNodeId(activeSpan.traceId, activeSpan.spanId) : undefined
-                  }
-                  layoutHint={`trace:${trace.traceId}`}
-                  onSelect={(nodeId) => {
-                    const ref = parseSpanNodeId(nodeId);
-                    if (ref) onSelectSpan(ref.spanId);
-                  }}
-                />
-              </div>
+              e2eInputs.length === 0 && hiddenReplayCount > 0 ? (
+                <div className="empty-state trace-replay-empty" role="status">
+                  <b>{t("psd.replayHiddenTitle")}</b>
+                  <span>
+                    {hiddenReplayCount === 1
+                      ? t("trc.allReplayHiddenOne", { n: hiddenReplayCount })
+                      : t("trc.allReplayHiddenMany", { n: hiddenReplayCount })}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn--sm btn--primary"
+                    onClick={() => setShowReplaySpans(true)}
+                  >
+                    {t("psd.showReplaySpans")}
+                  </button>
+                </div>
+              ) : (
+                <div className="trace-graph-panel">
+                  <E2eTraceGraph
+                    spans={e2eInputs}
+                    selectedId={
+                      activeSpan ? spanNodeId(activeSpan.traceId, activeSpan.spanId) : undefined
+                    }
+                    includeReplaySpans={showReplaySpans}
+                    layoutHint={`trace:${visibleTrace.traceId}:${showReplaySpans ? "with-replay" : "recorded"}`}
+                    onSelect={(nodeId) => {
+                      const ref = parseSpanNodeId(nodeId);
+                      if (ref) onSelectSpan(ref.spanId);
+                    }}
+                  />
+                </div>
+              )
             ) : null}
           </div>
         </div>
 
-        <aside className="trace-viewer__inspector" aria-label="Span inspector">
+        <aside className="trace-viewer__inspector" aria-label={t("trc.spanInspectorAria")}>
           {activeSpan ? (
             <div className="step-evidence trace-span-inspector">
               <div className="evidence-title">{activeSpan.name}</div>
@@ -411,7 +511,7 @@ export function TraceViewer({
                 <div className="io-grid">
                   <div className="code-card">
                     <div className="code-head">
-                      Request
+                      {t("trc.request")}
                       {activeSpan.spanAttributes["http.request.method"] ? (
                         <span>{activeSpan.spanAttributes["http.request.method"]}</span>
                       ) : null}
@@ -424,14 +524,14 @@ export function TraceViewer({
                             : describePayloadFieldStatus(
                                 activeSpan.payloads.http.requestBody,
                                 "Request body",
-                              ) ?? "No request body captured."
+                              ) ?? t("trc.noReqBody")
                         }
                       />
                     </div>
                   </div>
                   <div className="code-card">
                     <div className="code-head">
-                      Response
+                      {t("trc.response")}
                       {activeSpan.spanAttributes["http.response.status_code"] ? (
                         <span>{activeSpan.spanAttributes["http.response.status_code"]}</span>
                       ) : null}
@@ -444,7 +544,7 @@ export function TraceViewer({
                             : describePayloadFieldStatus(
                                 activeSpan.payloads.http.responseBody,
                                 "Response body",
-                              ) ?? "No response body captured."
+                              ) ?? t("trc.noRespBody")
                         }
                       />
                     </div>
@@ -452,9 +552,9 @@ export function TraceViewer({
                 </div>
               ) : null}
 
-              <section className="trace-attr-group" aria-label="Span attributes">
+              <section className="trace-attr-group" aria-label={t("trc.spanAttrs", { n: Object.keys(sanitizedSpanAttributes).length })}>
                 <h2 className="trace-attr-heading">
-                  Span attributes ({Object.keys(sanitizedSpanAttributes).length})
+                  {t("trc.spanAttrs", { n: Object.keys(sanitizedSpanAttributes).length })}
                 </h2>
                 <dl className="trace-attr-list">
                   {Object.entries(sanitizedSpanAttributes).map(([k, v]) => (
@@ -468,7 +568,7 @@ export function TraceViewer({
                           aria-label={`Filter in TraceQL by ${k}`}
                           onClick={() => onFilterInTraceQl(k, v, "span")}
                         >
-                          + Filter in TraceQL
+                          {t("trc.filterInTraceQl")}
                         </button>
                       </dd>
                     </div>
@@ -476,9 +576,9 @@ export function TraceViewer({
                 </dl>
               </section>
 
-              <section className="trace-attr-group" aria-label="Resource attributes">
+              <section className="trace-attr-group" aria-label={t("trc.resourceAttrs", { n: Object.keys(sanitizedResourceAttributes).length })}>
                 <h2 className="trace-attr-heading">
-                  Resource attributes ({Object.keys(sanitizedResourceAttributes).length})
+                  {t("trc.resourceAttrs", { n: Object.keys(sanitizedResourceAttributes).length })}
                 </h2>
                 <dl className="trace-attr-list">
                   {Object.entries(sanitizedResourceAttributes).map(([k, v]) => (
@@ -492,7 +592,7 @@ export function TraceViewer({
                           aria-label={`Filter in TraceQL by resource.${k}`}
                           onClick={() => onFilterInTraceQl(k, v, "resource")}
                         >
-                          + Filter in TraceQL
+                          {t("trc.filterInTraceQl")}
                         </button>
                       </dd>
                     </div>
@@ -501,8 +601,8 @@ export function TraceViewer({
               </section>
 
               {activeSpan.scopeName ? (
-                <section className="trace-attr-group" aria-label="Instrumentation scope">
-                  <h2 className="trace-attr-heading">Instrumentation scope</h2>
+                <section className="trace-attr-group" aria-label={t("trc.instScope")}>
+                  <h2 className="trace-attr-heading">{t("trc.instScope")}</h2>
                   <div className="trace-scope-line mono">
                     {activeSpan.scopeName}
                     {activeSpan.scopeVersion ? ` @ ${activeSpan.scopeVersion}` : ""}
@@ -511,8 +611,8 @@ export function TraceViewer({
               ) : null}
 
               {sanitizedEvents.length > 0 ? (
-                <section className="trace-attr-group" aria-label="Span events">
-                  <h2 className="trace-attr-heading">Events ({sanitizedEvents.length})</h2>
+                <section className="trace-attr-group" aria-label={t("trc.events", { n: sanitizedEvents.length })}>
+                  <h2 className="trace-attr-heading">{t("trc.events", { n: sanitizedEvents.length })}</h2>
                   <ul className="trace-events-list">
                     {sanitizedEvents.map((ev, idx) => (
                       <li key={`${ev.name}-${idx}`} className="trace-event-item">
@@ -532,8 +632,8 @@ export function TraceViewer({
               ) : null}
 
               {activeSpan.links.length > 0 ? (
-                <section className="trace-attr-group" aria-label="Span links">
-                  <h2 className="trace-attr-heading">Links ({activeSpan.links.length})</h2>
+                <section className="trace-attr-group" aria-label={t("trc.links", { n: activeSpan.links.length })}>
+                  <h2 className="trace-attr-heading">{t("trc.links", { n: activeSpan.links.length })}</h2>
                   <ul className="trace-events-list">
                     {activeSpan.links.map((ln, idx) => (
                       <li key={`${ln.traceId}-${idx}`} className="mono">

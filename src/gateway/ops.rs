@@ -1139,7 +1139,11 @@ fn build_slack_alert_payload(
         .explorer_public_url
         .as_deref()
         .unwrap_or("https://blackbox.softprobe.ai");
-    let finding_url = format!("{}/ops/findings/{fid}", base.trim_end_matches('/'));
+    let explorer_path = super::config::explorer_path_for_origin(base);
+    let finding_url = format!(
+        "{base}{explorer_path}/ops/findings/{fid}",
+        base = base.trim_end_matches('/')
+    );
     let blocks = json!([
         {
             "type": "section",

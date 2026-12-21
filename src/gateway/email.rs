@@ -379,6 +379,24 @@ pub async fn delete_supabase_admin_user(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::DEFAULT_LOCAL_WORKSPACE_UUID;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+    use tracing::instrument::WithSubscriber;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for CaptureWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn redacts_invite_tokens_plain_and_url_encoded() {
@@ -388,5 +406,73 @@ mod tests {
         assert!(!out.contains("SecretToken99"));
         assert!(out.contains("/invite/[REDACTED]"));
         assert!(out.contains("%2Finvite%2F[REDACTED]"));
+    }
+
+    #[tokio::test]
+    async fn emailengine_receives_invitation_and_telemetry_masks_the_link() {
+        let relay = MockServer::start().await;
+        let relay_token = "test-emailengine-token";
+        Mock::given(method("POST"))
+            .and(path("/v1/account/invite/submit"))
+            .and(header("authorization", format!("Bearer {relay_token}")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "messageId": "invite" })),
+            )
+            .expect(1)
+            .mount(&relay)
+            .await;
+
+        let mut config =
+            GatewayConfig::local_default(DEFAULT_LOCAL_WORKSPACE_UUID.parse().unwrap());
+        config.invite_email_provider = InviteEmailProvider::EmailEngine;
+        config.emailengine_api_url = Some(relay.uri());
+        config.emailengine_api_token = Some(relay_token.to_string());
+        config.emailengine_from_email = Some("Blackbox Test <invites@example.test>".to_string());
+        config.explorer_public_url = Some("https://explorer.example.test".to_string());
+        let input = InviteEmailInput {
+            email: "person@example.test".to_string(),
+            workspace_name: "Test Workspace".to_string(),
+            role: "member".to_string(),
+            token: "test-invitation-token".to_string(),
+        };
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || CaptureWriter(writer.clone()))
+            .finish();
+        send_invite_email(&Client::new(), &config, &input)
+            .with_subscriber(subscriber)
+            .await
+            .unwrap();
+
+        let requests = relay.received_requests().await.unwrap();
+        let delivered: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(delivered["to"], json!([{ "address": input.email }]));
+        let invite_link = format!("https://explorer.example.test/invite/{}", input.token);
+        for field in ["text", "html"] {
+            assert!(delivered[field].as_str().unwrap().contains(&invite_link));
+        }
+
+        let events = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+        assert!(!events.contains(&input.token));
+        assert!(!events.contains(relay_token));
+        let event = events
+            .lines()
+            .find_map(|line| {
+                let event: serde_json::Value = serde_json::from_str(line).ok()?;
+                (event["fields"]["channel"] == "softprobe.http.body.capture").then_some(event)
+            })
+            .expect("capture event for the delivered invitation");
+        let recorded: serde_json::Value =
+            serde_json::from_str(event["fields"]["request_body"].as_str().unwrap()).unwrap();
+        assert_eq!(recorded["to"], delivered["to"]);
+        for field in ["text", "html"] {
+            assert!(recorded[field]
+                .as_str()
+                .unwrap()
+                .contains("/invite/[REDACTED]"));
+        }
     }
 }

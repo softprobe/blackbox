@@ -543,4 +543,43 @@ describe("OTel causality, internal folding, Turn numbering, and multi-framework 
     };
     expect(visibleSpanIds(syntheticCyclicForest, new Set(), "user_0").size).toBe(3);
   });
+
+  it("renders pi.generation as LLM call and nested pi.turn as generic sub-agent in session graph", () => {
+    const spans: E2eSpanInput[] = [
+      span({
+        trace_id: "tr-pi-forest",
+        span_id: "turn-1",
+        name: "pi.turn",
+        span_type: "agent",
+        service_name: "pi",
+        start_time: "2026-12-07T10:00:00.000Z",
+        attributes: { "sp.observation.type": "agent" },
+      }),
+      span({
+        trace_id: "tr-pi-forest",
+        span_id: "gen-1",
+        parent_span_id: "turn-1",
+        name: "pi.generation",
+        span_type: "generation",
+        service_name: "pi",
+        start_time: "2026-12-07T10:00:01.000Z",
+        attributes: { "sp.observation.type": "generation", "gen_ai.request.model": "claude-sonnet" },
+      }),
+      span({
+        trace_id: "tr-pi-forest",
+        span_id: "sub-turn",
+        parent_span_id: "gen-1",
+        name: "pi.turn",
+        span_type: "agent",
+        service_name: "pi",
+        start_time: "2026-12-07T10:00:02.000Z",
+        attributes: { "sp.observation.type": "agent" },
+      }),
+    ];
+    const forest = buildE2eForest(spans);
+    const genNode = forest.nodes.find((n) => n.id === spanNodeId("tr-pi-forest", "gen-1"));
+    const subTurnNode = forest.nodes.find((n) => n.id === spanNodeId("tr-pi-forest", "sub-turn"));
+    expect(genNode?.title).toBe("LLM call");
+    expect(subTurnNode?.title).not.toContain("pi.turn");
+  });
 });

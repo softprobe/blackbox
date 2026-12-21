@@ -586,6 +586,27 @@ mod tests {
     }
 
     #[test]
+    fn uses_the_same_origin_for_managed_api_and_telemetry() {
+        for (app, ingest) in [
+            (
+                "https://blackbox.softprobe.ai",
+                "https://blackbox.softprobe.ai",
+            ),
+            (
+                "https://blackbox-staging.softprobe.ai/",
+                "https://blackbox-staging.softprobe.ai",
+            ),
+        ] {
+            let target = ClientTarget {
+                profile_name: "managed".to_string(),
+                url: app.to_string(),
+                token: None,
+            };
+            assert_eq!(resolve_otlp_endpoint(None, &target).unwrap(), ingest);
+        }
+    }
+
+    #[test]
     fn detects_java_commands_and_derives_service_name() {
         assert!(is_java_command(&[
             "java".into(),

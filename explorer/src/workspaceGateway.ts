@@ -208,7 +208,8 @@ export async function provisionThelakeScope(
   const adminKey = (env.THELAKE_ADMIN_API_KEY || "").trim();
   if (!adminKey) throw new Error("THELAKE_ADMIN_API_KEY is not configured");
   if (!isWorkspaceUuid(workspaceId)) throw new Error("workspace id must be a UUID");
-  const base = (env.THELAKE_URL ?? "https://thelake.softprobe.ai").replace(/\/$/, "");
+  const base = env.THELAKE_URL?.trim().replace(/\/$/, "");
+  if (!base) throw new Error("THELAKE_URL is not configured");
   const payload: Record<string, unknown> = { workspaceId };
   if (hasWarehouseHintEnv(env)) {
     payload.storageHints = warehouseStorageHints(env);

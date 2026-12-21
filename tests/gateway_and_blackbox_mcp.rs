@@ -81,11 +81,15 @@ fn build_test_thelake_config(temp: &TempDir, pg_dsn: &str, lake_schema: &str) ->
     let dist_ext = manifest_dir.join("../thelake/dist/ducklake.duckdb_extension");
     let target_ext =
         manifest_dir.join("../thelake/target/ducklake-extension/ducklake.duckdb_extension");
-    let ext_path = if dist_ext.exists() {
-        dist_ext
-    } else {
-        target_ext
-    };
+    let ext_path = std::env::var_os("DUCKLAKE_EXTENSION_PATH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            if dist_ext.exists() {
+                dist_ext
+            } else {
+                target_ext
+            }
+        });
     config.ducklake.metadata_path = pg_dsn.to_string();
     config.ducklake.metadata_schema = lake_schema.to_string();
     config.ducklake.data_path = format!("{}/", duck_dir.join("data").to_string_lossy());
@@ -280,7 +284,15 @@ async fn separated_listeners_gateway_crud_spk_ingest_and_blackbox_mcp_oauth() {
         .unwrap();
     assert_eq!(gw_cfg_resp["authMode"], "supabase");
 
-    let bb_root = client.get(&bb_ui_base).send().await.unwrap();
+    assert_eq!(
+        client.get(&bb_ui_base).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    let bb_root = client
+        .get(format!("{bb_ui_base}/explorer"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(bb_root.status(), StatusCode::OK);
     let bb_html = bb_root.text().await.unwrap();
     assert!(bb_html.contains("<!doctype html>") || bb_html.contains("<html"));
@@ -392,7 +404,16 @@ async fn separated_listeners_gateway_crud_spk_ingest_and_blackbox_mcp_oauth() {
     let owner_uid = Uuid::new_v4().to_string();
     let owner_jwt = mint_supabase_user_jwt(&owner_uid, "owner@softprobe.ai");
     let guest_uid = Uuid::new_v4().to_string();
-    let guest_jwt = mint_supabase_user_jwt(&guest_uid, "invitee@softprobe.ai");
+    let guest_email = "invitee@example.test";
+    let guest_jwt = mint_supabase_user_jwt(&guest_uid, guest_email);
+    Mock::given(method("GET"))
+        .and(path(format!("/auth/v1/admin/users/{guest_uid}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "email": guest_email,
+            "email_confirmed_at": Utc::now().to_rfc3339(),
+        })))
+        .mount(&upstream_mock)
+        .await;
 
     let missing_aud_jwt = sign_jwt_hs256(
         &json!({
@@ -623,11 +644,13 @@ async fn separated_listeners_gateway_crud_spk_ingest_and_blackbox_mcp_oauth() {
     let resolve_json: Value = resolve_resp.json().await.unwrap();
     assert_eq!(resolve_json["workspace_id"], ws_id);
 
-    // Invites: create + accept flow
+    // Invites: create, resend, revoke, then accept a new invitation.
+    let invites_url = format!("{gw_base}/api/workspaces/{ws_id}/invites");
+    let invite_request = json!({ "email": guest_email, "role": "member" });
     let invite_resp = client
-        .post(format!("{gw_base}/api/workspaces/{ws_id}/invites"))
+        .post(&invites_url)
         .bearer_auth(&owner_jwt)
-        .json(&json!({ "email": "invitee@softprobe.ai", "role": "member" }))
+        .json(&invite_request)
         .send()
         .await
         .unwrap();
@@ -647,7 +670,6 @@ async fn separated_listeners_gateway_crud_spk_ingest_and_blackbox_mcp_oauth() {
         StatusCode::OK
     );
 
-    // Fetch raw invite token from sent Resend body wouldn't be public, so test revoke path directly:
     assert_eq!(
         client
             .delete(format!(
@@ -671,6 +693,57 @@ async fn separated_listeners_gateway_crud_spk_ingest_and_blackbox_mcp_oauth() {
             .status(),
         StatusCode::BAD_REQUEST
     );
+
+    let invite_resp = client
+        .post(&invites_url)
+        .bearer_auth(&owner_jwt)
+        .json(&invite_request)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invite_resp.status(), StatusCode::CREATED);
+    let sent_requests = upstream_mock.received_requests().await.unwrap();
+    let mail_request = sent_requests
+        .iter()
+        .rev()
+        .find(|request| request.url.path() == "/emails")
+        .expect("invitation delivered to test mail relay");
+    let email: Value = serde_json::from_slice(&mail_request.body).unwrap();
+    assert_eq!(email["to"], json!([guest_email]));
+    let invite_url = email["text"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .find(|word| word.starts_with("https://blackbox.softprobe.ai/invite/"))
+        .expect("workspace invitation link in email");
+    let token = invite_url.rsplit('/').next().unwrap();
+    let accepted = client
+        .post(format!("{gw_base}/api/invites/accept"))
+        .bearer_auth(&guest_jwt)
+        .json(&json!({ "token": token }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted: Value = accepted.json().await.unwrap();
+    assert_eq!(accepted["workspace"]["id"], ws_id);
+    assert_eq!(accepted["workspace"]["role"], "member");
+    assert_eq!(accepted["already_member"], false);
+
+    let guest_workspaces: Value = client
+        .get(format!("{gw_base}/api/workspaces"))
+        .bearer_auth(&guest_jwt)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(guest_workspaces["selected_workspace_id"], ws_id);
+    assert_eq!(guest_workspaces["workspaces"][0]["id"], ws_id);
+    assert_eq!(guest_workspaces["workspaces"][0]["role"], "member");
 
     // Agents + Capture Settings + Disconnect + Revoke non-default key
     let agent_resp = client
@@ -752,7 +825,7 @@ async fn separated_listeners_gateway_crud_spk_ingest_and_blackbox_mcp_oauth() {
         StatusCode::OK
     );
 
-    // Direct canonical /v1/sessions/search on thelake/query role (legacy /api/thelake proxy removed -> 404)
+    // Direct canonical /v1/sessions/search on thelake/query role
     let from_rfc3339 = (Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
     let to_rfc3339 = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
     let direct_search = client
@@ -766,7 +839,7 @@ async fn separated_listeners_gateway_crud_spk_ingest_and_blackbox_mcp_oauth() {
 
     assert_eq!(
         client
-            .post(format!("{gw_base}/api/thelake/v1/sessions/search"))
+            .post(format!("{gw_base}/api/unsupported-route"))
             .bearer_auth(&owner_jwt)
             .json(&json!({ "from": from_rfc3339, "to": to_rfc3339, "limit": 10 }))
             .send()
@@ -1110,7 +1183,7 @@ async fn separated_listeners_gateway_crud_spk_ingest_and_blackbox_mcp_oauth() {
         .json()
         .await
         .unwrap();
-    assert_eq!(list_tools["result"]["tools"].as_array().unwrap().len(), 25);
+    assert_eq!(list_tools["result"]["tools"].as_array().unwrap().len(), 26);
 
     let whoami_res: Value = client
         .post(format!("{thelake_base}/mcp"))
@@ -1189,6 +1262,10 @@ async fn separated_listeners_gateway_crud_spk_ingest_and_blackbox_mcp_oauth() {
             "bootstrap_project" => {
                 assert_eq!(payload["workspaceId"], ws_id);
                 assert_eq!(payload["envVar"], "INGESTION_KEY");
+                assert_eq!(
+                    payload["explorerUrl"],
+                    "https://blackbox.softprobe.ai/explorer"
+                );
                 assert!(payload["ingestionKey"]
                     .as_str()
                     .unwrap()

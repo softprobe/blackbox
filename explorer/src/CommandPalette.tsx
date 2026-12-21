@@ -59,8 +59,8 @@ export function CommandPalette({
     if (term && onOpenTrace && isTraceIdHex(lower)) {
       out.push({
         key: "goto-trace",
-        label: `Open trace ${lower}`,
-        hint: "Traces",
+        label: t("cmd.gotoTrace", { id: lower }),
+        hint: t("nav.traces"),
         run: () => onOpenTrace(lower),
       });
     }
@@ -81,7 +81,7 @@ export function CommandPalette({
 
     if (!term) {
       if (onNavigateTraces) {
-        out.push({ key: "nav-traces", label: "Search Traces (TraceQL)", hint: "Inspect", run: onNavigateTraces });
+        out.push({ key: "nav-traces", label: t("cmd.searchTraces"), hint: t("nav.group.inspect"), run: onNavigateTraces });
       }
       out.push({ key: "theme", label: t("cmd.theme"), run: onToggleTheme });
       out.push({ key: "keys", label: t("cmd.keys"), hint: "?", run: onShowShortcuts });

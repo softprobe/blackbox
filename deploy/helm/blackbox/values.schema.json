@@ -20,6 +20,10 @@
     "extraEnv": {"type": "array", "items": {"type": "object"}},
     "extraVolumes": {"type": "array", "items": {"type": "object"}},
     "extraVolumeMounts": {"type": "array", "items": {"type": "object"}},
+    "extraVolumeRoles": {
+      "type": "array",
+      "items": {"enum": ["all", "query", "ingest", "maintenance", "session-summary"]}
+    },
     "config": {"type": "object"},
     "listeners": {
       "type": "object",

@@ -8,10 +8,12 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/build-blackbox-bundle.sh
+      - scripts/build-offline-sdks.sh
       - scripts/duckdb-core-extensions.lock
       - Cargo.lock
       - Cargo.toml
       - scripts/smoke-bundle.py
+      - scripts/smoke-offline-sdks.sh
   workflow_dispatch:
 
 permissions:
@@ -83,9 +85,61 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  offline-sdk-archive:
+    name: Build the Linux offline SDK archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: scripts/build-offline-sdks.sh dist/offline
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blackbox-offline-sdks-linux
+          path: dist/offline/blackbox-offline-sdks-linux.tar.gz*
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  offline-sdk-install:
+    name: Install SDKs offline (${{ matrix.runner }})
+    needs: offline-sdk-archive
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: blackbox-offline-sdks-linux
+          path: dist/offline
+      - name: Verify installation in a loopback-only network
+        run: |
+          sudo -n unshare --net -- bash -c '
+            ip link set lo up
+            exec runuser -u "$1" -- env PATH="$2" bash "$3" "$4"
+          ' bash "$(id -un)" "$PATH" scripts/smoke-offline-sdks.sh dist/offline/blackbox-offline-sdks-linux.tar.gz
+
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: bundle
+    needs: [bundle, offline-sdk-install]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -95,7 +149,7 @@ jobs:
           pattern: blackbox-*
           merge-multiple: true
           path: release
-      - name: Publish native archives
+      - name: Publish native and offline SDK archives
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash

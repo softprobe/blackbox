@@ -1,6 +1,7 @@
 use crate::auth::{ArexAuthMode, BoundWorkspace};
 use crate::crypto::is_workspace_uuid as is_valid_workspace_uuid;
 use crate::gateway::admin_api_routes;
+use crate::gateway::config::explorer_path_for_origin;
 use crate::gateway::middleware::{
     resolve_mcp_caller_workspace_auth, GatewayAppState, McpWorkspaceOverride,
 };
@@ -8,15 +9,18 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use futures_util::stream::{self, StreamExt};
+use regex::Regex;
 use serde_json::{json, Map, Value};
 use softprobe_runtime::softprobe_assertion::ASSERTION_HEADER;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 use tower::ServiceExt;
 use url::form_urlencoded;
 use uuid::Uuid;
 
 use super::semantic_actions::{
-    format_semantic_actions_timeline, infer_semantic_actions_from_spans, parse_attr_map,
+    downstream_http_labels, format_semantic_actions_timeline, infer_semantic_actions_from_spans,
+    mobile_platform, parse_attr_map,
 };
 use crate::payload_resolver::{
     coalesce_http_body_spans as resolve_and_coalesce_http_body_spans,
@@ -52,13 +56,14 @@ fn blackbox_tool_defs() -> Vec<Value> {
             tool_def("select_workspace", "Switch the active workspace for subsequent tool calls.", json!({"type":"object","properties":{"workspace_id":{"type":"string"}},"required":["workspace_id"],"additionalProperties":false}), false, false, true, false),
             tool_def("search_sessions", "Search recorded Blackbox sessions within a bounded UTC time window.", json!({"type":"object","properties":{"from_time":{"type":"string"},"to_time":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"agent_name":{"type":"string"},"model_name":{"type":"string"},"user_id":{"type":"string"},"has_errors":{"type":"boolean"},"order_by":{"type":"string","enum":["start_time","error_count","duration","total_tokens","total_cost"]},"order":{"type":"string","enum":["asc","desc"]},"service":{"type":"string"},"agent_id":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
             tool_def("get_session", "Get summary and details for a recorded Blackbox session_id.", json!({"type":"object","properties":{"session_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"include_spans":{"type":"boolean"},"workspace_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}), true, false, true, false),
-            tool_def("get_session_spans", "List spans belonging to session_id with HTTP body coalescing and normalized titles.", json!({"type":"object","properties":{"session_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"service":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200},"cursor":{"type":"string"},"workspace_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}), true, false, true, false),
-            tool_def("search_spans", "Search spans across the active workspace within a bounded UTC time window.", json!({"type":"object","properties":{"from_time":{"type":"string"},"to_time":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"service":{"type":"string","description":"Exact service name"},"session_id":{"type":"string"},"trace_id":{"type":"string"},"span_types":{"type":"string"},"span_type":{"type":"string"},"model_name":{"type":"string"},"user_id":{"type":"string"},"name":{"type":"string","description":"Exact stored span name"},"status":{"type":"string","description":"OTLP status: unset, ok, or error"},"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
+            tool_def("get_session_spans", "List spans belonging to session_id with HTTP body coalescing and normalized titles. Omits screen recordings.", json!({"type":"object","properties":{"session_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"service":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200},"cursor":{"type":"string"},"workspace_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}), true, false, true, false),
+            tool_def("get_session_ui_recording", "Read the browser screen recording for session_id. Returns playback batches and events. A screen recording is not a span or a trace.", json!({"type":"object","properties":{"session_id":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200},"workspace_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}), true, false, true, false),
+            tool_def("search_spans", "Search spans across the active workspace within a bounded UTC time window. Omits screen recordings.", json!({"type":"object","properties":{"from_time":{"type":"string"},"to_time":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"service":{"type":"string","description":"Exact service name"},"session_id":{"type":"string"},"trace_id":{"type":"string"},"span_types":{"type":"string"},"span_type":{"type":"string"},"model_name":{"type":"string"},"user_id":{"type":"string"},"name":{"type":"string","description":"Exact stored span name"},"status":{"type":"string","description":"OTLP status: unset, ok, or error"},"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
             tool_def("get_span", "Fetch full attributes, input, output, and coalesced HTTP body payloads for one span_id.", json!({"type":"object","properties":{"span_id":{"type":"string"},"session_id":{"type":"string"},"trace_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"workspace_id":{"type":"string"}},"required":["span_id"],"additionalProperties":false}), true, false, true, false),
-            tool_def("search_traces", "Search traces via Tempo TraceQL filters and time range.", json!({"type":"object","properties":{"query":{"type":"string"},"from_time":{"type":"string"},"to_time":{"type":"string"},"min_duration":{"type":"string"},"max_duration":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"start":{"type":"string"},"end":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
+            tool_def("search_traces", "Search traces via Tempo TraceQL filters and time range. Replay traces are excluded by default.", json!({"type":"object","properties":{"query":{"type":"string"},"include_replay":{"type":"boolean","description":"Include Arex replay alongside recorded traffic."},"from_time":{"type":"string"},"to_time":{"type":"string"},"min_duration":{"type":"string"},"max_duration":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"start":{"type":"string"},"end":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
             tool_def("list_trace_tags", "List available trace search tag names.", json!({"type":"object","properties":{"from_time":{"type":"string"},"to_time":{"type":"string"},"start":{"type":"string"},"end":{"type":"string"},"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
             tool_def("list_trace_tag_values", "List observed values for a specific trace search tag name.", json!({"type":"object","properties":{"tag":{"type":"string"},"from_time":{"type":"string"},"to_time":{"type":"string"},"start":{"type":"string"},"end":{"type":"string"},"workspace_id":{"type":"string"}},"required":["tag"],"additionalProperties":false}), true, false, true, false),
-            tool_def("get_trace", "Retrieve all spans in one trace_id with HTTP body spans coalesced.", json!({"type":"object","properties":{"trace_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"workspace_id":{"type":"string"}},"required":["trace_id"],"additionalProperties":false}), true, false, true, false),
+            tool_def("get_trace", "Retrieve spans for one trace_id with HTTP body spans coalesced.", json!({"type":"object","properties":{"trace_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"session_id":{"type":"string"},"limit":{"type":"integer","minimum":1},"cursor":{"type":"string"},"workspace_id":{"type":"string"}},"required":["trace_id"],"additionalProperties":false}), true, false, true, false),
             tool_def("logs_by_session", "Fetch OpenTelemetry logs correlated with session_id.", json!({"type":"object","properties":{"session_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":500},"workspace_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}), true, false, true, false),
             tool_def("logs_by_trace", "Fetch OpenTelemetry logs correlated with trace_id.", json!({"type":"object","properties":{"trace_id":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":500},"workspace_id":{"type":"string"}},"required":["trace_id"],"additionalProperties":false}), true, false, true, false),
             tool_def("list_services", "List observed service.name values in the selected Softprobe workspace.", json!({"type":"object","properties":{"workspace_id":{"type":"string"}},"additionalProperties":false}), true, false, true, false),
@@ -607,6 +612,66 @@ fn resolve_tempo_epoch_bounds(args: &Value) -> (i64, i64) {
     (start_sec, end_sec)
 }
 
+const REPLAY_ID_ATTRIBUTES: [&str; 4] = [
+    "sp.replay.id",
+    "sp.replay_id",
+    "record_replay_id",
+    "sp.record.replay_id",
+];
+const EXCLUDE_REPLAY: &str = concat!(
+    r#".sp.replay.id !~ ".+" && .sp.replay_id !~ ".+" "#,
+    r#"&& .record_replay_id !~ ".+" && .sp.record.replay_id !~ ".+" "#,
+    r#"&& .sp.mode !~ "(?i)^(replay|full-replay)$""#,
+);
+
+fn recorded_trace_query(query: &str) -> Option<String> {
+    static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""(?:[^"\\]|\\.)*""#).unwrap());
+    static REPLAY_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?:^|[\s({&|])(?:\.|span\.|resource\.)",
+            r"(?:sp\.replay\.id|sp\.replay_id|record_replay_id|sp\.record\.replay_id|sp\.mode)",
+            r"(?:[\s=!<>~)}]|$)",
+        ))
+        .unwrap()
+    });
+
+    let unquoted = QUOTED.replace_all(query, " ");
+    if REPLAY_FIELD.is_match(&unquoted) {
+        return None;
+    }
+    let inner = query.strip_prefix('{')?.strip_suffix('}')?.trim();
+    if inner.is_empty() {
+        return Some(format!("{{ {EXCLUDE_REPLAY} }}"));
+    }
+    Some(format!("{{ ({inner}) && {EXCLUDE_REPLAY} }}"))
+}
+
+fn exclude_replay_trace_summaries(body: &mut Value) {
+    let Some(traces) = body.get_mut("traces").and_then(Value::as_array_mut) else {
+        return;
+    };
+    traces.retain(|trace| {
+        let Some(spans) = trace.pointer("/spanSet/spans").and_then(Value::as_array) else {
+            return true;
+        };
+        !spans.iter().any(|span| {
+            let attrs = parse_attr_map(span);
+            REPLAY_ID_ATTRIBUTES.iter().any(|key| {
+                attrs
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.trim().is_empty())
+            }) || attrs
+                .get("sp.mode")
+                .and_then(Value::as_str)
+                .is_some_and(|mode| {
+                    let mode = mode.trim();
+                    mode.eq_ignore_ascii_case("replay") || mode.eq_ignore_ascii_case("full-replay")
+                })
+        })
+    });
+}
+
 fn parse_tempo_tag_values(body: &Value) -> Vec<String> {
     let Some(arr) = body.get("tagValues").and_then(Value::as_array) else {
         return Vec::new();
@@ -1062,6 +1127,22 @@ pub async fn execute_mcp_tool(
             }
             (ok, body)
         }
+        "get_session_ui_recording" => {
+            let Some(sid) = args.get("session_id").and_then(Value::as_str) else {
+                return invalid_arg("session_id is required");
+            };
+            if !is_valid_canonical_session_id(sid) {
+                return invalid_arg("Invalid session_id");
+            }
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(50)
+                .clamp(1, 200);
+            let path = format!("/v1/sessions/{}/recording?limit={limit}", enc(sid));
+            let (ok, _, body) = thelake_query_call(state, ctx, Method::GET, &path, None).await;
+            (ok, body)
+        }
         "search_spans" => {
             let from_arg = args
                 .get("from_time")
@@ -1241,6 +1322,11 @@ pub async fn execute_mcp_tool(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("{}");
+            let include_replay = args.get("include_replay").and_then(Value::as_bool) == Some(true);
+            let recorded_query = (!include_replay)
+                .then(|| recorded_trace_query(raw_query))
+                .flatten();
+            let query = recorded_query.as_deref().unwrap_or(raw_query);
             let limit = args
                 .get("limit")
                 .and_then(Value::as_u64)
@@ -1248,7 +1334,7 @@ pub async fn execute_mcp_tool(
                 .clamp(1, 100);
             let mut qs = format!(
                 "q={}&start={start_sec}&end={end_sec}&limit={limit}",
-                enc(raw_query)
+                enc(query)
             );
             if let Some(min_dur) = args
                 .get("min_duration")
@@ -1266,9 +1352,12 @@ pub async fn execute_mcp_tool(
             {
                 qs.push_str(&format!("&maxDuration={}", enc(max_dur)));
             }
-            let (ok, _, body) =
+            let (ok, _, mut body) =
                 thelake_query_call(state, ctx, Method::GET, &format!("/api/search?{qs}"), None)
                     .await;
+            if ok && recorded_query.is_some() {
+                exclude_replay_trace_summaries(&mut body);
+            }
             (ok, body)
         }
         "list_trace_tags" => {
@@ -1316,14 +1405,40 @@ pub async fn execute_mcp_tool(
             if !is_valid_safe_telemetry_id(tid) {
                 return invalid_arg("Invalid trace_id");
             }
-            let (ok, _, mut body) = thelake_query_call(
-                state,
-                ctx,
-                Method::GET,
-                &format!("/v1/traces/{}", enc(tid)),
-                None,
-            )
-            .await;
+            let session_id = args
+                .get("session_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            if session_id.is_some_and(|id| !is_valid_safe_telemetry_id(id)) {
+                return invalid_arg("Invalid session_id");
+            }
+            let mut path = format!("/v1/traces/{}", enc(tid));
+            let query = {
+                let mut serializer = form_urlencoded::Serializer::new(String::new());
+                for key in ["from", "to", "cursor"] {
+                    if let Some(value) = args
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    {
+                        serializer.append_pair(key, value);
+                    }
+                }
+                if let Some(session_id) = session_id {
+                    serializer.append_pair("session_id", session_id);
+                }
+                if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
+                    serializer.append_pair("limit", &limit.to_string());
+                }
+                serializer.finish()
+            };
+            if !query.is_empty() {
+                path.push('?');
+                path.push_str(&query);
+            }
+            let (ok, _, mut body) = thelake_query_call(state, ctx, Method::GET, &path, None).await;
             if ok {
                 let raw = body
                     .get("spans")
@@ -1737,7 +1852,10 @@ pub async fn execute_mcp_tool(
                 "otlpEndpoint".to_string(),
                 json!(format!("{origin}/v1/traces")),
             );
-            out.insert("explorerUrl".to_string(), json!(origin));
+            out.insert(
+                "explorerUrl".to_string(),
+                json!(format!("{origin}{}", explorer_path_for_origin(origin))),
+            );
             (true, Value::Object(out))
         }
         "get_session_semantic_actions" => {
@@ -1786,6 +1904,9 @@ pub async fn execute_mcp_tool(
                 .unwrap_or(false);
             let actions =
                 infer_semantic_actions_from_spans(&raw_spans, max_actions, include_passive);
+            let has_mobile_actions = actions
+                .iter()
+                .any(|action| mobile_platform(action).is_some());
 
             let mut trace_ids = HashSet::new();
             for act in &actions {
@@ -1806,14 +1927,21 @@ pub async fn execute_mcp_tool(
                     )
                     .await;
                     if tok {
-                        let root_name = tbody
+                        let spans = tbody
                             .get("spans")
                             .and_then(Value::as_array)
-                            .and_then(|arr| arr.first())
+                            .map(Vec::as_slice)
+                            .unwrap_or_default();
+                        let root_name = spans
+                            .first()
                             .and_then(|s| s.get("name"))
                             .and_then(Value::as_str)
                             .unwrap_or("trace");
-                        (tid, Some(json!({ "rootName": root_name })))
+                        let mut summary = json!({ "rootName": root_name });
+                        if has_mobile_actions {
+                            summary["downstream"] = json!(downstream_http_labels(spans));
+                        }
+                        (tid, Some(summary))
                     } else {
                         (tid, None)
                     }
@@ -1927,6 +2055,7 @@ mod tests {
         "search_sessions",
         "get_session",
         "get_session_spans",
+        "get_session_ui_recording",
         "search_spans",
         "get_span",
         "search_traces",
@@ -1942,13 +2071,34 @@ mod tests {
     ];
 
     #[test]
-    fn mcp_tools_list_exposes_exactly_25_blackbox_tools_without_arex_federation() {
+    fn trace_search_preserves_explicit_replay_and_filters_mixed_summaries() {
+        assert_eq!(
+            recorded_trace_query("{}"),
+            Some(format!("{{ {EXCLUDE_REPLAY} }}"))
+        );
+        assert!(recorded_trace_query(r#"{ .url = "/docs/sp.replay.id" }"#).is_some());
+        assert!(recorded_trace_query(r#"{ span.sp.replay.id = "abc" }"#).is_none());
+
+        let mut result = json!({"traces": [
+            {"traceID":"recorded", "spanSet":{"spans":[{"attributes":[]}]}},
+            {"traceID":"replay", "spanSet":{"spans":[
+                {"attributes":[]},
+                {"attributes":[{"key":"sp.mode","value":{"stringValue":"full-replay"}}]}
+            ]}}
+        ]});
+        exclude_replay_trace_summaries(&mut result);
+        assert_eq!(result["traces"].as_array().unwrap().len(), 1);
+        assert_eq!(result["traces"][0]["traceID"], "recorded");
+    }
+
+    #[test]
+    fn mcp_tools_list_exposes_blackbox_tools_without_arex_federation() {
         let list = mcp_tools_list();
         let tools = list
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools array");
-        assert_eq!(tools.len(), 25);
+        assert_eq!(tools.len(), 26);
         for t in tools {
             let name = t.get("name").and_then(Value::as_str).unwrap_or("");
             assert!(
@@ -2093,7 +2243,7 @@ mod tests {
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
             .collect();
-        assert_eq!(names.len(), 15);
+        assert_eq!(names.len(), 16);
         for omitted in [
             "list_workspaces",
             "select_workspace",
@@ -2108,7 +2258,13 @@ mod tests {
         ] {
             assert!(!names.contains(&omitted), "unexpected cloud tool {omitted}");
         }
-        for retained in ["whoami", "search_sessions", "get_trace", "logs_by_session"] {
+        for retained in [
+            "whoami",
+            "search_sessions",
+            "get_trace",
+            "get_session_ui_recording",
+            "logs_by_session",
+        ] {
             assert!(names.contains(&retained), "missing local tool {retained}");
         }
     }

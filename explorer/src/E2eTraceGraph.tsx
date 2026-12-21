@@ -18,7 +18,9 @@ import dagre from "@dagrejs/dagre";
 import "@xyflow/react/dist/style.css";
 
 import type { SpanDetail } from "./api";
+import { useT, type TKey } from "./i18n";
 import { RichPayloadView } from "./RichPayloadView";
+import { resolveTraceEffectiveParents } from "./spUnifiedTrace";
 import {
   allCollapsedIds,
   buildE2eForest,
@@ -73,10 +75,11 @@ export function UiActionScreenshotCard({
   alt: string;
   platformBadge?: string | null;
 }) {
+  const t = useT();
   return (
     <div className="code-card">
       <div className="code-head">
-        Screenshot
+        {t("e2e.screenshot")}
         <span>{platformBadge ?? "UI"}</span>
       </div>
       <div className="ui-action-screenshot-wrap">
@@ -97,11 +100,11 @@ type ServiceTone = "indigo" | "plum" | "emerald" | "teal" | "amber" | "sky" | "v
 
 type ServiceColorMode = "off" | "tint" | "stripe" | "both";
 
-const SERVICE_COLOR_MODES: readonly { id: ServiceColorMode; label: string }[] = [
-  { id: "off", label: "Off" },
-  { id: "tint", label: "Soft tint" },
-  { id: "stripe", label: "Left stripe" },
-  { id: "both", label: "Tint + stripe" },
+const SERVICE_COLOR_MODES: readonly { id: ServiceColorMode; labelKey: TKey }[] = [
+  { id: "off", labelKey: "e2e.colorOff" },
+  { id: "tint", labelKey: "e2e.colorTint" },
+  { id: "stripe", labelKey: "e2e.colorStripe" },
+  { id: "both", labelKey: "e2e.colorBoth" },
 ];
 
 const SERVICE_TONES: readonly ServiceTone[] = [
@@ -121,7 +124,12 @@ function serviceTone(serviceName: string | undefined): ServiceTone {
   if (lower.includes("web") || lower.includes("browser") || lower.includes("frontend")) {
     return "indigo";
   }
-  if (lower.includes("app") || lower.includes("agent") || lower.includes("opencode")) {
+  if (
+    lower.includes("app") ||
+    lower.includes("agent") ||
+    lower.includes("opencode") ||
+    lower === "pi"
+  ) {
     return "plum";
   }
   if (lower.includes("ota") || lower.includes("api") || lower.includes("backend")) {
@@ -163,6 +171,7 @@ export function E2eNodeCard({
   data: E2eNodeData;
   includeHandles?: boolean;
 }) {
+  const t = useT();
   const className = [
     "e2e-node",
     data.user ? "e2e-node--user" : "",
@@ -219,10 +228,10 @@ export function E2eNodeCard({
                 data.evidenceBadge === "Violation" ? "danger" : "warning"
               } e2e-node__badge`}
             >
-              {data.evidenceBadge}
+              {data.evidenceBadge === "Violation" ? t("psd.violation") : t("psd.evidence")}
             </span>
           ) : data.error ? (
-            <span className="tag danger e2e-node__badge">Failed</span>
+            <span className="tag danger e2e-node__badge">{t("psd.failed")}</span>
           ) : null}
         </span>
       </div>
@@ -556,6 +565,8 @@ export function E2eTraceGraph({
   layoutHint,
   showInternalSpans: controlledShowInternal,
   onToggleInternalSpans,
+  includeReplaySpans = false,
+  onToggleReplaySpans,
   onSelect,
   onOpenFullscreen,
 }: {
@@ -567,9 +578,12 @@ export function E2eTraceGraph({
   layoutHint?: string;
   showInternalSpans?: boolean;
   onToggleInternalSpans?: (next: boolean) => void;
+  includeReplaySpans?: boolean;
+  onToggleReplaySpans?: (next: boolean) => void;
   onSelect: (spanId: string) => void;
   onOpenFullscreen?: () => void;
 }) {
+  const t = useT();
   const [uncontrolledShowInternal, setUncontrolledShowInternal] = useState(false);
   const [serviceColorMode, setServiceColorMode] = useState<ServiceColorMode>("tint");
   const effectiveShowInternal = controlledShowInternal ?? uncontrolledShowInternal;
@@ -587,13 +601,17 @@ export function E2eTraceGraph({
     () =>
       buildE2eForest(spans, {
         showInternalSpans: effectiveShowInternal,
+        includeReplaySpans,
         details,
       }),
-    [spans, effectiveShowInternal, details],
+    [spans, effectiveShowInternal, includeReplaySpans, details],
   );
 
-  const spanKey = spans.map((span) => spanNodeId(span.trace_id, span.span_id)).join("\n");
-  const selectedSpan = resolveSpanSelection(spans, selectedId, { details });
+  const spanKey = `${includeReplaySpans ? "replay" : "recorded"}:${spans.map((span) => spanNodeId(span.trace_id, span.span_id)).join("\n")}`;
+  const selectedSpan = resolveSpanSelection(spans, selectedId, {
+    details,
+    includeReplaySpans,
+  });
   const selectedNodeId = selectedSpan
     ? spanNodeId(selectedSpan.trace_id, selectedSpan.span_id)
     : selectedId;
@@ -676,8 +694,31 @@ export function E2eTraceGraph({
   if (spans.length === 0) {
     return (
       <div className="empty-state">
-        <b>No spans yet</b>
-        <span>This session has no spans to draw.</span>
+        <b>{t("e2e.noSpansTitle")}</b>
+        <span>{t("e2e.noSpansSub")}</span>
+      </div>
+    );
+  }
+
+  const hiddenReplayCount = forest.hiddenReplayCount ?? 0;
+  if (forest.nodes.length === 0 && hiddenReplayCount > 0) {
+    return (
+      <div className="empty-state trace-replay-empty" role="status">
+        <b>{t("psd.replayHiddenTitle")}</b>
+        <span>
+          {hiddenReplayCount === 1
+            ? t("e2e.replayHiddenOne", { n: hiddenReplayCount })
+            : t("e2e.replayHiddenMany", { n: hiddenReplayCount })}
+        </span>
+        {onToggleReplaySpans ? (
+          <button
+            type="button"
+            className="btn btn--sm btn--primary"
+            onClick={() => onToggleReplaySpans(true)}
+          >
+            {t("psd.showReplaySpans")}
+          </button>
+        ) : null}
       </div>
     );
   }
@@ -719,18 +760,18 @@ export function E2eTraceGraph({
             <button
               type="button"
               className="e2e-fullscreen-button"
-              aria-label="Open graph in full screen"
-              title="Open graph in full screen"
+              aria-label={t("e2e.openFullScreenAria")}
+              title={t("e2e.openFullScreenAria")}
               onClick={onOpenFullscreen}
             >
               <span aria-hidden="true">⛶</span>
-              <span>Full screen</span>
+              <span>{t("e2e.fullScreen")}</span>
             </button>
           </Panel>
         ) : null}
         <Panel position="top-right">
           <div className="e2e-toolbar">
-            <div className="e2e-color-mode" role="group" aria-label="Service color mode">
+            <div className="e2e-color-mode" role="group" aria-label={t("e2e.colorModeAria")}>
               {SERVICE_COLOR_MODES.map((mode) => (
                 <button
                   key={mode.id}
@@ -739,7 +780,7 @@ export function E2eTraceGraph({
                   aria-pressed={serviceColorMode === mode.id}
                   onClick={() => setServiceColorMode(mode.id)}
                 >
-                  {mode.label}
+                  {t(mode.labelKey)}
                 </button>
               ))}
             </div>
@@ -747,10 +788,10 @@ export function E2eTraceGraph({
               type="button"
               className={`e2e-fold${effectiveShowInternal ? " e2e-fold--active" : ""}`}
               aria-pressed={effectiveShowInternal}
-              aria-label="Show internal spans"
+              aria-label={t("e2e.showInternal")}
               onClick={handleToggleInternal}
             >
-              <span>Show internal spans</span>
+              <span>{t("e2e.showInternal")}</span>
               {forest.foldedInternalCount > 0 ? (
                 <span className="e2e-fold__count" aria-hidden="true">
                   {forest.foldedInternalCount}
@@ -763,7 +804,7 @@ export function E2eTraceGraph({
                 className="e2e-fold"
                 onClick={() => setCollapsed(new Set())}
               >
-                Expand all
+                {t("trc.expandAll")}
               </button>
             ) : (
               <button
@@ -771,7 +812,7 @@ export function E2eTraceGraph({
                 className="e2e-fold"
                 onClick={() => setCollapsed(allCollapsedIds(forest, USER_ID))}
               >
-                Collapse all
+                {t("trc.collapseAll")}
               </button>
             )}
           </div>
@@ -861,10 +902,16 @@ function childDisplayTitle(child: E2eSpanInput): string {
       detail.attributes["gen_ai.response.model"] ||
       detail.model_name ||
       "";
-    return model ? `LLM call · ${model}` : detail.name === "opencode.generation" ? "LLM call" : detail.name;
+    return model
+      ? `LLM call · ${model}`
+      : detail.name === "opencode.generation" || detail.name === "pi.generation"
+        ? "LLM call"
+        : detail.name;
   }
   if (eff === "agent") {
-    return detail.name === "opencode.turn" ? "Agent Turn" : detail.name;
+    return detail.name === "opencode.turn" || detail.name === "pi.turn"
+      ? "Agent Turn"
+      : detail.name;
   }
   return detail.name || detail.span_id;
 }
@@ -886,6 +933,7 @@ export function E2eSpanDetails({
   details?: Map<string, SpanDetail>;
   onSelect: (spanId: string) => void;
 }) {
+  const t = useT();
   const context = useMemo(() => {
     if (!span) return null;
 
@@ -898,15 +946,45 @@ export function E2eSpanDetails({
     }
 
     const coalescedAll: SpanDetail[] = [];
-    const detailsById = new Map<string, SpanDetail>();
     for (const [tId, list] of poolByTrace.entries()) {
       const coalesced = coalesceHttpBodySpans(list, details);
       for (const s of coalesced.spans) {
         const merged = coalesced.details.get(s.span_id) ?? s;
-        const withTrace: SpanDetail = { ...merged, trace_id: tId };
-        coalescedAll.push(withTrace);
-        if (tId === span.trace_id || !detailsById.has(s.span_id)) {
-          detailsById.set(s.span_id, withTrace);
+        coalescedAll.push({ ...merged, trace_id: tId });
+      }
+    }
+
+    const stitchedAll: SpanDetail[] = [];
+    const stitchedDetailsById = new Map<string, SpanDetail>();
+    const coalescedByTrace = new Map<string, SpanDetail[]>();
+    for (const s of coalescedAll) {
+      const list = coalescedByTrace.get(s.trace_id) ?? [];
+      list.push(s);
+      coalescedByTrace.set(s.trace_id, list);
+    }
+
+    const parentByKey = new Map<string, string | undefined>();
+    for (const [tId, peers] of coalescedByTrace.entries()) {
+      const resolved = resolveTraceEffectiveParents(peers, {
+        getId: (s) => s.span_id,
+        getParentId: (s) => s.parent_span_id,
+        getAttributes: (s) => s.attributes,
+        compareChronologically: (a, b) => {
+          const dt = Date.parse(a.start_time) - Date.parse(b.start_time);
+          if (Number.isFinite(dt) && dt !== 0) return dt;
+          return a.span_id.localeCompare(b.span_id);
+        },
+      });
+      for (const peer of peers) {
+        const nextParent = resolved.get(peer.span_id)?.parentId ?? null;
+        parentByKey.set(`${tId}:${peer.span_id}`, nextParent ?? undefined);
+        const stitchedPeer =
+          nextParent !== (peer.parent_span_id ?? null)
+            ? { ...peer, parent_span_id: nextParent }
+            : peer;
+        stitchedAll.push(stitchedPeer);
+        if (tId === span.trace_id || !stitchedDetailsById.has(peer.span_id)) {
+          stitchedDetailsById.set(peer.span_id, stitchedPeer);
         }
       }
     }
@@ -916,20 +994,22 @@ export function E2eSpanDetails({
         (s) => s.trace_id === span.trace_id && s.span_id === span.span_id,
       ) ?? toSpanDetail(span, details?.get(span.span_id));
 
-    const tracePeers = coalescedAll.filter((s) => s.trace_id === detail.trace_id);
-    const traceIdentities = resolveSpanIdentities(tracePeers);
+    const tracePeers = coalescedByTrace.get(detail.trace_id) ?? [];
+    const traceIdentities = resolveSpanIdentities(tracePeers, undefined, parentByKey);
     const identity =
       traceIdentities.get(`${detail.trace_id}:${detail.span_id}`) ??
       resolveComponentIdentity(detail, detail);
 
     const effType = effectiveSpanType(detail, detail);
-    const traceMap = new Map(tracePeers.map((s) => [s.span_id, s]));
-    const parentTurn = nearestAgentAncestor(detail, traceMap, traceMap);
+    const stitchedPeers = stitchedAll.filter((s) => s.trace_id === detail.trace_id);
+    const traceMap = new Map(stitchedPeers.map((s) => [s.span_id, s]));
+    const detailForLineage = traceMap.get(detail.span_id) ?? detail;
+    const parentTurn = nearestAgentAncestor(detailForLineage, traceMap, traceMap);
     const parentTurnDetail = parentTurn ? traceMap.get(parentTurn.span_id) : undefined;
 
     let isFirstGenerationInTurn = false;
     if (effType === "generation" && parentTurn) {
-      const siblingGens = tracePeers
+      const siblingGens = stitchedPeers
         .filter((s) => {
           if (effectiveSpanType(s, s) !== "generation") return false;
           const owner = nearestAgentAncestor(s, traceMap, traceMap);
@@ -946,8 +1026,8 @@ export function E2eSpanDetails({
     });
 
     const sessionDeltas =
-      coalescedAll.length > 1
-        ? computeSessionPromptDeltas(coalescedAll, detailsById)
+      stitchedAll.length > 1
+        ? computeSessionPromptDeltas(stitchedAll, stitchedDetailsById)
         : null;
     const promptDelta = sessionDeltas?.get(detail.span_id) ?? norm.promptDelta;
 
@@ -964,13 +1044,13 @@ export function E2eSpanDetails({
     return (
       <div className="step-evidence">
         <div className="evidence-title">
-          {traceId ? `Trace ${traceId}` : "Session"}
+          {traceId ? `${t("e2e.trace")} ${traceId}` : t("e2e.session")}
         </div>
         <div className="step-meta-strip">
-          {traceId ? "Trace" : "User session"}
+          {traceId ? t("e2e.trace") : t("e2e.userSession")}
         </div>
-        <section className="e2e-children" aria-label={traceIds ? "Traces" : "Child spans"}>
-          <div className="caps">{traceIds ? "Traces" : `Children (${children.length})`}</div>
+        <section className="e2e-children" aria-label={traceIds ? t("e2e.traces") : t("e2e.children", { n: children.length })}>
+          <div className="caps">{traceIds ? t("e2e.traces") : t("e2e.children", { n: children.length })}</div>
           {traceIds ? (
             <ol>
               {traceIds.map((id) => (
@@ -980,13 +1060,13 @@ export function E2eSpanDetails({
                     className="e2e-child"
                     onClick={() => onSelect(traceNodeId(id))}
                   >
-                    Trace {id}
+                    {t("e2e.trace")} {id}
                   </button>
                 </li>
               ))}
             </ol>
           ) : children.length === 0 ? (
-            <p className="e2e-children__empty">No child spans</p>
+            <p className="e2e-children__empty">{t("e2e.noChildren")}</p>
           ) : (
             <ol>
               {children.map((child) => (
@@ -1049,11 +1129,11 @@ export function E2eSpanDetails({
         : effType === "generation"
           ? modelName
             ? `LLM call · ${modelName}`
-            : detail.name === "opencode.generation"
+            : detail.name === "opencode.generation" || detail.name === "pi.generation"
               ? "LLM call"
               : detail.name || "LLM call"
           : effType === "agent"
-            ? detail.name === "opencode.turn"
+            ? detail.name === "opencode.turn" || detail.name === "pi.turn"
               ? "Agent Turn"
               : detail.name
             : detail.name || detail.span_id;
@@ -1245,33 +1325,33 @@ export function E2eSpanDetails({
         <span>
           {identity.domain} · {identity.spanKind}
         </span>
-        {hasError ? <span className="tag danger">Failed</span> : null}
+        {hasError ? <span className="tag danger">{t("psd.failed")}</span> : null}
       </div>
 
-      <div className="e2e-meta-grid" aria-label="Span metadata">
+      <div className="e2e-meta-grid" aria-label={t("e2e.spanMetaAria")}>
         <div className="e2e-meta-item">
-          <span className="e2e-meta-label">Service</span>
+          <span className="e2e-meta-label">{t("trc.service")}</span>
           <span className="e2e-meta-value">{identity.serviceName}</span>
         </div>
         <div className="e2e-meta-item">
-          <span className="e2e-meta-label">Domain / Kind</span>
+          <span className="e2e-meta-label">{t("e2e.domainKind")}</span>
           <span className="e2e-meta-value">
             {identity.domain} · {identity.spanKind}
           </span>
         </div>
         <div className="e2e-meta-item">
-          <span className="e2e-meta-label">Duration</span>
+          <span className="e2e-meta-label">{t("psd.duration")}</span>
           <span className="e2e-meta-value">{formatDurationMs(detail)}</span>
         </div>
         <div className="e2e-meta-item">
-          <span className="e2e-meta-label">Status</span>
+          <span className="e2e-meta-label">{t("trc.status")}</span>
           <span className="e2e-meta-value">{statusText}</span>
         </div>
         <div className="e2e-meta-item e2e-meta-item--wide">
-          <span className="e2e-meta-label">Target / Model</span>
+          <span className="e2e-meta-label">{t("e2e.targetModel")}</span>
           <span className="e2e-meta-value">{primaryTarget}</span>
-          {showMaskedRoute ? (
-            <span className="e2e-meta-sub">Route template · {maskedRoute}</span>
+          {showMaskedRoute && maskedRoute ? (
+            <span className="e2e-meta-sub">{t("e2e.routeTemplate", { route: maskedRoute })}</span>
           ) : null}
         </div>
       </div>
@@ -1288,7 +1368,7 @@ export function E2eSpanDetails({
         <div className="io-grid">
           <div className="code-card">
             <div className="code-head">
-              Request
+              {t("trc.request")}
               {http.method ? <span>{http.method}</span> : null}
             </div>
             <div className="code">
@@ -1297,14 +1377,14 @@ export function E2eSpanDetails({
                   http.requestBody !== undefined
                     ? http.requestBody
                     : describePayloadFieldStatus(payloads.http.requestBody, "Request body") ??
-                      (requestFallbackSummary || "No request body captured.")
+                      (requestFallbackSummary || t("trc.noReqBody"))
                 }
               />
             </div>
           </div>
           <div className="code-card">
             <div className="code-head">
-              Response
+              {t("trc.response")}
               {http.statusCode != null ? <span>{http.statusCode}</span> : null}
             </div>
             <div className="code">
@@ -1313,7 +1393,7 @@ export function E2eSpanDetails({
                   http.responseBody !== undefined
                     ? http.responseBody
                     : describePayloadFieldStatus(payloads.http.responseBody, "Response body") ??
-                      (responseFallbackSummary || "No response body captured.")
+                      (responseFallbackSummary || t("trc.noRespBody"))
                 }
               />
             </div>
@@ -1363,7 +1443,7 @@ export function E2eSpanDetails({
           {errorDisplay ? (
             <div className="code-card">
               <div className="code-head">
-                Error
+                {t("psd.error")}
                 <span>{detail.status_code || "ERROR"}</span>
               </div>
               <div className="code">
@@ -1377,10 +1457,10 @@ export function E2eSpanDetails({
           {normalizedInputText ? (
             <div className="code-card">
               <div className="code-head">
-                Input
+                {t("psd.input")}
                 <span>
                   {priorCount > 0
-                    ? `+${priorCount} prior context`
+                    ? t("e2e.priorContextShort", { n: priorCount })
                     : effType}
                 </span>
               </div>
@@ -1392,8 +1472,8 @@ export function E2eSpanDetails({
           {norm.reasoningText ? (
             <div className="code-card">
               <div className="code-head">
-                Reasoning
-                <span>thought</span>
+                {t("psd.reasoning")}
+                <span>{t("e2e.thought")}</span>
               </div>
               <div className="code">
                 <RichPayloadView content={norm.reasoningText} />
@@ -1403,10 +1483,12 @@ export function E2eSpanDetails({
           {normalizedOutputText ? (
             <div className="code-card">
               <div className="code-head">
-                Output
+                {t("psd.output")}
                 <span>
                   {norm.toolCalls.length > 0
-                    ? `${norm.toolCalls.length} tool ${norm.toolCalls.length === 1 ? "call" : "calls"}`
+                    ? norm.toolCalls.length === 1
+                      ? t("e2e.toolCallSingle", { n: 1 })
+                      : t("e2e.toolCallPlural", { n: norm.toolCalls.length })
                     : statusText}
                 </span>
               </div>
@@ -1418,7 +1500,7 @@ export function E2eSpanDetails({
           {errorDisplay ? (
             <div className="code-card">
               <div className="code-head">
-                Error
+                {t("psd.error")}
                 <span>{detail.status_code || "ERROR"}</span>
               </div>
               <div className="code">
@@ -1432,11 +1514,11 @@ export function E2eSpanDetails({
           !errorDisplay ? (
             <div className="code-card">
               <div className="code-head">
-                Span summary
+                {t("e2e.spanSummary")}
                 <span>{effType}</span>
               </div>
               <div className="message-content">
-                Select a child span below to inspect its payload.
+                {t("e2e.selectChildHint")}
               </div>
             </div>
           ) : null}
@@ -1445,7 +1527,7 @@ export function E2eSpanDetails({
 
       {systemInstructionsText ? (
         <details className="e2e-context-drawer">
-          <summary className="e2e-context-summary">System instructions</summary>
+          <summary className="e2e-context-summary">{t("psd.systemInstructions")}</summary>
           <div className="e2e-context-body">
             <RichPayloadView content={systemInstructionsText} />
           </div>
@@ -1455,7 +1537,7 @@ export function E2eSpanDetails({
       {priorMessages.length > 0 ? (
         <details className="e2e-context-drawer">
           <summary className="e2e-context-summary">
-            Prior conversation context ({priorMessages.length})
+            {t("e2e.priorConv", { n: priorMessages.length })}
           </summary>
           <div className="e2e-context-body">
             <RichPayloadView content={formatCanonicalMessages(priorMessages)} />
@@ -1463,10 +1545,10 @@ export function E2eSpanDetails({
         </details>
       ) : null}
 
-      <section className="e2e-children" aria-label="Child spans">
-        <div className="caps">{`Children (${children.length})`}</div>
+      <section className="e2e-children" aria-label={t("e2e.children", { n: children.length })}>
+        <div className="caps">{t("e2e.children", { n: children.length })}</div>
         {children.length === 0 ? (
-          <p className="e2e-children__empty">No child spans</p>
+          <p className="e2e-children__empty">{t("e2e.noChildren")}</p>
         ) : (
           <ol>
             {children.map((child) => {
@@ -1496,10 +1578,10 @@ export function E2eSpanDetails({
       </section>
 
       <details className="e2e-raw-drawer">
-        <summary className="e2e-raw-summary">Raw span</summary>
+        <summary className="e2e-raw-summary">{t("psd.rawSpan")}</summary>
         <div className="e2e-raw-body">
           <div className="e2e-raw-section">
-            <div className="e2e-raw-heading">Identity</div>
+            <div className="e2e-raw-heading">{t("e2e.identity")}</div>
             <pre className="e2e-raw-pre">
               {JSON.stringify(
                 {
@@ -1516,7 +1598,7 @@ export function E2eSpanDetails({
           </div>
           {cleanedResAttrs && Object.keys(cleanedResAttrs).length > 0 ? (
             <div className="e2e-raw-section">
-              <div className="e2e-raw-heading">Resource attributes</div>
+              <div className="e2e-raw-heading">{t("e2e.resourceAttrs")}</div>
               <pre className="e2e-raw-pre">
                 {JSON.stringify(cleanedResAttrs, null, 2)}
               </pre>
@@ -1524,7 +1606,7 @@ export function E2eSpanDetails({
           ) : null}
           <div className="e2e-raw-section">
             <div className="e2e-raw-heading">
-              Attributes ({Object.keys(cleanedAttrs).length})
+              {t("e2e.attributes", { n: Object.keys(cleanedAttrs).length })}
             </div>
             <pre className="e2e-raw-pre">
               {JSON.stringify(cleanedAttrs, null, 2)}
@@ -1532,7 +1614,7 @@ export function E2eSpanDetails({
           </div>
           <div className="e2e-raw-section">
             <div className="e2e-raw-heading">
-              Events ({sanitizedDetail.events.length})
+              {t("trc.events", { n: sanitizedDetail.events.length })}
             </div>
             <pre className="e2e-raw-pre">
               {JSON.stringify(

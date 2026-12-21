@@ -29,7 +29,7 @@ import { ProductSessionListView } from "./ProductSessionListView";
 import { TraceViewer } from "./TraceViewer";
 
 describe("OBI setup template defense-in-depth headers", () => {
-  it("includes W3C baggage and traceparent request header extraction in generated obi.yaml without breaking existing repo audits", () => {
+  it("includes W3C baggage and traceparent request header extraction in generated obi.yaml and audits the canonical ingest endpoint", () => {
     const prompt = buildBlackboxSetupPrompt({
       agentName: "checkout-web",
       framework: "web",
@@ -46,7 +46,7 @@ describe("OBI setup template defense-in-depth headers", () => {
         "frontend/package.json": JSON.stringify({ dependencies: { "@softprobe/web-record": "^0.1.16" } }),
         "frontend/src/main.tsx": `import { RecordSdk } from "@softprobe/web-record"; RecordSdk.init({ ingestionKey: "spk_test_key", httpBodyCapture: { routes: [{ method: "POST", path: "/api/pay", redactJsonPaths: ["$.taxId"] }] } });`,
         "backend/app.ts": `const allow = "Content-Type, traceparent";`,
-        "obi.yaml": `file_format: "1.0"\nextensions:\n  obi:\n    version: "2.0"\n    capture:\n      rules:\n        - match:\n            process:\n              open_ports: "8080"\n    instrumentation:\n      http:\n        payload_extraction:\n          enabled: [enrichment]\n          enrichment:\n            rules:\n              - action: obfuscate\n              - action: include\n      sql:\n        postgres:\n          buffer_size: 0\n    engine:\n      propagation:\n        context_propagation: headers\ntracer_provider:\n  processors:\n    - batch:\n        exporter:\n          otlp_http:\n            endpoint: "https://explorer.softprobe.ai/api/thelake/v1/traces"`,
+        "obi.yaml": `file_format: "1.0"\nextensions:\n  obi:\n    version: "2.0"\n    capture:\n      rules:\n        - match:\n            process:\n              open_ports: "8080"\n    instrumentation:\n      http:\n        payload_extraction:\n          enabled: [enrichment]\n          enrichment:\n            rules:\n              - action: obfuscate\n              - action: include\n      sql:\n        postgres:\n          buffer_size: 0\n    engine:\n      propagation:\n        context_propagation: headers\ntracer_provider:\n  processors:\n    - batch:\n        exporter:\n          otlp_http:\n            endpoint: "https://blackbox.softprobe.ai/v1/traces"`,
       },
       {
         ingestionKey: "spk_test_key",

@@ -3,6 +3,7 @@ import { parseSpanNodeId, spanNodeId } from "./e2eForest";
 
 import {
   __gate,
+  apiFailureDetail,
   applyRouteToSearchParams,
   defaultFilters,
   executeSqlQuery,
@@ -49,11 +50,12 @@ function obs(id: string, session = "s1"): SpanSummary {
 
 /** fetch 桩：按 URL 子串路由；队列多于一条时逐条消费，只剩一条就反复复读 */
 function stubFetch(routes: Record<string, unknown[]>) {
-  const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];
-  const fn = vi.fn(async (input: unknown, init?: { body?: unknown }) => {
+  const calls: Array<{ url: string; method?: string; body?: Record<string, unknown> }> = [];
+  const fn = vi.fn(async (input: unknown, init?: { method?: string; body?: unknown }) => {
     const url = String(input);
     calls.push({
       url,
+      method: init?.method,
       body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined,
     });
     const key = Object.keys(routes).find((k) => url.includes(k));
@@ -101,7 +103,9 @@ describe("searchSpans —— onPage 与结果都去重（线上每 span 3 份副
       ],
     });
     const res = await searchSpans(CFG, F, undefined, undefined, 3);
-    expect(calls.filter((c) => c.url.includes("/v1/spans/search"))).toHaveLength(3);
+    expect(calls.map((c) => new URL(c.url, "https://blackbox.example").pathname)).toEqual(
+      Array(3).fill("/v1/spans/search"),
+    );
     expect(res.items).toHaveLength(3);
     expect(res.truncated).toBe(true);
   });
@@ -129,7 +133,7 @@ describe("searchSessionsByAgentName —— connection check uses agent_name only
     const items = await searchSessionsByAgentName(CFG, "TheNewAgent");
     expect(items).toEqual([serverRow]);
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.url).toContain("/v1/sessions/search");
+    expect(new URL(calls[0]!.url, "https://blackbox.example").pathname).toBe("/v1/sessions/search");
     expect(calls[0]!.body).toMatchObject({ agent_name: "TheNewAgent", limit: 1 });
     expect(calls.some((c) => c.url.includes("/spans/search"))).toBe(false);
   });
@@ -219,6 +223,22 @@ describe("并发闸门 —— 槽位移交不超发(后端超 3 就 503)", () =>
   });
 });
 
+describe("apiFailureDetail", () => {
+  it("prefers TheLake error text over opaque HTTP status text", () => {
+    expect(
+      apiFailureDetail(
+        { error: 'Query execution failed: Parser Error: syntax error at or near "bad"' },
+        500,
+        "Internal Server Error",
+      ),
+    ).toContain("Parser Error");
+    expect(apiFailureDetail({ message: "from message" }, 500, "Internal Server Error")).toBe(
+      "from message",
+    );
+    expect(apiFailureDetail({}, 500, "Internal Server Error")).toBe("500 Internal Server Error");
+  });
+});
+
 describe("executeSqlQuery", () => {
   it("posts SQL to /v1/query/sql and refuses a blank query before fetch", async () => {
     const calls = stubFetch({
@@ -233,6 +253,22 @@ describe("executeSqlQuery", () => {
     });
     expect(calls[0]?.url).toBe("/v1/query/sql");
     expect(calls[0]?.body).toEqual({ sql: "select 1" });
+  });
+
+  it("surfaces TheLake { error } body instead of 500 Internal Server Error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: false,
+        status: 500,
+        statusText: "Internal Server Error",
+        text: async () =>
+          JSON.stringify({
+            error: 'Query execution failed: Parser Error: syntax error at or near "bad"',
+          }),
+      })),
+    );
+    await expect(executeSqlQuery("bad")).rejects.toThrow(/Parser Error/);
   });
 });
 
@@ -330,6 +366,10 @@ describe("deep-link routes", () => {
     });
     expect(replay.toString()).toBe("productSession=ses-1&view=replay");
     expect(routeFromSearchParams(replay).view).toBe("replay");
+    const labels = applyRouteToSearchParams(new URLSearchParams(), {
+      kind: "product-session", sessionId: "ses-1", view: "labels",
+    });
+    expect(routeFromSearchParams(labels).view).toBe("labels");
   });
 
   it("maps legacy view=turns to trajectory", () => {
@@ -364,6 +404,29 @@ describe("annotation scores (019)", () => {
     expect(items).toHaveLength(1);
     expect(items[0]!.name).toBe("correctness");
     expect(calls[0]!.url).toBe("/v1/score-configs");
+  });
+
+  it("createScoreConfig POSTs canonical /v1/score-configs", async () => {
+    const { createScoreConfig } = await import("./api");
+    const payload = {
+      config_id: "cfg-custom-1",
+      timestamp: "2026-12-08T00:00:00Z",
+      name: "refund_compliance",
+      data_type: "categorical" as const,
+      categories: ["pass", "fail"],
+      description: "Did the agent follow refund policy?",
+      min_value: null,
+      max_value: null,
+      metadata: { label_role: "review", label_target: "session" },
+    };
+    const calls = stubFetch({
+      "/v1/score-configs": [payload],
+    });
+    const created = await createScoreConfig(CFG, payload);
+    expect(created.config_id).toBe("cfg-custom-1");
+    expect(calls[0]!.method).toBe("POST");
+    expect(new URL(calls[0]!.url, "https://blackbox.example").pathname).toBe("/v1/score-configs");
+    expect(calls[0]!.body).toMatchObject({ config_id: "cfg-custom-1", name: "refund_compliance" });
   });
 
   it("createScore POSTs typed body with config_id and source annotation", async () => {

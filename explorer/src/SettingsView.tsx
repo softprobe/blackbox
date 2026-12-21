@@ -194,7 +194,7 @@ export function SettingsView({
     try {
       await onDeleteWorkspace();
     } catch (err) {
-      setWorkspaceError(err instanceof Error ? err.message : "Unable to delete workspace");
+      setWorkspaceError(err instanceof Error ? err.message : t("set.wsDel.error"));
       setWorkspaceBusy(false);
     }
   }
@@ -281,15 +281,14 @@ export function SettingsView({
       </section>
 
       <section className="settings__sec">
-        <h2 className="settings__h2">Workspace Ingestion Keys</h2>
+        <h2 className="settings__h2">{t("set.keys.title")}</h2>
         <p className="settings__hint">
-          Use a Workspace Ingestion Key to send OTLP traces and logs from any app or service. Set{" "}
-          <code>agent.name</code> (for example via <code>SOFTPROBE_AGENT_NAME</code>) to identify each app in telemetry.
+          {t("set.keys.hintBefore")}<code>agent.name</code>{t("set.keys.hintMid")}<code>SOFTPROBE_AGENT_NAME</code>{t("set.keys.hintAfter")}
         </p>
         {workspace?.id ? (
           <>
             {keysError ? <p className="settings__danger-error" role="alert">{keysError}</p> : null}
-            {keysLoading ? <p className="settings__hint">Loading Workspace Ingestion Keys…</p> : null}
+            {keysLoading ? <p className="settings__hint">{t("set.keys.loading")}</p> : null}
             {keysList.length > 0 ? (
               <div className="settings__promo-list">
                 {keysList.map((item) => {
@@ -300,7 +299,7 @@ export function SettingsView({
                       <div className="settings__label">
                         <span>
                           {item.name}
-                          {item.isDefault ? " (Default)" : ""}
+                          {item.isDefault ? t("set.keys.defaultTag") : ""}
                         </span>
                         <span className="settings__hint">
                           <code>{revealed ?? `${item.prefix}…`}</code>
@@ -313,7 +312,7 @@ export function SettingsView({
                           disabled={busy}
                           onClick={() => void handleCopyKey(item)}
                         >
-                          {copiedKeyId === item.keyId ? "Copied" : "Copy"}
+                          {copiedKeyId === item.keyId ? t("ui.copied") : t("ui.copy")}
                         </button>
                         {canManageKeys ? (
                           <>
@@ -323,7 +322,7 @@ export function SettingsView({
                               disabled={busy}
                               onClick={() => void handleRotateKey(item)}
                             >
-                              Rotate
+                              {t("set.keys.rotate")}
                             </button>
                             <button
                               type="button"
@@ -331,7 +330,7 @@ export function SettingsView({
                               disabled={busy || keysList.length <= 1}
                               onClick={() => void handleRevokeKey(item)}
                             >
-                              Revoke
+                              {t("set.keys.revoke")}
                             </button>
                           </>
                         ) : null}
@@ -345,7 +344,7 @@ export function SettingsView({
               <form className="settings__row" onSubmit={(event) => void handleCreateKey(event)}>
                 <input
                   className="input"
-                  placeholder="New Ingestion Key name (e.g. CI Pipeline)"
+                  placeholder={t("set.keys.newPlaceholder")}
                   value={newKeyName}
                   onChange={(event) => setNewKeyName(event.target.value)}
                 />
@@ -354,28 +353,28 @@ export function SettingsView({
                   className="btn btn--sm"
                   disabled={creatingKey || !newKeyName.trim()}
                 >
-                  {creatingKey ? "Creating…" : "Create key"}
+                  {creatingKey ? t("ui.creating") : t("set.keys.create")}
                 </button>
               </form>
             ) : null}
           </>
         ) : (
-          <p className="settings__hint">Select a workspace to manage Workspace Ingestion Keys.</p>
+          <p className="settings__hint">{t("set.keys.selectWs")}</p>
         )}
       </section>
 
       <section className="settings__sec">
-        <h2 className="settings__h2">Attribute promotions</h2>
+        <h2 className="settings__h2">{t("set.promo.title")}</h2>
         <p className="settings__hint">
-          Frequently queried attributes can be promoted into typed DuckLake columns to speed up filtering.
-          {promoActive.length > 0 ? ` ${promoActive.length} promoted column(s) active.` : ""}
+          {t("set.promo.hint")}
+          {promoActive.length > 0 ? t("set.promo.activeCount", { n: promoActive.length }) : ""}
         </p>
         {workspace?.id ? (
           <>
             <div className="settings__row">
               <div className="settings__label">
-                <span>Recommended promotions</span>
-                <span className="settings__hint">Ranked by query frequency, cardinality, and estimated scan reduction</span>
+                <span>{t("set.promo.recommended")}</span>
+                <span className="settings__hint">{t("set.promo.rankedBy")}</span>
               </div>
               <button
                 type="button"
@@ -383,12 +382,12 @@ export function SettingsView({
                 disabled={promoLoading}
                 onClick={() => void refreshPromotions(workspace.id)}
               >
-                {promoLoading ? "Refreshing…" : "Refresh"}
+                {promoLoading ? t("ui.refreshing") : t("ui.refresh")}
               </button>
             </div>
             {promoError ? <p className="settings__danger-error" role="alert">{promoError}</p> : null}
             {promoList.length === 0 && !promoLoading ? (
-              <p className="settings__hint">No unpromoted high-frequency attributes detected yet.</p>
+              <p className="settings__hint">{t("set.promo.empty")}</p>
             ) : null}
             {promoList.length > 0 ? (
               <div className="settings__promo-list">
@@ -402,8 +401,12 @@ export function SettingsView({
                           <code>{item.attributeKey}</code> ({item.table} · {item.dataType})
                         </span>
                         <span className="settings__hint">
-                          {item.queryCount} queries · cardinality {item.distinctCardinality} · ~
-                          {item.estimatedScanReductionPct}% scan reduction · {item.schemaWidthCost} width cost
+                          {t("set.promo.stats", {
+                            q: item.queryCount,
+                            c: item.distinctCardinality,
+                            r: item.estimatedScanReductionPct,
+                            w: item.schemaWidthCost,
+                          })}
                         </span>
                       </div>
                       <button
@@ -412,7 +415,7 @@ export function SettingsView({
                         disabled={busy || approvingKey !== null}
                         onClick={() => void handleApprovePromotion(item)}
                       >
-                        {busy ? "Promoting…" : "Approve & Promote"}
+                        {busy ? t("set.promo.promoting") : t("set.promo.approve")}
                       </button>
                     </div>
                   );
@@ -421,23 +424,20 @@ export function SettingsView({
             ) : null}
           </>
         ) : (
-          <p className="settings__hint">Select a workspace to inspect attribute promotion recommendations.</p>
+          <p className="settings__hint">{t("set.promo.selectWs")}</p>
         )}
       </section>
 
       <section className="settings__sec settings__sec--danger">
-        <h2 className="settings__h2">Workspace deletion</h2>
+        <h2 className="settings__h2">{t("set.wsDel.title")}</h2>
         {workspace?.role === "owner" ? (
           <>
             <p className="settings__warn">
-              Deleting <strong>{workspace.name}</strong> immediately removes its Explorer records and member access.
-              TheLake telemetry purge continues in the background and may take several minutes. TheLake snapshots are
-              shared within this environment, so prior snapshot history for other workspaces here is removed too;
-              their current data remains.
+              {t("set.wsDel.warnBefore")}<strong>{workspace.name}</strong>{t("set.wsDel.warnAfter")}
             </p>
             <form className="settings__danger-confirm" onSubmit={(event) => void submitWorkspaceDeletion(event)}>
               <label className="settings__label" htmlFor="deleteWorkspaceConfirmation">
-                Type <strong>{workspace.name}</strong> to confirm
+                {t("set.wsDel.confirmBefore")}<strong>{workspace.name}</strong>{t("set.wsDel.confirmAfter")}
               </label>
               <input
                 id="deleteWorkspaceConfirmation"
@@ -451,17 +451,17 @@ export function SettingsView({
                 type="submit"
                 disabled={workspaceBusy || confirmWorkspaceName !== workspace.name}
               >
-                {workspaceBusy ? "Deleting…" : "Delete workspace and data"}
+                {workspaceBusy ? t("ui.deleting") : t("set.wsDel.submit")}
               </button>
             </form>
             {workspaceBusy ? (
               <p className="settings__hint" role="status">
-                Removing workspace access and records. TheLake telemetry purge will continue in the background.
+                {t("set.wsDel.progress")}
               </p>
             ) : null}
             {workspaceError ? <p className="settings__danger-error" role="alert">{workspaceError}</p> : null}
           </>
-        ) : <p className="settings__hint">Only a workspace owner can permanently delete workspace data.</p>}
+        ) : <p className="settings__hint">{t("set.wsDel.ownerOnly")}</p>}
       </section>
 
       <AccountDeletionPanel onDelete={onDeleteAccount} />

@@ -362,13 +362,12 @@ impl GatewayRepository {
             .connect_with(connect_opts.clone())
             .await
             .context("connect gateway PostgreSQL bootstrap pool")?;
-        let schema_exists: bool = sqlx::query_scalar::<_, i32>(sql::gateway::HAS_SCHEMA)
+        let existing_schema: Option<i32> = sqlx::query_scalar(gsql::HAS_SCHEMA)
             .bind(&schema)
             .fetch_optional(&bootstrap_pool)
             .await
-            .context("find gateway PostgreSQL schema")?
-            .is_some();
-        if !schema_exists {
+            .context("find gateway PostgreSQL schema")?;
+        if existing_schema.is_none() {
             let create_schema_sql = sql::CREATE_SCHEMA.replace("{{schema}}", &schema);
             bootstrap_pool
                 .execute(create_schema_sql.as_str())

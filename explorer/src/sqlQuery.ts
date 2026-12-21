@@ -11,12 +11,41 @@ export const STARTER_SQL = `SELECT
   comment,
   timestamp
 FROM scores
-WHERE timestamp >= now() - INTERVAL 7 DAY
-  AND timestamp < now()
+WHERE timestamp >= CAST((now() AT TIME ZONE 'UTC') - INTERVAL 7 DAY AS TIMESTAMP_NS)
+  AND timestamp < CAST(now() AT TIME ZONE 'UTC' AS TIMESTAMP_NS)
 ORDER BY timestamp DESC
 LIMIT 500`;
 
-export const SQL_STORAGE_KEY = "softprobe.explorer.sql.v1";
+/** Bumped when stored drafts were commonly corrupted by schema inserts after LIMIT. */
+export const SQL_STORAGE_KEY = "softprobe.explorer.sql.v2";
+
+const SQL_UNAVAILABLE_MESSAGE = "SQL is not available for your workspace.";
+
+/** Shown when duckdb-rs cannot materialize raw VARIANT result columns. */
+export const SQL_VARIANT_CAST_HINT =
+  "VARIANT columns cannot be returned raw yet — project them with CAST(col AS JSON), e.g. SELECT * REPLACE (CAST(attributes AS JSON) AS attributes, CAST(events AS JSON) AS events) FROM traces.";
+
+export function sqlFailureMessage(err: unknown): string {
+  if (isSqlForbidden(err)) return SQL_UNAVAILABLE_MESSAGE;
+  const message = err instanceof Error && err.message !== "" ? err.message : null;
+  if (message == null) return "Query failed";
+  if (isVariantDecodeFailure(message)) {
+    return `${message}\n\n${SQL_VARIANT_CAST_HINT}`;
+  }
+  return message;
+}
+
+export function isVariantDecodeFailure(message: string): boolean {
+  return (
+    /decoding Variant columns is not supported/i.test(message) ||
+    /Conversion error from type Variant/i.test(message)
+  );
+}
+
+function isSqlForbidden(err: unknown): boolean {
+  if (!isRecord(err)) return false;
+  return err.status === 403 || err.kind === "forbidden";
+}
 
 export type SqlQueryResult = {
   columns: string[];
