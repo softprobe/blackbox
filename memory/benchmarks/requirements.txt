@@ -1,0 +1,11 @@
+agents-memory @ git+https://github.com/ProsusAI/MemEval.git@807ae6d7d8a5b76f6fe964d5a581d96c036e2ac4
+graphiti-core[kuzu]==0.27.1
+kuzu==0.11.3
+hindsight-client==0.4.13
+huggingface-hub==2.8.0
+mem0ai==1.0.3
+qdrant-client==1.20.1
+google-genai==3.11.0
+openai==3.72.0
+pytest==9.2.0
+ruff==0.17.8

@@ -1,0 +1,2 @@
+-r requirements.txt
+blackbox-memory @ git+https://github.com/softprobe/blackbox.git@fe47cb97e895266b3900f8fc65e7ff48a3aef6bd#subdirectory=memory

@@ -1,0 +1,10 @@
+workspace: demo
+upstream: http://127.0.0.1:4318
+profiles:
+  default:
+    ontology: travel.yaml
+    processor: attributes
+    version: "1"
+    options:
+      event_types: [message.accepted, preference.changed]
+      fields: {departure_airport: sp.airport}
