@@ -669,7 +669,11 @@ pub async fn slack_oauth_callback_handler(
 ) -> Response {
     let origin = infer_redirect_origin(&headers, &state);
     if let Some(err_param) = query.error.as_deref().filter(|s| !s.trim().is_empty()) {
-        let mut redir = Url::parse(&format!("{origin}/")).expect("valid origin");
+        let mut redir = Url::parse(&format!(
+            "{origin}{}/",
+            super::config::explorer_path_for_origin(&origin)
+        ))
+        .expect("valid origin");
         redir
             .query_pairs_mut()
             .append_pair("tab", "integrations")
@@ -822,7 +826,11 @@ pub async fn slack_oauth_callback_handler(
         }
     }
 
-    let mut redir = Url::parse(&format!("{origin}/")).expect("valid origin");
+    let mut redir = Url::parse(&format!(
+        "{origin}{}/",
+        super::config::explorer_path_for_origin(&origin)
+    ))
+    .expect("valid origin");
     redir
         .query_pairs_mut()
         .append_pair("tab", "integrations")

@@ -284,7 +284,15 @@ async fn separated_listeners_gateway_crud_spk_ingest_and_blackbox_mcp_oauth() {
         .unwrap();
     assert_eq!(gw_cfg_resp["authMode"], "supabase");
 
-    let bb_root = client.get(&bb_ui_base).send().await.unwrap();
+    assert_eq!(
+        client.get(&bb_ui_base).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    let bb_root = client
+        .get(format!("{bb_ui_base}/explorer"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(bb_root.status(), StatusCode::OK);
     let bb_html = bb_root.text().await.unwrap();
     assert!(bb_html.contains("<!doctype html>") || bb_html.contains("<html"));
@@ -1254,6 +1262,10 @@ async fn separated_listeners_gateway_crud_spk_ingest_and_blackbox_mcp_oauth() {
             "bootstrap_project" => {
                 assert_eq!(payload["workspaceId"], ws_id);
                 assert_eq!(payload["envVar"], "INGESTION_KEY");
+                assert_eq!(
+                    payload["explorerUrl"],
+                    "https://blackbox.softprobe.ai/explorer"
+                );
                 assert!(payload["ingestionKey"]
                     .as_str()
                     .unwrap()

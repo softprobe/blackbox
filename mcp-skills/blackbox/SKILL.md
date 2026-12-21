@@ -6,9 +6,9 @@ when_to_use: Softprobe Blackbox, Explorer sessions, traces, spans, logs, TraceQL
 
 # Softprobe Blackbox
 
-Query recorded sessions, OpenTelemetry traces, spans, and correlated logs in [Softprobe Explorer](https://blackbox.softprobe.ai), manage Workspace Ingestion Keys and Lisa instances, and inspect observed services and `agent.name` agents via `https://blackbox.softprobe.ai/mcp` (server `blackbox`).
+Query recorded sessions, OpenTelemetry traces, spans, and correlated logs in [Softprobe Explorer](https://blackbox.softprobe.ai/explorer), manage Workspace Ingestion Keys and Lisa instances, and inspect observed services and `agent.name` agents via `https://blackbox.softprobe.ai/mcp` (server `blackbox`).
 
-For staging, use `https://blackbox-staging.softprobe.ai/mcp` (server `blackbox-staging`). Link sessions on the Explorer origin for the selected environment.
+For staging, use `https://blackbox-staging.softprobe.ai/mcp` (server `blackbox-staging`). Link sessions under `/explorer` on the hostname for the selected environment.
 
 If `blackbox` tools are unavailable, tell the user to add the server in their client and complete browser OAuth on first use. Never ask for a JWT or bearer token. For Playwright or mobile tests, use [ui-testing](../ui-testing/SKILL.md).
 
@@ -40,7 +40,7 @@ For full parameter schemas, defaults, and enum values, read [references/mcp-tool
 1. If workspace selection is required, call `list_workspaces` then `select_workspace`.
 2. Start from the narrowest identifier available (`session_id`, `trace_id`, or `span_id`), or bound the query with `search_sessions` / `search_traces` in a UTC ISO-8601 window.
 3. For a failing session, call `get_session` and `get_session_spans`, then check `logs_by_session` or `get_trace` for root-cause errors.
-4. Cite exact `session_id`, `trace_id`, and `span_id` values in findings, and link sessions as `https://blackbox.softprobe.ai?session=<session_id>`.
+4. Cite exact `session_id`, `trace_id`, and `span_id` values in findings, and link sessions as `https://blackbox.softprobe.ai/explorer?session=<session_id>`.
 
 ## Guardrails and onboarding
 

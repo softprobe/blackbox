@@ -85,7 +85,7 @@ The readback compares all four browser CLIENT spans with their Java SERVER child
 
 ## Verify a Managed Cloud session
 
-Provide a test workspace's `INGESTION_KEY` and a separate authenticated `BLACKBOX_API_KEY` for queries. Pass the environment's OTLP origin as `--ingest-url` and the Explorer origin as `--query-url`. The registered staging target drives synthetic classic trips through `https://blackbox-ingest-staging.softprobe.ai` directly and via an OpenTelemetry Collector, then queries committed business payloads, correlation, masked browser actions and replay through `https://blackbox-staging.softprobe.ai`.
+Provide a test workspace's `INGESTION_KEY` and a separate authenticated `BLACKBOX_API_KEY` for queries. Pass the environment's OTLP origin as `--ingest-url` and the Explorer origin as `--query-url`. The registered staging target drives synthetic classic trips through `https://blackbox-staging.softprobe.ai` directly and via an OpenTelemetry Collector, then queries committed business payloads, correlation, masked browser actions and replay through `https://blackbox-staging.softprobe.ai`.
 
 ```sh
 CI=true python3 e2e/verify_target.py --target demo-ota-managed-staging --dry-run --json
