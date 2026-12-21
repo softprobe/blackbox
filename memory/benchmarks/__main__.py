@@ -15,11 +15,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m benchmarks", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     learning = commands.add_parser(
-        "learning", help="Replay saved action streams with local Ollama"
+        "learning", help="Replay saved action streams with the Codex skill"
     )
     learning.add_argument("--data", type=Path, required=True)
-    learning.add_argument("--port", type=int, required=True)
-    learning.add_argument("--reader", choices=("choice", "feedback"), default="choice")
+    method = learning.add_mutually_exclusive_group(required=True)
+    method.add_argument("--skill", type=Path)
+    method.add_argument("--controls", action="store_true")
+    learning.add_argument("--output", type=Path, required=True)
     run = commands.add_parser("run", help="Ingest, recall and score one system")
     report = commands.add_parser("report", help="Pair scores and export numeric CSVs")
     audit = commands.add_parser(
@@ -56,7 +58,7 @@ def main(argv=None):
         audit.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args(argv)
     if args.command == "learning":
-        from .learning import run as replay_learning
+        from .codex_learning import run as replay_learning
 
         print(json.dumps(replay_learning(args), indent=2))
         return

@@ -28,14 +28,15 @@ def num(name):
 
 
 streams = Table("am_stream", meta, key(), num("cursor"))
-proposals = Table(
-    "am_hypothesis",
+lessons = Table(
+    "am_lesson",
     meta,
     key(),
     key("scope"),
-    key("seed"),
+    key("id"),
+    txt("seed"),
     num("cutoff"),
-    txt("model"),
+    txt("parent"),
     C("plan", JSON, nullable=False),
 )
 events = Table(

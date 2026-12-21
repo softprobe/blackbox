@@ -3,12 +3,9 @@
 import json
 from contextlib import closing
 
-import httpx
-
 from benchmarks.learning import (
     Graph,
     History,
-    Ontology,
     compare,
     evaluate,
     score,
@@ -55,44 +52,53 @@ def test_count_only_visible_rejections():
     assert visible_rejections(history) == visible_rejections(graph) == {(1, "x")}
 
 
-def test_live_adapter_uses_only_available_observations_and_no_label_overrides():
-    requests = []
+def test_budget_preserves_observations_before_lessons_and_counts_multiple_calls():
+    from benchmarks.feedback_mcp import Budget
 
-    def respond(request):
-        body = json.loads(request.content)
-        data = json.loads(body["messages"][1]["content"])
-        requests.append(data)
-        field = body["format"]["properties"]
-        assert "projection" not in data and "want" not in data
-        answer = {"probe": "value:a"} if "probe" in field else {"all_of": ["value:a"]}
-        return httpx.Response(
-            200,
-            json=dict(
-                done_reason="stop",
-                prompt_eval_count=18,
-                eval_count=8,
-                message=dict(content=json.dumps(answer)),
-            ),
-        )
+    budget = Budget()
+    budget.remaining = 110
+    page = json.loads(
+        budget.encode(dict(lessons=["x" * 120], observations=[{"id": 1}], more=False))
+    )
+    assert page == dict(lessons=[], observations=[{"id": 1}], more=True)
+    assert budget.encode({"text": "y" * 60}) == "Evidence budget exhausted"
 
-    with (
-        closing(Store("sqlite://", "test")) as store,
-        httpx.Client(
-            base_url="http://test", transport=httpx.MockTransport(respond)
-        ) as client,
-    ):
-        agent = Ontology(store, client)
-        actions, seen = evaluate(
-            [{"a": "one", "b": 1}, {"a": "one", "b": 2}],
-            ["y", "y"],
-            agent,
-            lambda *_: "x",
-        )
-        assert actions == [["x"] * 3, ["x"] * 3]
-        assert seen == [set(), {(1, "x")}]
-        assert requests[1]["neighbors"] == []
-        assert requests[3]["neighbors"][0]["id"] == "1-3"
-        assert agent.generate.stats == dict(calls=4, input_tokens=72, output_tokens=32)
+
+def test_decision_and_writer_have_separate_contexts(tmp_path, monkeypatch):
+    from benchmarks import codex_learning as agent
+    from blackbox_memory.storage.learning import LearningTools
+
+    skill = tmp_path / "SKILL.md"
+    skill.write_text("scoped skill")
+    seen = []
+
+    def invoke(directory, database, phase, prompt):
+        assert (
+            directory / ".agents/skills/blackbox-learning/SKILL.md"
+        ).read_text() == "scoped skill"
+        assert "want" not in prompt and "reference" not in prompt
+        with closing(Store(database, "replay")) as store:
+            tools = LearningTools(store, "agent", "listing", "1")
+            seen.append((phase, len(tools.recall({})["observations"])))
+            if phase == "learn":
+                assert prompt.endswith('["1-1","1-2","1-3"]')
+                assert not tools.get("1-3")["accepted"]
+                assert "projection" not in prompt
+            else:
+                assert (
+                    len(json.loads(prompt.splitlines()[-1])["retries"]) == len(seen) - 1
+                )
+        return dict(reply=json.dumps({"label": agent.LABELS[0]}), calls=[])
+
+    monkeypatch.setattr(agent, "grade", lambda _x, _y, submissions, _shown: submissions)
+    result = agent.stream(
+        tmp_path / "run",
+        skill,
+        ([{"kind": 1}], [agent.LABELS[1]], {"kind": "value"}),
+        invoke,
+    )
+    assert result == [[agent.LABELS[0]] * 3]
+    assert seen == [("decide", 0)] * 3 + [("learn", 1)]
 
 
 def test_both_readers_leave_actions_unchanged_even_after_a_rejection():
@@ -137,3 +143,23 @@ def test_reader_never_gets_gold_labels_or_a_future_episode():
         ["x", "y"],
         ["y"],
     ]
+
+
+def test_visible_rejections_require_delivered_feedback():
+    from benchmarks.codex_learning import evidence
+
+    def result(payload, status="completed"):
+        return dict(status=status, result={"content": [{"text": json.dumps(payload)}]})
+
+    observed = {"id": "1-2", "action": "go", "accepted": False}
+    summary = {"action": "stop", "observations": [{"source": "2-1", "accepted": False}]}
+    size, visible = evidence(
+        [
+            result(dict(observations=[dict(attempts=[observed])], lessons=[summary])),
+            result(dict(neighbors=[dict(observed, id="3-1")])),
+            result(dict(observed, id="4-1"), "failed"),
+            result(dict(observed, id="5-1", accepted=True)),
+        ]
+    )
+    assert size > 0
+    assert visible == {(1, "go"), (2, "stop"), (3, "go")}

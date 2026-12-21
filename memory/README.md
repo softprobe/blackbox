@@ -42,38 +42,23 @@ or MCP `blackbox_recall`. Use `Client.get` or `blackbox_get` for evidence.
 Omit `graph` for structured results without the Turtle serialization. Use
 learning separately from text, vector and ontology profile searches.
 
-### Learn conditions from the latest episode
+### Let Codex learn from outcomes
 
-Call `store.learn` after the final submission of each episode from a trusted
-writer. Use a local Ollama server with a model that supports structured JSON.
-The configured model receives observed inputs, action names, outcomes and
-event IDs from the selected scope. Only include data approved for that model.
+Install the MCP extra with `pip install -e '.[mcp]'`. Use the
+`blackbox-learning` skill in `softprobe/dev/.agents/skills/blackbox-learning`.
+Start the local stdio server from the trusted host with the existing
+`BLACKBOX_MEMORY_DATABASE` variable set to the store URL.
 
-```python
-import httpx
-from blackbox_memory.ollama import OllamaGenerator
-
-with httpx.Client(base_url="http://127.0.0.1:11434", timeout=120, trust_env=False) as client:
-    model = "qwen3:4b-instruct-2507-q4_K_M"
-    generate = OllamaGenerator(client, model)
-    plans = store.learn("alex", workflow="settlement", version="1",
-                        model=model, generate=generate)
-
-page = reader.recall("alex", learning={
-    "workflow": "settlement", "version": "1",
-    "inputs": {"region": "west", "receipt": "R44"},
-    "graph": True,
-})
-for item in page["items"]:
-    print(item["summary"], item["confirmed"], item["counterexamples"])
+```sh
+blackbox-memory-learning-mcp --workspace demo --user-id alex --workflow settlement --version 1
 ```
 
-The model can abstain. An empty page means no applicable proposal was found.
-For another structured generation client, pass a callable that accepts an
-instruction, a JSON data object and an output JSON schema, and returns a
-parsed JSON object. Inference runs outside database transactions. Serialize
-writes and learning per workspace for a stable cutoff. Retrying the latest
-episode skips proposals already recorded for its source events.
+Set `--task-id` for a task-specific journal. By default Codex can recall,
+inspect, explore and validate. Add `--write` only for authorized lesson
+maintenance. Keep database credentials and the server launch configuration
+outside the agent's control. This tool surface is separate from the gateway
+MCP client. See the [learning contract](../docs/memory-learning.md) for how
+the tools use evidence and revisions.
 
 ## Run the example
 

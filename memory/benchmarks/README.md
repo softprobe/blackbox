@@ -16,34 +16,42 @@ ruff check benchmarks
 ruff format --check benchmarks
 ```
 
-## Replay saved execution feedback locally
+## Replay saved execution feedback
 
-Use the [learning protocol](../../docs/memory-learning.md) with the saved
-`blackbox-feedback-study.zip`. The archive supplies `projection.json` and
-`sample.json` and `reference.json` in each of `dev/` and `holdout/`. It stays
-outside Git. The runner reads these five JSON files directly. Start Ollama
-on loopback and use its local port below. Model setup needs network access.
+The [learning protocol](../../docs/memory-learning.md) uses two private
+24-episode streams. Keep the input archive, tool transcripts and databases
+outside Git. Run the skill using a signed-in Codex CLI and the MCP extra.
+The three historical controls use Blackbox revision
+`2b7a5d97e6103c3c42ef56ff531a7a174a1ae8e1` including its original induction
+prompts. Score the same archive and projection for all four arms.
+
+From `memory/`, install `.[mcp]` alongside the benchmark requirements, sign
+in to the Codex CLI with ChatGPT, and cache the MiniLM cross-encoder named
+in `benchmarks/learning.py` for offline use. Supply the path to the reviewed
+`SKILL.md` in `softprobe/dev/.agents/skills/blackbox-learning`. Only run the
+benchmark with a trusted skill and checkout. These commands use plan quota.
 
 ```sh
-uv pip install fastembed==0.10.0
-python -c 'from fastembed.rerank.cross_encoder import TextCrossEncoder; TextCrossEncoder("Xenova/ms-marco-MiniLM-L-6-v2")'
-ollama pull qwen3:4b-instruct-2507-q4_K_M
-python -m benchmarks learning --data /path/to/blackbox-feedback-study.zip --port 11434 > choice.json
-python -m benchmarks learning --data /path/to/blackbox-feedback-study.zip --port 11434 --reader feedback > feedback.json
+work="$(mktemp -d)"
+study=/path/to/blackbox-feedback-study.zip
+skill=/path/to/dev/.agents/skills/blackbox-learning/SKILL.md
+python -m benchmarks learning --data "$study" --output "$work/skill" --skill "$skill" > "$work/skill.json"
+
+# Keep the retired internal learner out of the installed service.
+mkdir "$work/previous"
+git archive 2b7a5d97e6103c3c42ef56ff531a7a174a1ae8e1:memory/src | tar -x -C "$work/previous"
+PYTHONPATH="$work/previous" python -m benchmarks learning --data "$study" --output "$work/controls" --controls > "$work/controls.json"
 ```
 
-Each invocation runs three independent strategies on both streams with a
-2,400-byte memory ceiling, three submissions per posting, temperature zero,
-seed 1 and a 4,096-token context. History reranks all prior episodes with
-MiniLM. Graph returns fixed projection summaries from SQLite. Ontology
-learns from its own outcomes through two structured model calls per distinct
-submitted action per episode. Each stream's `comparison` compares the original
-baselines. `ontology_vs` pairs the new arm with each baseline. The `induction`
-counts report generation usage separately from reader tokens. State counts
-are appearances in the evidence retrieved once per case, including repeated
-retrieval of the same claim on different cases.
-Change lists give one-based case numbers within a stream.
-Keep per-case results local. These two familiar streams share a policy schedule.
+Each distinct control prompt and each skill submission starts a clean
+GPT-6 Luna session at medium effort. Identical control requests share an
+answer within a stream. The CLI
+runs without user configuration or shell tools. Only the skill gets the local
+MCP server. The decision session has a cumulative 2,400-byte evidence budget.
+The writer sees committed IDs after the episode and can inspect the scoped
+journal. Store local output securely. It includes private source data.
+Use `benchmarks.learning.compare` on the ordered rows for each pair.
+The model can vary between runs.
 
 ## Run hosted benchmarks
 
