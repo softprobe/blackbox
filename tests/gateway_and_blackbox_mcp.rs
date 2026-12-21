@@ -817,7 +817,7 @@ async fn separated_listeners_gateway_crud_spk_ingest_and_blackbox_mcp_oauth() {
         StatusCode::OK
     );
 
-    // Direct canonical /v1/sessions/search on thelake/query role (legacy /api/thelake proxy removed -> 404)
+    // Direct canonical /v1/sessions/search on thelake/query role
     let from_rfc3339 = (Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
     let to_rfc3339 = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
     let direct_search = client
@@ -831,7 +831,7 @@ async fn separated_listeners_gateway_crud_spk_ingest_and_blackbox_mcp_oauth() {
 
     assert_eq!(
         client
-            .post(format!("{gw_base}/api/thelake/v1/sessions/search"))
+            .post(format!("{gw_base}/api/unsupported-route"))
             .bearer_auth(&owner_jwt)
             .json(&json!({ "from": from_rfc3339, "to": to_rfc3339, "limit": 10 }))
             .send()

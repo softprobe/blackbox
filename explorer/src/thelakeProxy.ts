@@ -1,7 +1,7 @@
 /**
  * Forward Explorer browser calls to thelake after Softprobe assertion auth.
  *
- * Browser / agents:  /api/thelake/v1/...  + Authorization Bearer (session JWT | workspace API key | smoke)
+ * Browser and agents call the canonical telemetry paths with a bearer credential.
  * Gateway mints X-Softprobe-Assertion and proxies to thelake.
  * Gateway:  injects X-Softprobe-Assertion (workspace_id)
  * Here:     verify assertion → forward to THELAKE_URL with the same assertion header
@@ -23,15 +23,8 @@ export type ThelakeProxyEnv = {
 type JsonFn = (body: unknown, status?: number) => Response;
 type ErrorFn = (message: string, status?: number) => Response;
 
-const PREFIX = "/api/thelake";
-
 export function isThelakeProxyPath(pathname: string): boolean {
-  return (
-    pathname === PREFIX ||
-    pathname.startsWith(`${PREFIX}/`) ||
-    pathname.startsWith("/v1/") ||
-    TEMPO_PATH_RE.test(pathname)
-  );
+  return isAllowedUpstreamPath(pathname);
 }
 
 const TEMPO_PATH_RE =
@@ -416,15 +409,10 @@ function buildFixtureTempoTrace(traceId: string, v2: boolean) {
   return v2 ? { trace: { resourceSpans } } : { batches: resourceSpans };
 }
 
-/** Canonical thelake is /v1/* and Tempo /api/{search,traces,v2/traces}/*; keep legacy /api/thelake/* prefix mapping. */
+/** Forward canonical telemetry and Tempo API paths. */
 export function thelakeUpstreamPath(pathname: string): string | null {
   if (!isThelakeProxyPath(pathname)) return null;
-  let rest = pathname;
-  if (pathname === PREFIX || pathname.startsWith(`${PREFIX}/`)) {
-    rest = pathname.slice(PREFIX.length);
-    if (!rest || rest === "/") return null;
-  }
-  const path = (rest.startsWith("/") ? rest : `/${rest}`).replace(/^\/v1\/llm(?=\/|$)/, "/v1");
+  const path = pathname.replace(/^\/v1\/llm(?=\/|$)/, "/v1");
   return isAllowedUpstreamPath(path) ? path : null;
 }
 
@@ -454,7 +442,7 @@ export async function forwardThelakeRoute(
   const url = new URL(request.url);
   const upstreamPath = thelakeUpstreamPath(url.pathname);
   if (!upstreamPath) {
-    return helpers.error("thelake proxy path must be /api/thelake/v1/... or /api/thelake/api/...", 404);
+    return helpers.error("Expected a telemetry or Tempo API path", 404);
   }
   const secret = env.ASSERTION_HMAC_SECRET || DEV_ASSERTION_SECRET;
   const assertion = request.headers.get(ASSERTION_HEADER) ?? "";
@@ -535,7 +523,8 @@ export async function forwardThelakeRoute(
     return helpers.json({});
   }
 
-  const base = (env.THELAKE_URL ?? "https://thelake.softprobe.ai").replace(/\/$/, "");
+  const base = env.THELAKE_URL?.trim().replace(/\/$/, "");
+  if (!base) return helpers.error("THELAKE_URL is not configured", 503);
   const target = `${base}${upstreamPath}${url.search}`;
 
   const headers = new Headers();

@@ -1,6 +1,7 @@
 use crate::auth::{ArexAuthMode, BoundWorkspace};
 use crate::crypto::is_workspace_uuid as is_valid_workspace_uuid;
 use crate::gateway::admin_api_routes;
+use crate::gateway::config::otlp_origin_for_app;
 use crate::gateway::middleware::{
     resolve_mcp_caller_workspace_auth, GatewayAppState, McpWorkspaceOverride,
 };
@@ -1921,7 +1922,7 @@ pub async fn execute_mcp_tool(
             out.insert("envVar".to_string(), json!("INGESTION_KEY"));
             out.insert(
                 "otlpEndpoint".to_string(),
-                json!(format!("{origin}/v1/traces")),
+                json!(format!("{}/v1/traces", otlp_origin_for_app(origin))),
             );
             out.insert("explorerUrl".to_string(), json!(origin));
             (true, Value::Object(out))

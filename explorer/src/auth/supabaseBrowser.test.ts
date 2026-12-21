@@ -59,7 +59,7 @@ describe("supabaseBrowser auth", () => {
     import.meta.env.VITE_SUPABASE_URL = "https://example.supabase.co";
     import.meta.env.VITE_SUPABASE_ANON_KEY = "anon-test-key";
     vi.stubGlobal("window", {
-      location: { origin: "https://explorer.softprobe.ai" },
+      location: { origin: "https://blackbox.softprobe.ai" },
     });
     vi.stubGlobal("sessionStorage", {
       getItem: (key: string) => sessionStore.get(key) ?? null,
@@ -194,7 +194,7 @@ describe("supabaseBrowser auth", () => {
     });
     expect(signInWithOAuth).toHaveBeenCalledWith({
       provider: "google",
-      options: { redirectTo: "https://explorer.softprobe.ai/auth/callback" },
+      options: { redirectTo: "https://blackbox.softprobe.ai/auth/callback" },
     });
     expect(sessionStore.get("sp_signup_utm")).toContain("ads");
 
@@ -211,7 +211,7 @@ describe("supabaseBrowser auth", () => {
     });
     const { exchangeAuthCode } = await import("./supabaseBrowser");
     const session = await exchangeAuthCode(
-      "https://explorer.softprobe.ai/auth/callback#access_token=x&type=magiclink",
+      "https://blackbox.softprobe.ai/auth/callback#access_token=x&type=magiclink",
     );
     expect(session?.access_token).toBe("from-hash");
     expect(exchangeCodeForSession).not.toHaveBeenCalled();

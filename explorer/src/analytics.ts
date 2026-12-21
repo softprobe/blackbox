@@ -2,13 +2,13 @@
  * Hosted-production Google Analytics 4 (GA4) instrumentation for Softprobe Explorer.
  *
  * Security & self-hosted boundary:
- * - Strictly gated to `explorer.softprobe.ai` at runtime so localhost, staging,
+ * - Strictly gated to `blackbox.softprobe.ai` at runtime so localhost, staging,
  *   CI E2E runs, and self-hosted / on-prem Blackbox deployments never load
  *   `gtag.js` or transmit any network traffic to Google.
  * - Never sends PII (no emails, workspace names, agent names, or trace data).
  */
 
-export const HOSTED_PRODUCTION_HOSTNAME = "explorer.softprobe.ai";
+export const HOSTED_PRODUCTION_HOSTNAME = "blackbox.softprobe.ai";
 export const DEFAULT_GA_MEASUREMENT_ID = "G-39VEE700YL";
 
 const GTAG_SCRIPT_ATTR = "data-softprobe-ga4";
@@ -86,7 +86,7 @@ export function normalizeMeasurementId(raw: string | undefined): string | null {
 }
 
 /**
- * Returns the active GA4 Measurement ID only on hosted production (`explorer.softprobe.ai`).
+ * Returns the active GA4 Measurement ID only on hosted production (`blackbox.softprobe.ai`).
  * Returns `null` on localhost, staging, CI, and self-hosted/on-prem hosts.
  */
 export function resolveAnalyticsMeasurementId(env: AnalyticsEnv = {}): string | null {

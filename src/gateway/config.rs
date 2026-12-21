@@ -16,6 +16,14 @@ pub const FIXTURE_USER_UUID: &str = "11111111-1111-4111-8111-111111111111";
 pub const FIXTURE_WORKSPACE_UUID: &str = "22222222-2222-4222-8222-222222222222";
 pub const FIXTURE_BEARER_TOKEN: &str = "explorer-dev-fixture-token";
 
+pub(crate) fn otlp_origin_for_app(app_origin: &str) -> &str {
+    match app_origin.trim_end_matches('/') {
+        "https://blackbox.softprobe.ai" => "https://blackbox-ingest.softprobe.ai",
+        "https://blackbox-staging.softprobe.ai" => "https://blackbox-ingest-staging.softprobe.ai",
+        origin => origin,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InviteEmailProvider {

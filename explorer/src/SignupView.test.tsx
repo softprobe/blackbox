@@ -6,7 +6,7 @@ import { SignupView } from "./SignupView";
 describe("SignupView", () => {
   beforeEach(() => {
     vi.stubGlobal("window", {
-      location: { origin: "https://explorer.softprobe.ai", search: "" },
+      location: { origin: "https://blackbox.softprobe.ai", search: "" },
     });
   });
 

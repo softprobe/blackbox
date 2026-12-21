@@ -165,7 +165,6 @@ describe("Blackbox Agent setup contract", () => {
     expect(prompt.toLowerCase()).not.toContain("website origin");
     expect(prompt).not.toContain("window.location.origin");
     expect(prompt).toContain("https://blackbox-ingest.softprobe.ai/v1/traces");
-    expect(prompt).not.toContain("/api/thelake");
     expect(prompt).toContain("HTTP route allowlist");
     expect(prompt).toContain("prompt, completion, and tool input/output content");
     expect(prompt).toContain("get_session_spans");
@@ -221,7 +220,6 @@ describe("Blackbox Agent setup contract", () => {
     expect(prompt).toContain(`- **OTLP HTTP Base URL**: \`https://blackbox-ingest-staging.softprobe.ai\``);
     expect(prompt).toContain("https://blackbox-ingest-staging.softprobe.ai/v1/traces");
     expect(prompt).toContain("https://blackbox-staging.softprobe.ai/mcp");
-    expect(prompt).not.toContain("/api/thelake");
     expect(prompt).not.toContain("https://blackbox.softprobe.ai/");
   });
 
@@ -241,7 +239,6 @@ describe("Blackbox Agent setup contract", () => {
         ingestionKey: "spk_staging_key",
       });
       expect(prompt).toContain(`https://blackbox-ingest-staging.softprobe.ai/v1/traces`);
-      expect(prompt).not.toContain("/api/thelake");
       expect(prompt).toContain(STAGING_BLACKBOX_MCP_URL);
       const mcpCardHtml = renderToStaticMarkup(
         createElement(McpSetupCard, { idPrefix: "settings" }),
@@ -565,7 +562,6 @@ extensions:
     expect(path1Prompt).toContain('kind: "blackbox"');
     expect(path1Prompt).toContain(`endpoint: "https://blackbox-ingest-staging.softprobe.ai"`);
     expect(path1Prompt).toContain(`https://blackbox-ingest-staging.softprobe.ai/v1/traces`);
-    expect(path1Prompt).not.toContain("/api/thelake");
     expect(path1Prompt).toContain("softprobeApiKey: process.env.SOFTPROBE_API_KEY");
     expect(path1Prompt).toContain("INGESTION_KEY");
     expect(path1Prompt).toContain('mode: "proxy"');
