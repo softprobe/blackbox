@@ -10,8 +10,8 @@ publish = false
 
 [dependencies]
 mimalloc = "0.1"
-# Gate 2 approved thelake commit SHA: ee38ad9deba563c9f820095e2476760c9edb7101
-# Flip to `git = "https://github.com/softprobe/thelake.git", rev = "ee38ad9deba563c9f820095e2476760c9edb7101"`
+# Gate 2 approved thelake commit SHA: 315a6afae9042b5be3bd9ba3e2b86677b48ed76c
+# Flip to `git = "https://github.com/softprobe/thelake.git", rev = "315a6afae9042b5be3bd9ba3e2b86677b48ed76c"`
 # once thelake PR #233 is pushed/merged.
 softprobe_runtime = { package = "thelake", path = "../wt-v1-thelake" }
 # Caret range so resolution stays on the newest DuckDB crate compatible with
