@@ -329,7 +329,7 @@ pub fn infer_semantic_actions_from_spans(
                         ],
                     )
                     .or_else(|| {
-                        span.get("service_name")
+                        span.get("app_id")
                             .and_then(Value::as_str)
                             .filter(|name| name.contains('.'))
                             .map(str::to_owned)
@@ -521,6 +521,23 @@ pub fn format_semantic_actions_timeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_bundle_matches_across_session_detail_queries() {
+        for mut span in [
+            json!({"app_id": "com.example.invite"}),
+            json!({"app_id": "com.example.invite", "service_name": "com.example.invite"}),
+        ] {
+            span["attributes"] = json!({
+                "sp.ui.action.platform": "android",
+                "sp.ui.action.kind": "tap"
+            });
+            let actions = infer_semantic_actions_from_spans(&[span], 50, false);
+            assert_eq!(actions[0]["bundleId"], "com.example.invite");
+            let text = format_semantic_actions_timeline("mobile", &actions, &HashMap::new());
+            assert!(text.contains("Bundle: com.example.invite"));
+        }
+    }
 
     #[test]
     fn extracts_ui_actions_and_folds_browser_http_calls() {

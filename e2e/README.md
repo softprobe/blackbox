@@ -12,6 +12,8 @@ All three modes use `AUTH_MODE=local` and local Parquet storage. The harness sta
 
 The workspace invitation browser test runs the packaged Explorer with a disposable PostgreSQL database and test Supabase and EmailEngine endpoints. It checks the message received by the relay, follows the delivered link, verifies persisted membership, and confirms that inviting an existing member sends no additional email. Run it with `make e2e` or select `e2e/test_workspace_invitation.py` in pytest. The `gateway_and_blackbox_mcp` Rust integration test covers the invitation API through `make test`.
 
+The mobile MCP test in `e2e/test_mcp_queries.py` submits synthetic Android actions for both host and in-app capture. It checks the bundle ID, masked input and linked HTTP calls in the persisted timeline. Both session queries return the app identity in `app_id`, including queries with an explicit time range.
+
 The SQLite lane verifies the local single-workspace contract and the on-disk catalog. The PostgreSQL lanes provision a second workspace through the storage control API. They check that workspace storage is physically separate or shared as configured, and that trace and session queries return only the caller's own spans even when both workspaces write the same identifiers. The PostgreSQL isolated lane uses the metadata schema `telemetry` to cover the same name appearing inside telemetry attribute keys.
 
 ## Build contract
