@@ -329,9 +329,10 @@ pub fn infer_semantic_actions_from_spans(
                         ],
                     )
                     .or_else(|| {
-                        span.get("service_name")
-                            .and_then(Value::as_str)
-                            .filter(|name| name.contains('.'))
+                        ["service_name", "app_id"]
+                            .iter()
+                            .filter_map(|key| span.get(*key)?.as_str())
+                            .find(|name| name.contains('.'))
                             .map(str::to_owned)
                     }) {
                         obj.entry("bundleId").or_insert(json!(bundle));
@@ -521,6 +522,46 @@ pub fn format_semantic_actions_timeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_bundle_survives_both_session_query_shapes() {
+        for field in ["service_name", "app_id"] {
+            let span = json!({
+                (field): "com.example.invite",
+                "attributes": {
+                    "sp.ui.action.platform": "android",
+                    "sp.ui.action.kind": "tap"
+                }
+            });
+            let actions = infer_semantic_actions_from_spans(&[span], 50, false);
+            assert_eq!(actions[0]["bundleId"], "com.example.invite", "{field}");
+            let text = format_semantic_actions_timeline("mobile", &actions, &HashMap::new());
+            assert!(text.contains("Bundle: com.example.invite"), "{field}");
+        }
+    }
+
+    #[test]
+    fn mobile_bundle_prefers_explicit_attributes_and_ignores_plain_names() {
+        let mut span = json!({
+            "service_name": "client",
+            "app_id": "com.example.invite",
+            "attributes": {
+                "sp.ui.action.platform": "android",
+                "sp.ui.action.kind": "tap",
+                "android.app.package": "com.example.override"
+            }
+        });
+        let bundle = |span: Value| {
+            infer_semantic_actions_from_spans(&[span], 50, false)[0]
+                .get("bundleId")
+                .cloned()
+        };
+        assert_eq!(bundle(span.clone()), Some(json!("com.example.override")));
+        span["attributes"]["android.app.package"] = Value::Null;
+        assert_eq!(bundle(span.clone()), Some(json!("com.example.invite")));
+        span["app_id"] = json!("client");
+        assert_eq!(bundle(span), None);
+    }
 
     #[test]
     fn extracts_ui_actions_and_folds_browser_http_calls() {
