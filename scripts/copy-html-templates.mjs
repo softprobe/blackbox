@@ -8,7 +8,7 @@ const destination = path.join(root, 'dist', 'templates');
 
 await mkdir(destination, { recursive: true });
 await Promise.all(
-  ['watch.html', 'run-viewer.html'].map((filename) =>
+  ['watch.html', 'run-viewer.html', 'favicon.svg'].map((filename) =>
     copyFile(path.join(source, filename), path.join(destination, filename)),
   ),
 );

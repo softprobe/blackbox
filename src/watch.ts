@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { Page } from 'playwright';
 import { z } from 'zod';
 import type { AgentPlan, SourceFile } from './agent-plan.js';
+import { withFavicon } from './favicon.js';
 import { type Config, FlowError } from './model.js';
 
 const commandSchema = z.discriminatedUnion('type', [
@@ -503,6 +504,6 @@ Recent failure: ${JSON.stringify(recent)}`,
   private async html() {
     const title = JSON.stringify(this.redact(this.title)).replace(/</g, '\\u003c');
     const template = await readFile(new URL('./templates/watch.html', import.meta.url), 'utf8');
-    return template.replace('__UWRIGHT_TITLE_JSON__', title);
+    return withFavicon(template.replace('__UWRIGHT_TITLE_JSON__', title));
   }
 }
