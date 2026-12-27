@@ -21,12 +21,16 @@ try {
   run(process.execPath, [cli, 'validate'], root);
   run(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
-    import { createAgentPlanner, runFlow, runPlaywrightFlow, watchAgentPlan } from 'uwright';
-    import { generate } from 'uwright/examples/codex-author.mjs';
+    import { createAgentPlanner, createVerifiedPlanner, runFlow, runPlaywrightFlow, watchAgentPlan } from 'uwright';
+    import { author, generate } from 'uwright/examples/codex-author.mjs';
     const onSave = createAgentPlanner(generate);
     const flow = 'uwright/flows/flight-search.flow.md';
     const viewer = await watchAgentPlan({ flow, onSave });
     await viewer.close();
+    const unexpected = () => assert.fail('Opening Watch must not trigger observations or verification');
+    const verifyOnSave = createVerifiedPlanner({ author, tools: { page: 'Read a page' }, observe: unexpected, verify: unexpected });
+    const verified = await watchAgentPlan({ flow, onSave: verifyOnSave });
+    await verified.close();
     const start = () => assert.fail('Invalid modes and bindings must fail before startup');
     await assert.rejects(runFlow({ flow, start, mode: 'typo' }), { code: 'UNSUPPORTED_MODE' });
     await assert.rejects(runPlaywrightFlow({ flow, start, steps: {} }), { code: 'INVALID_BINDING' });

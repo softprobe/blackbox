@@ -379,7 +379,7 @@
         const notice = problem ? s.message + "\n\n" + retry : s.message;
         $("#empty-plan").classList.toggle("problem", problem);
         $("#empty-plan").textContent = planning ? notice : "Preparing your test plan…";
-        $("#edit-hint").textContent = problem ? retry : "Edit the source of your test. Changes apply on the next run.";
+        $("#edit-hint").textContent = problem ? retry : planning || s.verified ? s.message : "Edit the source of your test. Changes apply on the next run.";
         if (s.generated === null) {
           $("#code-wait").classList.toggle("problem", problem);
           $("#code-wait").textContent = notice;
@@ -389,7 +389,7 @@
         $("#status").textContent =
           planning || (s.status === "starting"
             ? s.ready
-              ? "Ready"
+              ? s.verified ? "Verified" : "Ready"
               : "Preparing"
             : s.status);
         $("#status").className = "badge " + (problem ? "failed" : s.status);

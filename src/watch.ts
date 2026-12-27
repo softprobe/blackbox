@@ -73,6 +73,7 @@ export class Watch {
     logs: string[];
     report?: string;
     generated?: string | null;
+    verified?: boolean;
     planning?: 'waiting' | 'preparing' | 'failed';
     evidenceFile?: string;
   } = { status: 'starting', current: '', items: [], plan: [], ready: false, message: '', logs: [] };
@@ -123,11 +124,14 @@ export class Watch {
     };
     this.plan(items, false);
   }
-  review(plan: AgentPlan, files: SourceFile[]) {
+  review(plan: AgentPlan, files: SourceFile[], verified = false) {
     this.code = this.json({ plan, files });
     this.state.generated = hash(JSON.stringify(plan));
     this.state.planning = undefined;
-    this.state.message = 'Review the generated code, then start the test.';
+    this.state.verified = verified;
+    this.state.message = verified
+      ? 'Every item passed verification. Review the code before starting a new run.'
+      : 'Review the generated code, then start the test.';
     this.plan(plan.items.map(({ id, text, section, kind }) => ({ id, text, section, kind })));
   }
   evidence(file: string) {

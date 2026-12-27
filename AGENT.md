@@ -185,3 +185,35 @@ Return an object with these fields.
 - `bindings` contains one `{ id, use, args? }` per item in the exact order of `spec.items`. Copy each ID verbatim. Supply JSON arguments only when needed.
 
 Uwright checks the IDs, exports, dependencies and saved source without importing the driver. Each accepted result creates a fresh pair of files in the project root, `uwright-<uuid>.mjs` and `uwright-<uuid>.plan.json`. Reopen the latter with `npx uwright watch <path>`. Keep secrets in the environment. Treat generated code and all of its imports as executable with your permissions.
+
+### Explore and verify on save
+
+Use `createVerifiedPlanner` only if you have a trusted observer and an isolated runner for unreviewed code. The original `createAgentPlanner` still generates code for manual review without executing it. Native AI Watch is unchanged.
+
+```js
+import { createVerifiedPlanner, watchAgentPlan } from 'uwright'
+import { author } from 'uwright/examples/codex-author.mjs'
+import { observe, verify } from './test-environment.mjs'
+
+const viewer = await watchAgentPlan({
+  flow: process.argv[2],
+  onSave: createVerifiedPlanner({
+    author,
+    tools: {
+      page: 'Inspect the controls on a test page. Supply a relative path.',
+      dependencies: 'Find backend dependencies for a UI operation. Supply its name.',
+    },
+    observe,
+    verify,
+  }),
+})
+console.log(viewer.url)
+```
+
+Your test environment defines the available tools and enforces their scope. A tool name and description tell the agent what it can ask for. The agent supplies a string `input`. The host's `observe({kind, input})` checks the request and returns approved JSON data. Restrict navigation, credentials and side effects at the host boundary. Never treat tool inputs as shell commands or arbitrary URLs.
+
+The agent must request at least one observation. On each turn, `author` receives `spec`, `tools`, `observations`, `attempt`, `remainingObservations` and the previous failed draft and result when available. Return `{requests: [{kind, input}]}` for one or more observations, or return a complete `{driver, source, bindings}` draft. Throw to stop. The packaged Codex author uses structured replies in a temporary directory. Each call shares the Markdown, inherited contexts, skills, tool descriptions and observation history with Codex. Repairs also share the preceding code and run evidence. Only supply information approved for your agent.
+
+Before using this mode, implement `verify({root, planFile, plan, attempt})` for your environment. Saving Markdown authorizes this callback to run fresh, unreviewed code. Execute in a disposable environment with restricted files, network and credentials. Copy the validated inputs at the same relative paths. Return the individual `results[0]` from `uwright agent run <planFile>` for this attempt, including on test failure. Supply optional `diagnostics` as text. Set `repairable: false` for product failures, unsafe retries and environment failures, including assertions thrown inside a Markdown action. Throw if the runner failed to execute. Do not accept a verdict supplied by generated code. The host is responsible for isolation and trustworthy evidence. Keep each attempt’s artifacts and check important business outcomes independently of the generated assertions.
+
+The default budget is six observations and three candidate runs per save. Set `maxObservations` and `maxAttempts` to change it. By default, an action failure can prompt a repair. Each valid candidate has unique files. Failed attempts stay available for inspection. Failed expected outcomes stop verification. Missing items, stale results, incomplete evidence and changed inputs cannot produce a verified plan. **Verified** means that this exact plan passed every item in the isolated run. **Start test** still runs reviewed code on your host. Inspect the generated code and imports before starting. If you wrap the planner in an `onSave` handler, pass the original input object through to preserve the verification result for that save.

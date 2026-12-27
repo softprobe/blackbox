@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
+import type { SaveInput } from './agent-author.js';
 import { type AgentPlan, agentSpec, digest, redactor, relative, type SourceFile, validatePlan } from './agent-plan.js';
 import { runPlan } from './agent-run.js';
+import { verifiedPlans } from './agent-verify.js';
 import { FlowError, type Workspace } from './model.js';
 import { Watch } from './watch.js';
 import { loadWorkspace } from './workspace.js';
@@ -75,10 +77,13 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
     return { ws, items };
   };
 
-  async function validate(file: string) {
+  async function validate(file: string, verifiedHash?: string) {
     const { ws } = await refresh();
-    reviewed = await load(ws, file, flow);
-    watch.review(reviewed.plan, reviewed.files);
+    const next = await load(ws, file, flow);
+    if (verifiedHash && digest(JSON.stringify(next.plan)) !== verifiedHash)
+      throw new FlowError('STALE_PLAN', 'The plan changed after verification.');
+    reviewed = next;
+    watch.review(reviewed.plan, reviewed.files, !!verifiedHash);
   }
 
   async function loadPlan(file: string) {
@@ -98,15 +103,16 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
     const { items } = await refresh();
     if (!options.onSave) return watch.waiting('waiting', waiting, items);
     watch.waiting('preparing', 'Preparing your test plan…', items);
-    const file = await options.onSave({
+    const input: SaveInput = {
       root,
       flow,
       content,
       items,
       log: (text) => watch.log(text),
       action: (detail, id) => watch.action(detail, id),
-    });
-    if (file) await validate(file);
+    };
+    const file = await options.onSave(input);
+    if (file) await validate(file, verifiedPlans.get(input));
     else if (!reviewed) watch.waiting('waiting', waiting, items);
   });
 

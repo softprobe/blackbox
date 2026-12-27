@@ -5,6 +5,7 @@ import { FlowError } from './model.js';
 import { loadWorkspace, parseDocument, validateDocument } from './workspace.js';
 
 export { type AgentGenerator, createAgentPlanner } from './agent-author.js';
+export { createVerifiedPlanner, type VerifiedPlannerOptions } from './agent-verify.js';
 export type { AgentWatchOptions } from './agent-watch.js';
 export type { FlowContext, FlowLifecycle, FlowStep, StartFlow } from './lifecycle.js';
 export { FlowError } from './model.js';
