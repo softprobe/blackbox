@@ -8,7 +8,7 @@ import { loadWorkspace } from './workspace.js';
 export const agentHelp = `uwright agent <command>
   drivers
   spec <flow>
-  plan <flow> --driver playwright|e2e|maestro --module <file> --bindings <json> --out <new.plan.json>
+  plan <flow> --driver playwright|e2e|maestro --module <file> [--injection <file.injection.ts>] --bindings <json> --out <new.plan.json>
   validate <plan...>
   diff <plan> [previous-plan]
   run <trusted-plan...>
@@ -38,6 +38,7 @@ async function drivers() {
       driver: 'maestro',
       installed,
       module: 'native YAML',
+      injection: 'Optional .injection.ts file. Paired plans require a withMaestro host.',
       binding: { commands: 1 },
       requires: 'Maestro CLI with --test-output-dir and a device or web browser',
       evidence: 'commands.json',
@@ -55,6 +56,7 @@ async function agentCommand(ws: Workspace, args: string[]) {
         ? {
             driver: { type: 'string' },
             module: { type: 'string' },
+            injection: { type: 'string' },
             bindings: { type: 'string' },
             out: { type: 'string' },
           }
@@ -81,9 +83,16 @@ async function agentCommand(ws: Workspace, args: string[]) {
     return result;
   }
   if (command === 'plan') {
-    const { driver, module, bindings, out } = values;
+    const { driver, module, injection, bindings, out } = values;
     if (typeof module === 'string' && typeof bindings === 'string' && typeof out === 'string')
-      return createPlan(ws, { flow: file, driver: driverSchema.parse(driver), module, bindings, out });
+      return createPlan(ws, {
+        flow: file,
+        driver: driverSchema.parse(driver),
+        module,
+        injection: typeof injection === 'string' ? injection : undefined,
+        bindings,
+        out,
+      });
   }
   throw new FlowError('CONFIG_ERROR', agentHelp);
 }

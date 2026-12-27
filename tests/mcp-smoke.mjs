@@ -116,6 +116,16 @@ try {
   assert.match(second.items[1].error, /missing observation/);
   assert.notEqual(second.evidenceFile, first.evidenceFile);
 
+  const mobile = {flow, module: 'inspection.yaml', injection: 'inspection.injection.ts', bindings, driver: 'maestro', out: 'mobile.plan.json'};
+  await writeFile(path.join(dir, mobile.module), 'appId: test.app\n---\n- launchApp\n- assertVisible: Inspection ready');
+  await writeFile(path.join(dir, mobile.injection), 'export function handle(): number { return 200; }');
+  await writeFile(path.join(dir, bindings), '[{"commands":1},{"commands":1}]');
+  assert.equal((await agent('plan', mobile)).plan.injection, mobile.injection);
+  assert.ok((await agent('validate', {plans: [mobile.out]})).valid);
+  assert.match((await agent('run', {plans: [mobile.out]}, true)).results[0].error, /requires a withMaestro host/);
+  await rm(path.join(dir, mobile.injection));
+  assert.equal((await agent('diff', {plan: mobile.out})).changes[0].after, null);
+
   process.stdout.write(`MCP connected, validated, and exercised ${names.length} tools.\n`);
 } finally {
   if (connected) await client.close();

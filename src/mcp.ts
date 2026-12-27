@@ -113,10 +113,29 @@ export async function startMcp() {
     {
       description:
         'Bind ordered JSON entries to a native module and write a new .plan.json file. Does not execute handlers.',
-      inputSchema: { flow: file, driver: driverSchema, module: file, bindings: file, out: file },
+      inputSchema: {
+        flow: file,
+        driver: driverSchema,
+        module: file,
+        injection: file.optional(),
+        bindings: file,
+        out: file,
+      },
     },
-    ({ flow, driver, module, bindings, out }) =>
-      agent('plan', flow, '--driver', driver, '--module', module, '--bindings', bindings, '--out', out),
+    ({ flow, driver, module, injection, bindings, out }) =>
+      agent(
+        'plan',
+        flow,
+        '--driver',
+        driver,
+        '--module',
+        module,
+        ...(injection !== undefined ? ['--injection', injection] : []),
+        '--bindings',
+        bindings,
+        '--out',
+        out,
+      ),
   );
   server.registerTool(
     'uwright_agent_validate',

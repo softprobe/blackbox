@@ -287,6 +287,7 @@
                   <div class="code-modes" role="group" aria-label="Review">
                     <button id="code-overview" aria-pressed="true">Test plan</button>
                     <button id="code-driver" aria-pressed="false">Driver</button>
+                    <button id="code-injection" aria-pressed="false" hidden>Arex injection TS</button>
                     <button id="code-json" aria-pressed="false">Plan JSON</button>
                   </div>
                   <button id="code-start" class="text-button" hidden>View start hook ↗</button>
@@ -663,13 +664,17 @@
           button.setAttribute("aria-pressed", String(button === active));
         $("#code-view").hidden = active === $("#code-overview");
         $("#code-plan").hidden = !$("#code-view").hidden;
-        file.hidden = active !== $("#code-driver");
+        file.hidden = review.plan.driver === "maestro" || active !== $("#code-driver");
       }
       file.onchange = () => showSource(review.files.find((f) => f.path === file.value).content);
       $("#code-overview").onclick = () => mode($("#code-overview"));
       $("#code-driver").onclick = () => {
         mode($("#code-driver"));
         file.onchange();
+      };
+      $("#code-injection").onclick = () => {
+        mode($("#code-injection"));
+        showSource(review.files.find(entry => entry.path === review.plan.injection).content);
       };
       $("#code-json").onclick = () => {
         mode($("#code-json"));
@@ -689,16 +694,7 @@
         showSource(entry.content, declaration(name) || name);
         source.focus({ preventScroll: true });
       }
-      $("#code-start").onclick = () => {
-        if (review.plan.driver !== "maestro") return jump("start");
-        mode($("#code-start"));
-        const value = review.files[0].injections;
-        try {
-          showSource(JSON.stringify(JSON.parse(value), null, 2));
-        } catch {
-          showSource(String(value));
-        }
-      };
+      $("#code-start").onclick = () => jump("start");
       function bindingRow({ text, binding }, i) {
         const item = element("li", "");
         const top = element("div", "", "binding-top");
@@ -741,8 +737,8 @@
           const { plan, files } = data;
           const maestro = plan.driver === "maestro";
           $("#code-driver").textContent = maestro ? "Maestro YAML" : (plan.driver === "playwright" ? "Playwright" : plan.driver) + " driver";
-          $("#code-start").textContent = maestro ? "View injections" : "View start hook";
-          $("#code-start").hidden = maestro ? files[0].injections === undefined : !declaration("start");
+          $("#code-start").hidden = maestro || !declaration("start");
+          $("#code-injection").hidden = !plan.injection;
           file.replaceChildren(...files.map((f) => new Option(f.path, f.path)));
           file.value = plan.module;
           $("#code-plan").replaceChildren(...plan.items.map(bindingRow));

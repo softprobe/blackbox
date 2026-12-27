@@ -70,7 +70,7 @@ export async function runPlan(
   plan: AgentPlan,
   watch?: Watch,
   revision = '',
-  mobile: MaestroOptions = {},
+  mobile: MaestroOptions & { planFile?: string } = {},
 ) {
   const { root, config } = ws;
   const redact = redactor(ws);

@@ -220,7 +220,9 @@ The default budget is six observations and three candidate runs per save. Set `m
 
 ### Verify and replay Maestro plans
 
-Use the optional Codex `authorMaestro` callback or your own author. It requests observations from the same scoped host tools and returns `{driver: 'maestro', source, bindings}`. Supply one complete native YAML flow as `source`. Each binding has the Markdown `id` and a positive integer `commands` count. Assign every top-level command in order. Each expected outcome must include a required native assertion. The agent can declare requested test injections in `header.env.AREX` as a quoted JSON string. The host interprets and authorizes this data.
+Use the optional Codex `authorMaestro` callback or your own author. It requests observations from the same scoped host tools and returns `{driver: 'maestro', source, bindings}`. Supply one complete native YAML flow as `source`. Each binding has the Markdown `id` and a positive integer `commands` count. Assign every top-level command in order. Each expected outcome must include a required native assertion. For tests requiring Arex, the coding agent supplies a second field, `injection`, containing the complete TypeScript source for the project’s mobile injection API. Keep the YAML limited to native UI commands. A test without injection omits the field. Existing flows with `env.AREX` must be regenerated with a separate TypeScript file.
+
+Uwright writes `uwright-<uuid>.yaml` and `uwright-<uuid>.injection.ts` alongside the plan. The plan records both paths in `module` and `injection`, plus a content hash for each dependency. To bind existing files, include `--injection test.injection.ts` in `uwright agent plan`, or pass the `injection` path to `uwright_agent_plan`. Use `uwright agent diff` to inspect changes to either file. Regenerate the pair if either changes.
 
 ```js
 import { createVerifiedPlanner, runMaestroPlan, watchAgentPlan } from 'uwright'
@@ -244,10 +246,10 @@ console.log(viewer.url)
 Install Maestro CLI on PATH. Use a dedicated test device and disposable backend. Run the example with `node watch.mjs path/to/test.flow.md <device-id>`. Put the allowed app ID, observation interfaces and injection format in the project context. Every verification attempt and every manual replay gets its own run directory. The host implements the same lifecycle for both.
 
 ```js
-export async function withMaestro({ header, commands, source, device, runDir, signal, frame, log }, run) {
+export async function withMaestro({ header, commands, source, injection, device, runDir, signal, frame, log }, run) {
   // Implement both operations in the trusted application adapter.
-  validateMobilePolicy(header, commands, source, device)
-  const session = await startTestSession({ header, device, runDir, signal, frame, log })
+  validateMobilePolicy(header, commands, source, injection, device)
+  const session = await startTestSession({ header, injection, device, runDir, signal, frame, log })
   try {
     await run()
     await session.verifyReceipts()
@@ -257,8 +259,8 @@ export async function withMaestro({ header, commands, source, device, runDir, si
 }
 ```
 
-For correctable format errors, pass an optional `validateDraft({source, header, commands})` to `createVerifiedPlanner`. This preflight runs only for Maestro, before device access. Throw a concise message safe to send to the coding agent. A rejected draft or invalid command count consumes an attempt. The next turn receives `validation.draft` and `validation.error`. Keep business checks and receipt verification in the execution lifecycle.
+For correctable format errors, pass an optional `validateDraft({source, injection, header, commands})` to `createVerifiedPlanner`. This preflight runs only for Maestro, before device access. Throw a concise message safe to send to the coding agent. A rejected draft or invalid command count consumes an attempt. The next turn receives `validation.draft` and `validation.error`. Keep business checks and receipt verification in the execution lifecycle.
 
-Check the app ID, command allowlist, interpolation, test inputs and requested injections before launching the app. The host receives the exact YAML, parsed header and command array, workspace root and plan. Reject unsafe commands and scripts. Call `run()` once and await it. Throw on any unmet requirement, missing receipt or cleanup failure. Return approved diagnostics to the agent only. Plans with `env.AREX` require a host lifecycle. The CLI cannot run those plans directly.
+Check the app ID, command allowlist, interpolation, test inputs and requested injections before launching the app. Both hooks receive the exact YAML and optional TypeScript as strings, the parsed header and command array. Uwright never imports or executes the injection module. Require the policy when the test depends on injection. Validate it against your approved API and evaluate only in isolation. The execution hook also receives the workspace root and plan. Reject unsafe commands and scripts. Call `run()` once and await it. Throw on any unmet requirement, missing receipt or cleanup failure. Return approved diagnostics to the agent only. Paired plans require a host lifecycle. The CLI cannot run those plans directly.
 
-Review the exact YAML and command counts in **Generated Code**. Select **View injections** to inspect the formatted JSON from `env.AREX`. During replay, the host may send JPEG frames with `frame(buffer)` and status with `log(text)`. **Stop** cancels Maestro. Maestro runs the flow as a single process, so pause and manual browser controls are unavailable. Uwright reads the fresh `commands.json` after that process finishes. Only a successful process, complete required records, matching assertions and successful host verification can pass. Keep native artifacts and device frames private.
+In **Generated Code**, inspect **Maestro YAML** and **Arex injection TS** independently. Each tab shows the original bound file. The TypeScript tab appears only for paired plans. During replay, the host may send JPEG frames with `frame(buffer)` and status with `log(text)`. **Stop** cancels Maestro. Maestro runs the flow as a single process, so pause and manual browser controls are unavailable. Uwright reads the fresh `commands.json` after that process finishes. Only a successful process, complete required records, matching assertions and successful host verification can pass. Keep native artifacts and device frames private.

@@ -14,16 +14,19 @@ import {
 const flow = 'uwright/flows/pump.flow.md';
 const content = '---\nname: Pump\n---\n## Steps\n1. Start the pump.\n## Expected Outcome\n- Status is On.\n';
 const device = 'sim-1955';
+const injection = `import type { Context } from '@test/pump';
+throw new Error('The planner must never import generated TypeScript');
+export function handle(ctx: Context): number { return ctx.attempt === 1 ? 503 : 200; }
+`;
 const draft = (items: { id: string }[], label = 'Start') => ({
   driver: 'maestro' as const,
   source: `appId: test.pump
-env:
-  AREX: '{"delay":1}'
 ---
 - launchApp
 - tapOn: ${label}
 - assertVisible: "On"
 `,
+  injection,
   bindings: items.map(({ id }, i) => ({ id, commands: i ? 1 : 2 })),
 });
 let root: string;
@@ -76,7 +79,10 @@ it('verifies and repairs native YAML, reviews the actual injection, then replays
   const withMaestro: MaestroOptions['withMaestro'] = async (ctx, run) => {
     expect(ctx.device).toBe(device);
     expect(ctx.header.appId).toBe('test.pump');
-    expect(JSON.parse(ctx.header.env!.AREX!)).toEqual({ delay: 1 });
+    expect(ctx.header.env).toBeUndefined();
+    expect(ctx.injection).toBe(injection);
+    expect(ctx.plan.injection).toBe(ctx.plan.module.replace('.yaml', '.injection.ts'));
+    expect(await readFile(path.join(root, ctx.plan.injection!), 'utf8')).toBe(injection);
     expect(ctx.commands).toHaveLength(3);
     expect(ctx.source).toBe(await readFile(path.join(root, ctx.plan.module), 'utf8'));
     expect(ctx.signal.aborted).toBe(false);
@@ -96,7 +102,10 @@ it('verifies and repairs native YAML, reviews the actual injection, then replays
     observe: () => ['Start'],
     author: ({ spec, observations, previous }) => {
       if (!observations.length) return { requests: [{ kind: 'controls', input: '' }] };
-      if (previous) expect(previous.result.items[0]?.error).toContain('Old control absent');
+      if (previous) {
+        expect(previous.result.items[0]?.error).toContain('Old control absent');
+        expect(previous.draft).toMatchObject({ injection });
+      }
       return draft(spec.items, previous ? 'Start' : 'Old');
     },
     verify: ({ planFile }) => runMaestroPlan({ root, planFile, device, withMaestro }),
@@ -109,8 +118,8 @@ it('verifies and repairs native YAML, reviews the actual injection, then replays
     await expect.poll(() => page.locator('#status').textContent(), { timeout: 10000 }).toBe('Verified');
     await page.getByRole('tab', { name: 'Generated Code' }).click();
     await expect.poll(() => page.locator('#code-plan').textContent()).toContain('2 commands');
-    await page.getByRole('button', { name: 'View injections' }).click();
-    expect(JSON.parse((await page.locator('#code-source').textContent())!)).toEqual({ delay: 1 });
+    await page.getByRole('button', { name: 'Arex injection TS' }).click();
+    expect(await page.locator('#code-source').textContent()).toBe(injection);
     await page.getByRole('button', { name: 'Maestro YAML' }).click();
     expect(await page.locator('#code-source').textContent()).toBe(draft([]).source);
     await page.locator('#start').click();
@@ -124,7 +133,7 @@ it('verifies and repairs native YAML, reviews the actual injection, then replays
     await expect.poll(() => page.locator('#status').textContent()).toBe('passed');
     expect(runs.size).toBe(4);
     const payload = await (await fetch(watch.url + 'generated')).json();
-    await writeFile(path.join(root, payload.plan.module), draft([], 'Changed').source);
+    await writeFile(path.join(root, payload.plan.injection), injection + '// changed');
     await page.locator('#rerun').click();
     await expect.poll(() => page.locator('#status').textContent()).toBe('Plan failed');
     expect(runs.size).toBe(4);
@@ -172,7 +181,7 @@ it('requires one authorized run, successful receipts and cleanup for an injected
     await writeFile(path.join(root, ctx.plan.module), draft([], 'Edited').source);
     await execute();
   });
-  expect(stale.error).toContain('changed before launch');
+  expect(stale.error).toContain('changed');
   expect(await readdir(path.dirname(path.join(root, stale.evidenceFile)))).toEqual(['evidence.json']);
 });
 
@@ -204,10 +213,14 @@ it('corrects invalid counts and host policy before any device use', async () => 
       const plan = draft(spec.items, attempt === 2 ? 'Unsafe' : 'Start');
       if (attempt === 1) plan.bindings[0]!.commands = 1;
       if (attempt === 2) expect(validation?.error).toContain('native assertion');
-      if (attempt === 3) expect(validation?.error).toBe('Use observed controls');
+      if (attempt === 3) {
+        expect(validation?.error).toBe('Use observed controls');
+        expect(validation?.draft).toMatchObject({ injection });
+      }
       return plan;
     },
-    validateDraft({ header, commands }) {
+    validateDraft({ header, commands, injection: policy }) {
+      expect(policy).toBe(injection);
       expect(header.appId).toBe('test.pump');
       if (JSON.stringify(commands).includes('Unsafe')) throw new Error('Use observed controls');
     },
@@ -216,4 +229,73 @@ it('corrects invalid counts and host policy before any device use', async () => 
   const file = await planner({ root, flow, content, items: [], log: vi.fn(), action: vi.fn() });
   expect(file).toMatch(/\.plan\.json$/);
   expect(verify).toHaveBeenCalledTimes(1);
+});
+
+it('accepts pure Maestro with no host and rejects embedded or invalid policies', async () => {
+  const save = (policy?: string, header = 'appId: test.pump') =>
+    createAgentPlanner(({ spec }) => {
+      const plan = draft(spec.items);
+      return { ...plan, injection: policy, source: plan.source.replace('appId: test.pump', header) };
+    })({ root, flow, content, items: [], action: vi.fn(), log: vi.fn() });
+  await expect(save(undefined, 'appId: test.pump\nenv:\n  AREX: "{}"')).rejects.toThrow('separate .injection.ts');
+  await expect(save('{"delay":1}')).rejects.toThrow('TypeScript injection module');
+  const planFile = await save();
+  const plan = JSON.parse(await readFile(path.join(root, planFile), 'utf8'));
+  expect(plan.injection).toBeUndefined();
+  expect((await runMaestroPlan({ root, planFile, device })).passed).toBe(true);
+});
+
+it('rejects a changed, removed or swapped policy before entering the host', async () => {
+  const planFile = await create();
+  const file = path.join(root, planFile);
+  const plan = JSON.parse(await readFile(file, 'utf8'));
+  const policy = path.join(root, plan.injection);
+  const withMaestro = vi.fn();
+  const run = () => runMaestroPlan({ root, planFile, device, withMaestro });
+  await rm(policy);
+  await expect(run()).rejects.toThrow('Missing injection file');
+  await writeFile(policy, injection.replace('503', '400'));
+  await expect(run()).rejects.toThrow('changed');
+  await writeFile(path.join(root, 'other.injection.ts'), injection);
+  await writeFile(file, JSON.stringify({ ...plan, injection: 'other.injection.ts' }));
+  await expect(run()).rejects.toThrow('changed');
+  await writeFile(file, JSON.stringify({ ...plan, injection: undefined }));
+  await expect(run()).rejects.toThrow('changed');
+  expect(withMaestro).not.toHaveBeenCalled();
+});
+
+it.each(['module', 'injection'] as const)('rejects a temporary edit to the %s during execution', async (key) => {
+  const planFile = await create();
+  const result = await runMaestroPlan({
+    root,
+    planFile,
+    device,
+    async withMaestro({ plan }, run) {
+      await run();
+      const file = path.join(root, plan[key]!);
+      const original = await readFile(file, 'utf8');
+      await writeFile(file, 'replacement');
+      await writeFile(file, original);
+    },
+  });
+  expect(result.passed).toBe(false);
+  expect(result.error).toContain('changed during execution');
+  expect(JSON.parse(await readFile(path.join(root, result.evidenceFile), 'utf8')).passed).toBe(false);
+});
+
+it('invalidates the reviewed pair if the policy changes during preflight', async () => {
+  const verify = vi.fn();
+  const planner = createVerifiedPlanner({
+    tools: { controls: 'Read permitted controls' },
+    observe: () => ['Start'],
+    author: ({ spec, observations }) =>
+      observations.length ? draft(spec.items) : { requests: [{ kind: 'controls', input: '' }] },
+    async validateDraft() {
+      const file = (await readdir(root)).find((name) => name.endsWith('.injection.ts'))!;
+      await writeFile(path.join(root, file), injection + '// edited');
+    },
+    verify,
+  });
+  await expect(planner({ root, flow, content, items: [], action: vi.fn(), log: vi.fn() })).rejects.toThrow('changed');
+  expect(verify).not.toHaveBeenCalled();
 });

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile, realpath, writeFile } from 'node:fs/promises';
+import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -28,12 +28,13 @@ const planSchema = z.strictObject({
   driver: driverSchema,
   flow: z.string(),
   module: z.string(),
+  injection: z.string().min(1).optional(),
   bindingHash: z.string(),
   dependencies: z.array(z.strictObject({ source: z.string(), hash: z.string() })),
   items: z.array(itemSchema).min(1),
 });
 export type AgentPlan = z.infer<typeof planSchema>;
-export type SourceFile = { path: string; content: string; commandLines?: number[]; injections?: string };
+export type SourceFile = { path: string; content: string; commandLines?: number[] };
 
 export function relative(root: string, file: string) {
   const name = path.relative(root, path.resolve(root, file)).split(path.sep).join('/');
@@ -105,6 +106,11 @@ export function digest(content: string) {
 async function inspectModule(root: string, plan: AgentPlan, review = false, files?: SourceFile[]) {
   if (plan.driver !== 'maestro' && !/\.m?[jt]s$/.test(plan.module))
     throw new FlowError('INVALID_BINDING', 'Use a JavaScript or TypeScript ES module');
+  if (
+    plan.injection &&
+    (plan.driver !== 'maestro' || !plan.injection.endsWith('.injection.ts') || plan.module === plan.injection)
+  )
+    throw new FlowError('INVALID_BINDING', 'Use a separate .injection.ts file with Maestro.');
   const visited = new Set<string>();
   await init;
   async function inspect(name: string) {
@@ -114,8 +120,23 @@ async function inspectModule(root: string, plan: AgentPlan, review = false, file
     plan.dependencies.push({ source: name, hash: digest(source) });
     if (name === plan.module && plan.driver === 'maestro') {
       if (!review) {
-        const { header, lines } = validateMaestro(source, plan.items);
-        files?.push({ path: name, content: source, commandLines: lines, injections: header.env?.AREX });
+        const { lines } = validateMaestro(source, plan.items);
+        files?.push({ path: name, content: source, commandLines: lines });
+      }
+      return;
+    }
+    if (name === plan.injection) {
+      if (!review) {
+        try {
+          const [, exports] = parse(stripTypeScriptTypes(source), name);
+          if (!exports.length) throw new Error();
+        } catch {
+          throw new FlowError(
+            'INVALID_BINDING',
+            'Supply a TypeScript injection module with exports matching the project API.',
+          );
+        }
+        files?.push({ path: name, content: source });
       }
       return;
     }
@@ -137,7 +158,15 @@ async function inspectModule(root: string, plan: AgentPlan, review = false, file
     }
   }
   await inspect(plan.module);
-  if (plan.driver !== 'maestro') {
+  if (plan.injection) {
+    try {
+      await inspect(plan.injection);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if (!review) throw new FlowError('STALE_PLAN', 'Missing injection file: ' + plan.injection);
+    }
+  }
+  if (plan.driver !== 'maestro' || plan.injection) {
     for (const name of ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock']) {
       try {
         const source = await readFile(await localFile(root, name), 'utf8');
@@ -149,8 +178,8 @@ async function inspectModule(root: string, plan: AgentPlan, review = false, file
   }
 }
 
-function bindingHash(driver: AgentPlan['driver'], module: string, bindings: unknown) {
-  return digest(JSON.stringify({ driver, module, bindings }));
+function bindingHash(driver: AgentPlan['driver'], module: string, bindings: unknown, injection?: string) {
+  return digest(JSON.stringify({ driver, module, bindings, injection }));
 }
 
 async function compile(
@@ -159,6 +188,7 @@ async function compile(
   file: string,
   module: string,
   bindings: unknown,
+  injection?: string,
   files?: SourceFile[],
 ) {
   const spec = agentSpec(ws, file);
@@ -168,12 +198,14 @@ async function compile(
       'INVALID_BINDING',
       `${spec.flow}: need ${spec.items.length} bindings, received ${slots.length}`,
     );
+  const policy = injection === undefined ? undefined : relative(ws.root, injection);
   const plan = planSchema.parse({
     version: 1,
     driver,
     flow: spec.flow,
     module: relative(ws.root, module),
-    bindingHash: bindingHash(driver, relative(ws.root, module), slots),
+    ...(policy ? { injection: policy } : {}),
+    bindingHash: bindingHash(driver, relative(ws.root, module), slots, policy),
     dependencies: spec.dependencies,
     items: spec.items.map((item, i) => ({ ...item, binding: slots[i] })),
   });
@@ -187,12 +219,13 @@ export async function createPlan(
     driver: AgentPlan['driver'];
     flow: string;
     module: string;
+    injection?: string;
     bindings: string | z.infer<typeof bindingSchema>[];
     out: string;
   },
 ) {
   const bindings = typeof input.bindings === 'string' ? await readJson(ws.root, input.bindings) : input.bindings;
-  const plan = await compile(ws, input.driver, input.flow, input.module, bindings);
+  const plan = await compile(ws, input.driver, input.flow, input.module, bindings, input.injection);
   const out = relative(ws.root, input.out);
   if (!out.endsWith('.plan.json')) throw new FlowError('INVALID_PATH', 'Use a new .plan.json file');
   const dest = path.join(ws.root, out);
@@ -223,6 +256,7 @@ export async function validatePlan(ws: Workspace, file: string, files?: SourceFi
     plan.flow,
     plan.module,
     plan.items.map((i) => i.binding),
+    plan.injection,
     files,
   );
   if (!isDeepStrictEqual(plan, current))
@@ -246,6 +280,7 @@ export async function diffPlan(ws: Workspace, file: string, previous?: string) {
       selected.driver,
       selected.module,
       selected.items.map((item) => item.binding),
+      selected.injection,
     );
     return { ...latest, items: spec.items.map((item, i) => ({ ...item, binding: selected.items[i]?.binding })) };
   }
@@ -253,7 +288,8 @@ export async function diffPlan(ws: Workspace, file: string, previous?: string) {
   const compare = (key: string, a: unknown, b: unknown) => {
     if (!isDeepStrictEqual(a, b)) changes.push({ key, before: a ?? null, after: b ?? null });
   };
-  for (const key of ['flow', 'driver', 'module', 'bindingHash'] as const) compare(key, before[key], after[key]);
+  for (const key of ['flow', 'driver', 'module', 'injection', 'bindingHash'] as const)
+    compare(key, before[key], after[key]);
   for (const name of new Set([...before.dependencies, ...after.dependencies].map((d) => d.source)))
     compare(
       name,
@@ -263,4 +299,35 @@ export async function diffPlan(ws: Workspace, file: string, previous?: string) {
   for (let i = 0; i < Math.max(before.items.length, after.items.length); i++)
     compare(`item ${i + 1}`, before.items[i], after.items[i]);
   return { flow: selected.flow, changes };
+}
+
+// Snapshot both inputs and their identity. Replacing and then restoring bytes
+// during a run must not count as verification of an untouched pair.
+export async function maestroSnapshot(root: string, plan: AgentPlan, planFile?: string) {
+  const paths = [plan.module, ...(plan.injection ? [plan.injection] : []), ...(planFile ? [planFile] : [])];
+  async function snapshot() {
+    return Promise.all(
+      paths.map(async (name) => {
+        const file = await localFile(root, name);
+        const info = await stat(file, { bigint: true });
+        const text = await readFile(file, 'utf8');
+        if (
+          name === planFile
+            ? !isDeepStrictEqual(JSON.parse(text), plan)
+            : !plan.dependencies.some((entry) => entry.source === name && entry.hash === digest(text))
+        )
+          throw new FlowError('STALE_PLAN', name + ' changed after validation.');
+        return { text, ino: info.ino, ctime: info.ctimeNs };
+      }),
+    );
+  }
+  const initial = await snapshot();
+  return {
+    source: initial[0]!.text,
+    injection: plan.injection ? initial[1]!.text : undefined,
+    async assertFresh() {
+      if (!isDeepStrictEqual(initial, await snapshot()))
+        throw new FlowError('STALE_PLAN', 'Maestro plan or source changed during execution.');
+    },
+  };
 }

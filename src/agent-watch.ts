@@ -27,7 +27,7 @@ export type AgentWatchOptions = MaestroOptions & {
 
 // Isolate the handler module graph on each run. Querying the entry alone
 // would still leave stale transitive ESM imports in Node's module cache.
-async function execute(ws: Workspace, plan: AgentPlan, watch: Watch, options: MaestroOptions) {
+async function execute(ws: Workspace, plan: AgentPlan, watch: Watch, options: MaestroOptions & { planFile: string }) {
   const revision = '?uwright=' + randomUUID();
   const hooks = registerHooks({
     resolve(specifier, context, next) {
@@ -130,7 +130,7 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
       return;
     }
     if (options.headed) ws.config.target.headless = false;
-    await execute(ws, reviewed.plan, watch, options);
+    await execute(ws, reviewed.plan, watch, { ...options, planFile: reviewed.file });
   });
   return { url: await watch.start(), loadPlan, close: () => watch.close() };
 }

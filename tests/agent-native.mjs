@@ -66,6 +66,21 @@ try {
   `);
   await write('yaml.json', '[{"commands":2},{"commands":1}]');
   await write('js.json', '[{"use":"inspect"},{"use":"heading","args":{"expected":"Ready"}}]');
+  const injection = 'status.injection.ts';
+  const pair = 'paired.plan.json';
+  const policy = 'export function handle(attempt: number) { return attempt === 1 ? 503 : 200; }';
+  await write(injection, policy);
+  const { plan } = await command(0, 'plan', flow, '--driver', 'maestro', '--module', 'status.yaml',
+    '--injection', injection, '--bindings', 'yaml.json', '--out', pair);
+  assert.equal(plan.injection, injection);
+  assert.equal((await command(0, 'validate', pair)).valid, true);
+  assert.match((await command(1, 'run', pair)).results[0].error, /requires a withMaestro host/);
+  await write(injection, policy.replace('503', '401'));
+  const [change] = (await command(0, 'diff', pair)).changes;
+  assert.equal(change.key, injection);
+  assert.equal(change.before, plan.dependencies.find(entry => entry.source === injection).hash);
+  assert.notEqual(change.before, change.after);
+  assert.match(await command(3, 'validate', pair), /STALE_PLAN/);
   for (const driver of drivers) {
     const maestro = driver === 'maestro';
     await command(0, 'plan', flow, '--driver', driver, '--module', maestro ? 'status.yaml' : 'status.mts',

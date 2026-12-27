@@ -4,13 +4,13 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { isNode, isSeq, LineCounter, parseAllDocuments } from 'yaml';
 import { z } from 'zod';
-import { type AgentPlan, digest } from './agent-plan.js';
+import { type AgentPlan, maestroSnapshot } from './agent-plan.js';
 import type { ItemResult } from './agent-run.js';
 import { FlowError } from './model.js';
 import type { Watch } from './watch.js';
 
 type Header = { appId?: string; url?: string; env?: Record<string, string>; [key: string]: unknown };
-export type MaestroSource = { source: string; header: Header; commands: unknown[] };
+export type MaestroSource = { source: string; injection?: string; header: Header; commands: unknown[] };
 export type MaestroOptions = {
   device?: string;
   signal?: AbortSignal;
@@ -53,6 +53,11 @@ export function validateMaestro(source: string, items: AgentPlan['items']) {
     'onFlowComplete' in header
   )
     throw new FlowError('INVALID_BINDING', 'Expected a single self-contained flow with a url or appId');
+  if (header.env && Object.hasOwn(header.env, 'AREX'))
+    throw new FlowError(
+      'INVALID_BINDING',
+      'Embedded env.AREX is unsupported. Regenerate with a separate .injection.ts file.',
+    );
   const names = commands.map((cmd: unknown) => {
     const keys = typeof cmd === 'string' ? [cmd] : cmd && typeof cmd === 'object' ? Object.keys(cmd) : [];
     const name = keys[0];
@@ -141,27 +146,23 @@ export async function runMaestro(
   runDir: string,
   items: ItemResult[],
   timeout: number,
-  options: MaestroOptions,
+  options: MaestroOptions & { planFile?: string },
   watch?: Watch,
 ) {
   const { device, withMaestro } = options;
   if (device !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/.test(device))
     throw new FlowError('CONFIG_ERROR', 'Supply a single Maestro device ID.');
-  const file = path.join(root, plan.module);
-  const source = await readFile(file, 'utf8');
-  if (!plan.dependencies.some((d) => d.source === plan.module && d.hash === digest(source)))
-    throw new FlowError('STALE_PLAN', 'Maestro source changed after validation.');
+  const { source, injection, assertFresh } = await maestroSnapshot(root, plan, options.planFile);
   const { header, commands, names } = validateMaestro(source, items);
-  if (header.env && Object.hasOwn(header.env, 'AREX') && !withMaestro)
-    throw new FlowError('CONFIG_ERROR', 'A plan with env.AREX requires a withMaestro host.');
+  if (plan.injection && !withMaestro)
+    throw new FlowError('CONFIG_ERROR', 'A paired injection plan requires a withMaestro host.');
   const signal =
     watch && options.signal
       ? AbortSignal.any([watch.signal, options.signal])
       : (watch?.signal ?? options.signal ?? new AbortController().signal);
   const run = async () => {
     signal.throwIfAborted();
-    if ((await readFile(file, 'utf8')) !== source)
-      throw new FlowError('STALE_PLAN', 'Maestro source changed before launch.');
+    await assertFresh();
     const selected = path.join(runDir, 'flow.yaml');
     await writeFile(selected, source, { flag: 'wx', mode: 0o600 });
     const destination = path.join(runDir, 'maestro');
@@ -185,7 +186,10 @@ export async function runMaestro(
     });
     if (error) throw error;
   };
-  if (!withMaestro) return run();
+  if (!withMaestro) {
+    await run();
+    return assertFresh();
+  }
   let invocation: Promise<void> | undefined;
   let closed = false;
   let repeated = false;
@@ -196,6 +200,7 @@ export async function runMaestro(
         root,
         plan: structuredClone(plan),
         source,
+        injection,
         runDir,
         device,
         header,
@@ -224,4 +229,5 @@ export async function runMaestro(
     await invocation;
   }
   if (!invocation || repeated) throw new Error('Run Maestro exactly once.');
+  await assertFresh();
 }
