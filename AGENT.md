@@ -132,7 +132,7 @@ Run `uwright mcp` from the same trusted root. Use `uwright_agent_drivers`, `uwri
 
 Open a trusted web plan with `npx uwright watch status.plan.json`. Review **Generated Code** before pressing **Start test**. The tab shows the ordered plan and the contents of the bound module and its local ESM imports, including any request interception or Arex handlers in those files. Opening the viewer validates files without importing test code. The plan and its code stay on a token-protected loopback URL. Keep the URL private. Uwright masks declared secret values in the displayed code and results. Avoid embedding credentials in code, Markdown or bindings. Browser frames and saved traces can still contain sensitive information.
 
-**Live** shows the browser, each item's current observation and the final result. **Pause after step** waits for the next step boundary. Resume to continue the same session. **Run again** creates a fresh session. Start and rerun both revalidate what you reviewed. A stale plan cannot run. Saving Markdown invalidates the plan. Regenerate it with your coding agent, then open the new plan. Native AI Watch remains available through `uwright watch path/to/name.flow.md`. Maestro plans use `uwright agent run`.
+**Live** shows the browser, each item's current observation and the final result. **Pause after step** waits for the next step boundary. Resume to continue the same session. **Run again** creates a fresh session. Start and rerun both revalidate what you reviewed. A stale plan cannot run. Saving Markdown invalidates the plan. Regenerate it with your coding agent, then open the new plan. Native AI Watch remains available through `uwright watch path/to/name.flow.md`. For Maestro, see [mobile verification and replay](#verify-and-replay-maestro-plans).
 
 A local integration can provide a generated plan when the user saves Markdown.
 
@@ -180,7 +180,7 @@ To include approved observations from your application, use `createAgentPlanner(
 
 Return an object with these fields.
 
-- `driver` selects `playwright` or `e2e`.
+- `driver` selects `playwright`, `e2e` or `maestro`. The next two fields describe web drivers. Maestro uses YAML and command counts instead.
 - `source` is a complete JavaScript ES module with the named handler exports described above. It may import existing helpers relative to the project root.
 - `bindings` contains one `{ id, use, args? }` per item in the exact order of `spec.items`. Copy each ID verbatim. Supply JSON arguments only when needed.
 
@@ -217,3 +217,48 @@ The agent must request at least one observation. On each turn, `author` receives
 Before using this mode, implement `verify({root, planFile, plan, attempt})` for your environment. Saving Markdown authorizes this callback to run fresh, unreviewed code. Execute in a disposable environment with restricted files, network and credentials. Copy the validated inputs at the same relative paths. Return the individual `results[0]` from `uwright agent run <planFile>` for this attempt, including on test failure. Supply optional `diagnostics` as text. Set `repairable: false` for product failures, unsafe retries and environment failures, including assertions thrown inside a Markdown action. Throw if the runner failed to execute. Do not accept a verdict supplied by generated code. The host is responsible for isolation and trustworthy evidence. Keep each attempt’s artifacts and check important business outcomes independently of the generated assertions.
 
 The default budget is six observations and three candidate runs per save. Set `maxObservations` and `maxAttempts` to change it. By default, an action failure can prompt a repair. Each valid candidate has unique files. Failed attempts stay available for inspection. Failed expected outcomes stop verification. Missing items, stale results, incomplete evidence and changed inputs cannot produce a verified plan. **Verified** means that this exact plan passed every item in the isolated run. **Start test** still runs reviewed code on your host. Inspect the generated code and imports before starting. If you wrap the planner in an `onSave` handler, pass the original input object through to preserve the verification result for that save.
+
+### Verify and replay Maestro plans
+
+Use the optional Codex `authorMaestro` callback or your own author. It requests observations from the same scoped host tools and returns `{driver: 'maestro', source, bindings}`. Supply one complete native YAML flow as `source`. Each binding has the Markdown `id` and a positive integer `commands` count. Assign every top-level command in order. Each expected outcome must include a required native assertion. The agent can declare requested test injections in `header.env.AREX` as a quoted JSON string. The host interprets and authorizes this data.
+
+```js
+import { createVerifiedPlanner, runMaestroPlan, watchAgentPlan } from 'uwright'
+import { authorMaestro } from 'uwright/examples/codex-author.mjs'
+import { tools, observe, withMaestro } from './mobile-environment.mjs'
+
+const device = process.argv[3]
+if (!device) throw new Error('Supply a test device ID')
+const mobile = { device, withMaestro }
+const viewer = await watchAgentPlan({
+  flow: process.argv[2],
+  ...mobile,
+  onSave: createVerifiedPlanner({
+    author: authorMaestro, tools, observe,
+    verify: ({ root, planFile }) => runMaestroPlan({ root, planFile, ...mobile }),
+  }),
+})
+console.log(viewer.url)
+```
+
+Install Maestro CLI on PATH. Use a dedicated test device and disposable backend. Run the example with `node watch.mjs path/to/test.flow.md <device-id>`. Put the allowed app ID, observation interfaces and injection format in the project context. Every verification attempt and every manual replay gets its own run directory. The host implements the same lifecycle for both.
+
+```js
+export async function withMaestro({ header, commands, source, device, runDir, signal, frame, log }, run) {
+  // Implement both operations in the trusted application adapter.
+  validateMobilePolicy(header, commands, source, device)
+  const session = await startTestSession({ header, device, runDir, signal, frame, log })
+  try {
+    await run()
+    await session.verifyReceipts()
+  } finally {
+    await session.close()
+  }
+}
+```
+
+For correctable format errors, pass an optional `validateDraft({source, header, commands})` to `createVerifiedPlanner`. This preflight runs only for Maestro, before device access. Throw a concise message safe to send to the coding agent. A rejected draft or invalid command count consumes an attempt. The next turn receives `validation.draft` and `validation.error`. Keep business checks and receipt verification in the execution lifecycle.
+
+Check the app ID, command allowlist, interpolation, test inputs and requested injections before launching the app. The host receives the exact YAML, parsed header and command array, workspace root and plan. Reject unsafe commands and scripts. Call `run()` once and await it. Throw on any unmet requirement, missing receipt or cleanup failure. Return approved diagnostics to the agent only. Plans with `env.AREX` require a host lifecycle. The CLI cannot run those plans directly.
+
+Review the exact YAML and command counts in **Generated Code**. Select **View injections** to inspect the formatted JSON from `env.AREX`. During replay, the host may send JPEG frames with `frame(buffer)` and status with `log(text)`. **Stop** cancels Maestro. Maestro runs the flow as a single process, so pause and manual browser controls are unavailable. Uwright reads the fresh `commands.json` after that process finishes. Only a successful process, complete required records, matching assertions and successful host verification can pass. Keep native artifacts and device frames private.

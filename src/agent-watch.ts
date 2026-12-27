@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import type { SaveInput } from './agent-author.js';
+import type { MaestroOptions } from './agent-maestro.js';
 import { type AgentPlan, agentSpec, digest, redactor, relative, type SourceFile, validatePlan } from './agent-plan.js';
 import { runPlan } from './agent-run.js';
 import { verifiedPlans } from './agent-verify.js';
@@ -9,7 +10,7 @@ import { FlowError, type Workspace } from './model.js';
 import { Watch } from './watch.js';
 import { loadWorkspace } from './workspace.js';
 
-export type AgentWatchOptions = {
+export type AgentWatchOptions = MaestroOptions & {
   root?: string;
   flow?: string;
   plan?: string;
@@ -26,7 +27,7 @@ export type AgentWatchOptions = {
 
 // Isolate the handler module graph on each run. Querying the entry alone
 // would still leave stale transitive ESM imports in Node's module cache.
-async function execute(ws: Workspace, plan: AgentPlan, watch: Watch) {
+async function execute(ws: Workspace, plan: AgentPlan, watch: Watch, options: MaestroOptions) {
   const revision = '?uwright=' + randomUUID();
   const hooks = registerHooks({
     resolve(specifier, context, next) {
@@ -36,7 +37,7 @@ async function execute(ws: Workspace, plan: AgentPlan, watch: Watch) {
     },
   });
   try {
-    const result = await runPlan(ws, plan, watch, revision);
+    const result = await runPlan(ws, plan, watch, revision, options);
     watch.evidence(result.evidenceFile);
     if (watch.signal.aborted) watch.done('stopped');
     else if (!result.passed) watch.fail(new Error(result.error));
@@ -49,8 +50,6 @@ async function execute(ws: Workspace, plan: AgentPlan, watch: Watch) {
 async function load(ws: Workspace, file: string, flow?: string) {
   const files: SourceFile[] = [];
   const plan = await validatePlan(ws, file, files);
-  if (plan.driver === 'maestro')
-    throw new FlowError('UNSUPPORTED_RUNTIME', 'Watch requires a web plan. Use uwright agent run for Maestro.');
   if (flow && plan.flow !== flow) throw new FlowError('INVALID_PLAN', 'The plan belongs to a different flow.');
   return { plan, files, file };
 }
@@ -131,7 +130,7 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
       return;
     }
     if (options.headed) ws.config.target.headless = false;
-    await execute(ws, reviewed.plan, watch);
+    await execute(ws, reviewed.plan, watch, options);
   });
   return { url: await watch.start(), loadPlan, close: () => watch.close() };
 }

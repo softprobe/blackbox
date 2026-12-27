@@ -12,7 +12,8 @@ import { contextsFor } from './workspace.js';
 
 export const driverSchema = z.enum(['playwright', 'e2e', 'maestro']);
 export const handlerSchema = z.strictObject({ use: z.string().min(1), args: z.json().optional() });
-const bindingSchema = z.union([handlerSchema, z.strictObject({ commands: z.number().int().positive() })]);
+export const commandSchema = z.strictObject({ commands: z.number().int().positive() });
+const bindingSchema = z.union([handlerSchema, commandSchema]);
 const itemSchema = z.strictObject({
   id: z.string(),
   section: z.enum(['setup', 'steps', 'expected outcome', 'teardown']),
@@ -32,7 +33,7 @@ const planSchema = z.strictObject({
   items: z.array(itemSchema).min(1),
 });
 export type AgentPlan = z.infer<typeof planSchema>;
-export type SourceFile = { path: string; content: string };
+export type SourceFile = { path: string; content: string; commandLines?: number[]; injections?: string };
 
 export function relative(root: string, file: string) {
   const name = path.relative(root, path.resolve(root, file)).split(path.sep).join('/');
@@ -112,7 +113,10 @@ async function inspectModule(root: string, plan: AgentPlan, review = false, file
     const source = await readFile(await localFile(root, name), 'utf8');
     plan.dependencies.push({ source: name, hash: digest(source) });
     if (name === plan.module && plan.driver === 'maestro') {
-      if (!review) validateMaestro(source, plan.items);
+      if (!review) {
+        const { header, lines } = validateMaestro(source, plan.items);
+        files?.push({ path: name, content: source, commandLines: lines, injections: header.env?.AREX });
+      }
       return;
     }
     if (name.endsWith('.json')) return;
@@ -183,7 +187,7 @@ export async function createPlan(
     driver: AgentPlan['driver'];
     flow: string;
     module: string;
-    bindings: string | z.infer<typeof handlerSchema>[];
+    bindings: string | z.infer<typeof bindingSchema>[];
     out: string;
   },
 ) {

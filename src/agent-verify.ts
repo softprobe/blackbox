@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { type Draft, prepare, type SaveInput, saveDraft } from './agent-author.js';
+import { type MaestroSource, validateMaestro } from './agent-maestro.js';
 import { type AgentPlan, type agentSpec, digest, validatePlan } from './agent-plan.js';
 import { FlowError } from './model.js';
 import { loadWorkspace } from './workspace.js';
@@ -30,6 +31,7 @@ type Turn = {
   attempt: number;
   remainingObservations: number;
   previous?: { draft: Draft; result: Result };
+  validation?: { draft: Draft; error: string };
 };
 type Reply = Draft | { requests: Request[] };
 export type VerifiedPlannerOptions = {
@@ -37,6 +39,7 @@ export type VerifiedPlannerOptions = {
   author(turn: Turn): Reply | Promise<Reply>;
   observe(request: Request): unknown;
   verify(input: { root: string; planFile: string; plan: AgentPlan; attempt: number }): Promise<Result>;
+  validateDraft?(input: MaestroSource): void | Promise<void>;
   maxAttempts?: number;
   maxObservations?: number;
 };
@@ -78,6 +81,7 @@ export function createVerifiedPlanner(options: VerifiedPlannerOptions) {
     const { ws, spec, redact } = await prepare(input);
     const observations: Turn['observations'] = [];
     let previous: Turn['previous'];
+    let validation: Turn['validation'];
     const progress = (message: string, id?: string) => {
       input.log(message);
       input.action(message, id);
@@ -87,14 +91,16 @@ export function createVerifiedPlanner(options: VerifiedPlannerOptions) {
     for (let attempt = 1; ; ) {
       const remainingObservations = maxObservations - observations.length;
       progress(
-        previous
-          ? 'Repairing the driver from run evidence…'
-          : observations.length
-            ? 'Writing the driver from observations…'
-            : 'Exploring the application…',
+        validation
+          ? 'Correcting the Maestro draft…'
+          : previous
+            ? 'Repairing the driver from run evidence…'
+            : observations.length
+              ? 'Writing the driver from observations…'
+              : 'Exploring the application…',
       );
       const reply = await author(
-        structuredClone({ spec, tools, observations, previous, attempt, remainingObservations }),
+        structuredClone({ spec, tools, observations, previous, validation, attempt, remainingObservations }),
       );
       const batch = queries.safeParse(reply);
       if (batch.success) {
@@ -114,7 +120,36 @@ export function createVerifiedPlanner(options: VerifiedPlannerOptions) {
         throw new FlowError('MISSING_OBSERVATION', 'Inspect the application before generating a plan.');
       if (reply && typeof reply === 'object' && 'requests' in reply)
         throw new FlowError('INVALID_TOOL', 'Expected a nonempty list of observation requests.');
-      const { planFile, plan, draft } = await saveDraft(ws, spec, reply);
+      let candidate: Awaited<ReturnType<typeof saveDraft>>;
+      try {
+        candidate = await saveDraft(ws, spec, reply);
+        if (candidate.plan.driver === 'maestro' && options.validateDraft) {
+          const { source } = candidate.draft;
+          const { header, commands } = validateMaestro(source, candidate.plan.items);
+          try {
+            await options.validateDraft({ source, header, commands });
+          } catch (error) {
+            throw new FlowError('INVALID_BINDING', error instanceof Error ? error.message : String(error));
+          }
+        }
+      } catch (error) {
+        if (
+          reply?.driver !== 'maestro' ||
+          !(error instanceof FlowError) ||
+          error.code !== 'INVALID_BINDING' ||
+          attempt >= maxAttempts
+        )
+          throw error;
+        validation = {
+          draft: clean(reply),
+          error: redact(error.message).replaceAll(ws.root, '<workspace>').slice(0, 1000),
+        };
+        progress(`Attempt ${attempt} rejected before execution. ${validation.error}`);
+        attempt++;
+        continue;
+      }
+      validation = undefined;
+      const { planFile, plan, draft } = candidate;
       input.log(`Attempt ${attempt} plan: ${planFile}`);
       const hash = digest(JSON.stringify(plan));
       progress(`Verifying attempt ${attempt} of ${maxAttempts}…`);

@@ -86,6 +86,8 @@
       .screen-empty strong{display:block;color:#627468;font-size:13px;margin-bottom:6px}
       .screen img{display:none;width:100%;height:auto;outline:none}
       .screen.has-frame img{display:block}
+      .screen.maestro img{object-fit:contain;max-height:70vh}
+      .screen.maestro:not(.has-frame)::before{content:"Maestro device view";color:#627468;font-size:13px}
       .screen.has-frame .screen-empty{display:none}
       .screen.paused{box-shadow:0 0 0 3px #b9d8c2}
       #generated [hidden]{display:none}
@@ -373,6 +375,10 @@
         const s = JSON.parse(e.data);
         $("#title").textContent = s.title;
         updateReview(s.generated);
+        const maestro = s.driver === "maestro";
+        $("#screen").classList.toggle("maestro", maestro);
+        $(".screen-empty").hidden = maestro;
+        $("#video").alt = maestro ? "Live Maestro target" : "Live application under test";
         const problem = s.planning === "failed";
         const planning = { failed: "Plan failed", waiting: "Waiting", preparing: "Preparing" }[s.planning];
         const retry = "Correct the problem and save Markdown again, or load a new plan.";
@@ -394,7 +400,7 @@
             : s.status);
         $("#status").className = "badge " + (problem ? "failed" : s.status);
         $("#current").textContent =
-          s.current || planning ||
+          s.current || planning || (maestro && s.status === "running" && "Running Maestro…") ||
           (s.status === "starting"
             ? "Ready when you are"
             : s.status === "passed"
@@ -411,7 +417,7 @@
         $("#start").hidden = s.status !== "starting" || done;
         $("#start").disabled = !s.ready;
         $("#resume").hidden = !paused;
-        $("#pause").hidden = paused || s.status === "starting" || done;
+        $("#pause").hidden = maestro || paused || s.status === "starting" || done;
         $("#pause").disabled = ["pause requested", "stopping"].includes(
           s.status,
         );
@@ -423,6 +429,8 @@
         $("#rerun").hidden = !done;
         $("#screen").classList.toggle("paused", paused);
         if (planning) $("#hint").textContent = problem ? retry : s.message;
+        else if (maestro) $("#hint").textContent = done ? s.message || "See each command result in the test plan." :
+          s.ready && s.status === "starting" ? "Review the YAML, then start the test." : "Command results appear when Maestro finishes.";
         else $("#hint").textContent = paused
           ? "Manual control is active. Click the page, then type or scroll."
           : s.status === "starting"
@@ -522,6 +530,10 @@
       $("#resume").onclick = () => send({ type: "resume" });
       $("#stop").onclick = () => send({ type: "stop" });
       $("#rerun").onclick = () => {
+        if ($("#screen").classList.contains("maestro")) {
+          $("#screen").classList.remove("has-frame");
+          $("#video").removeAttribute("src");
+        }
         if (!$("#generated").hidden) showTab($("#live-tab"));
         send({ type: "rerun" });
       };
@@ -677,13 +689,31 @@
         showSource(entry.content, declaration(name) || name);
         source.focus({ preventScroll: true });
       }
-      $("#code-start").onclick = () => jump("start");
+      $("#code-start").onclick = () => {
+        if (review.plan.driver !== "maestro") return jump("start");
+        mode($("#code-start"));
+        const value = review.files[0].injections;
+        try {
+          showSource(JSON.stringify(JSON.parse(value), null, 2));
+        } catch {
+          showSource(String(value));
+        }
+      };
       function bindingRow({ text, binding }, i) {
         const item = element("li", "");
         const top = element("div", "", "binding-top");
-        const button = element("button", binding.use + " ↗", "binding");
-        button.setAttribute("aria-label", "View handler " + binding.use + " for step " + (i + 1));
-        button.onclick = () => jump(binding.use);
+        const label = binding.commands ? binding.commands + (binding.commands === 1 ? " command" : " commands") : binding.use;
+        const button = element("button", label + " ↗", "binding");
+        button.setAttribute("aria-label", "View " + (binding.commands ? label : "handler " + label) + " for step " + (i + 1));
+        button.onclick = () => {
+          if (!binding.commands) return jump(binding.use);
+          jump("");
+          const offset = review.plan.items.slice(0, i).reduce((sum, entry) => sum + entry.binding.commands, 0);
+          matches = review.files[0].commandLines.slice(offset, offset + binding.commands)
+            .map(line => source.children[line - 1]);
+          current = 0;
+          seek();
+        };
         top.append(element("span", i + 1, "dot"), element("span", text), button);
         item.append(top);
         const args = element("div", "", "binding-args");
@@ -709,8 +739,10 @@
           if (version !== generated) return;
           review = data;
           const { plan, files } = data;
-          $("#code-driver").textContent = (plan.driver === "playwright" ? "Playwright" : plan.driver) + " driver";
-          $("#code-start").hidden = !declaration("start");
+          const maestro = plan.driver === "maestro";
+          $("#code-driver").textContent = maestro ? "Maestro YAML" : (plan.driver === "playwright" ? "Playwright" : plan.driver) + " driver";
+          $("#code-start").textContent = maestro ? "View injections" : "View start hook";
+          $("#code-start").hidden = maestro ? files[0].injections === undefined : !declaration("start");
           file.replaceChildren(...files.map((f) => new Option(f.path, f.path)));
           file.value = plan.module;
           $("#code-plan").replaceChildren(...plan.items.map(bindingRow));

@@ -5,12 +5,13 @@ import { pathToFileURL } from 'node:url';
 import { type CoreFixtures, launch } from '@e2e-dev/core';
 import { surfaceOf, web } from '@e2e-dev/web/engine';
 import { chromium, firefox, type Page, webkit } from 'playwright';
-import { runMaestro } from './agent-maestro.js';
-import { type AgentPlan, digest, localFile, redactor, relative } from './agent-plan.js';
+import { type MaestroOptions, runMaestro } from './agent-maestro.js';
+import { type AgentPlan, digest, localFile, redactor, relative, validatePlan } from './agent-plan.js';
 import { ensureBrowserInstalled } from './browser-install.js';
 import { type FlowLifecycle, withCleanup, withLifecycle } from './lifecycle.js';
 import { FlowError, type Workspace } from './model.js';
 import type { Watch } from './watch.js';
+import { loadWorkspace } from './workspace.js';
 
 export type ItemResult = AgentPlan['items'][number] & {
   use: string;
@@ -57,7 +58,20 @@ async function browserSession(
   );
 }
 
-export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, revision = '') {
+export async function runMaestroPlan(options: MaestroOptions & { root?: string; planFile: string }) {
+  const ws = await loadWorkspace(path.resolve(options.root ?? '.'));
+  const plan = await validatePlan(ws, options.planFile);
+  if (plan.driver !== 'maestro') throw new FlowError('INVALID_PLAN', 'Expected a Maestro plan.');
+  return runPlan(ws, plan, undefined, '', options);
+}
+
+export async function runPlan(
+  ws: Workspace,
+  plan: AgentPlan,
+  watch?: Watch,
+  revision = '',
+  mobile: MaestroOptions = {},
+) {
   const { root, config } = ws;
   const redact = redactor(ws);
   const { flow, driver } = plan;
@@ -88,7 +102,8 @@ export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, rev
   try {
     for (const key of doc.frontmatter.secrets)
       if (!process.env[key]) throw new FlowError('MISSING_SECRET', `Missing ${key}`);
-    if (driver === 'maestro') await runMaestro(file, runDir, items, doc.frontmatter.timeout_sec * 1000);
+    if (driver === 'maestro')
+      await runMaestro(root, plan, runDir, items, doc.frontmatter.timeout_sec * 1000, mobile, watch);
     else {
       const handlers = await import(pathToFileURL(file).href + revision);
       for (const { id, use } of items)

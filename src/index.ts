@@ -1,4 +1,5 @@
 import path from 'node:path';
+import type { MaestroOptions } from './agent-maestro.js';
 import type { AgentWatchOptions } from './agent-watch.js';
 import { type FlowStep, type StartFlow, withCleanup, withLifecycle } from './lifecycle.js';
 import { FlowError } from './model.js';
@@ -14,6 +15,12 @@ type FlowOptions = {
   root?: string;
   flow: string;
 };
+
+export type { MaestroOptions, MaestroSource } from './agent-maestro.js';
+export async function runMaestroPlan(options: MaestroOptions & { root?: string; planFile: string }) {
+  const runner = await import('./agent-run.js');
+  return runner.runMaestroPlan(options);
+}
 
 export async function watchAgentPlan(options: AgentWatchOptions) {
   const watch = await import('./agent-watch.js');

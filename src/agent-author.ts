@@ -2,16 +2,23 @@ import { randomUUID } from 'node:crypto';
 import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import { agentSpec, createPlan, handlerSchema, redactor, validatePlan } from './agent-plan.js';
+import { agentSpec, commandSchema, createPlan, handlerSchema, redactor, validatePlan } from './agent-plan.js';
 import type { AgentWatchOptions } from './agent-watch.js';
 import { FlowError, type Workspace } from './model.js';
 import { loadWorkspace } from './workspace.js';
 
-const draftSchema = z.strictObject({
-  driver: z.enum(['playwright', 'e2e']),
-  source: z.string().min(1),
-  bindings: z.array(handlerSchema.extend({ id: z.string() })),
-});
+const draftSchema = z.discriminatedUnion('driver', [
+  z.strictObject({
+    driver: z.enum(['playwright', 'e2e']),
+    source: z.string().min(1),
+    bindings: z.array(handlerSchema.extend({ id: z.string() })),
+  }),
+  z.strictObject({
+    driver: z.literal('maestro'),
+    source: z.string().min(1),
+    bindings: z.array(commandSchema.extend({ id: z.string() })),
+  }),
+]);
 export type SaveInput = Parameters<NonNullable<AgentWatchOptions['onSave']>>[0];
 export type Draft = z.infer<typeof draftSchema>;
 export type AgentGenerator = (input: SaveInput & { spec: ReturnType<typeof agentSpec> }) => Draft | Promise<Draft>;
@@ -35,7 +42,7 @@ export async function saveDraft(ws: Workspace, spec: ReturnType<typeof agentSpec
   if (!draft.success)
     throw new FlowError(
       'INVALID_BINDING',
-      'Return a web driver, JavaScript source and ordered bindings with id and use.',
+      'Return a web driver with named handlers or Maestro YAML with ordered command counts.',
     );
   const { driver, source, bindings } = draft.data;
   if (bindings.length !== spec.items.length)
@@ -47,7 +54,7 @@ export async function saveDraft(ws: Workspace, spec: ReturnType<typeof agentSpec
     throw new FlowError('INVALID_BINDING', 'Remove declared secret values from the generated module.');
 
   const name = 'uwright-' + randomUUID();
-  const module = name + '.mjs';
+  const module = name + (driver === 'maestro' ? '.yaml' : '.mjs');
   const out = name + '.plan.json';
   await writeFile(path.join(root, module), source, { flag: 'wx', mode: 0o600 });
   let created = false;

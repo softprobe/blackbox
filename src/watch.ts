@@ -74,6 +74,7 @@ export class Watch {
     report?: string;
     generated?: string | null;
     verified?: boolean;
+    driver?: AgentPlan['driver'];
     planning?: 'waiting' | 'preparing' | 'failed';
     evidenceFile?: string;
   } = { status: 'starting', current: '', items: [], plan: [], ready: false, message: '', logs: [] };
@@ -129,6 +130,7 @@ export class Watch {
     this.state.generated = hash(JSON.stringify(plan));
     this.state.planning = undefined;
     this.state.verified = verified;
+    this.state.driver = plan.driver;
     this.state.message = verified
       ? 'Every item passed verification. Review the code before starting a new run.'
       : 'Review the generated code, then start the test.';
@@ -176,12 +178,14 @@ export class Watch {
     this.page = page;
     await page.screencast.start({
       size: page.viewportSize() ?? { width: 1280, height: 720 },
-      onFrame: (frame) => {
-        this.latest = frame.data;
-        const event = `event: frame\ndata: ${frame.data.toString('base64')}\n\n`;
-        for (const res of this.clients) if (!res.writableNeedDrain) res.write(event);
-      },
+      onFrame: (frame) => this.frame(frame.data),
     });
+  }
+  frame(data: Buffer) {
+    if (!data?.length) return;
+    this.latest = data;
+    const event = `event: frame\ndata: ${data.toString('base64')}\n\n`;
+    for (const res of this.clients) if (!res.writableNeedDrain) res.write(event);
   }
   private stateEvent() {
     return `data: ${this.json({ ...this.state, title: this.title })}\n\n`;
@@ -364,6 +368,7 @@ export class Watch {
     if (this.savePlan) {
       if (
         cmd.type === 'suggest' ||
+        (this.state.driver === 'maestro' && ['pause', 'resume'].includes(cmd.type)) ||
         (this.saving && (cmd.type === 'start' || cmd.type === 'rerun')) ||
         (cmd.type === 'save' && (this.active || this.saving)) ||
         (['pause', 'resume', 'stop'].includes(cmd.type) && !this.active)
@@ -411,12 +416,14 @@ export class Watch {
         return;
       }
       this.controller = new AbortController();
+      this.latest = undefined;
       this.pauseRequested = false;
       this.paused = false;
       this.startRequested = true;
       this.state = {
         status: this.savePlan ? 'running' : 'starting',
         generated: this.state.generated,
+        driver: this.state.driver,
         current: '',
         items: [],
         ready: false,
