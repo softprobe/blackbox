@@ -1,0 +1,38 @@
+apiVersion: softprobe.ai/v1
+kind: SensitivePolicy
+metadata:
+  name: system-global-sensitive-defaults
+  description: "Built-in PII masking rules. Applied to every app at priority 0."
+  priority: 0
+enabled: true
+selector:
+  matchAll: true
+spec:
+  fieldNameRules:
+    - pattern: "(?i)^(real|cust|customer|full|holder)[_\\-.]?name$"
+      type: NAME
+    - pattern: "(?i)^(pass[_\\-.]?word|passwd|pwd|secret|api[_\\-.]?key|cvn2|cvv2?)$"
+      type: SUPPRESS
+    - pattern: "(?i)^(user[_\\-.]?name|login[_\\-.]?name|account[_\\-.]?id)$"
+      type: DEFAULT
+    - pattern: "(?i)(phone|mobile|cell)(no|num|number)?$"
+      type: PHONE
+    - pattern: "(?i)^(id|identity)[_\\-]?(card|no|num|number)$"
+      type: ID_CARD
+    - pattern: "(?i)^(bank|debit|credit|pay)[_\\-.]?card([_\\-.]?(no|num|number|id))?$"
+      type: BANK_CARD
+    - pattern: "(?i)^card[_\\-.]?(no|num|number)$"
+      type: BANK_CARD
+    - pattern: "(?i)^e[_\\-.]?mail$"
+      type: EMAIL
+    - pattern: "(?i)^passport[_\\-]?(no|num|number|id)?$"
+      type: PASSPORT
+  contentRules:
+    - pattern: "^1[3-9]\\d{9}$"
+      type: PHONE
+    - pattern: "^[1-9]\\d{5}(18|19|20)\\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])\\d{3}[\\dXx]$"
+      type: ID_CARD
+    - pattern: "^\\w+([-+.]\\w+)*@\\w+([-.]\\w+)*\\.\\w+([-.]\\w+)*$"
+      type: EMAIL
+    - pattern: "^([A-Za-z]\\d{8}|[A-Za-z]{2}\\d{6,7})$"
+      type: PASSPORT

@@ -4,8 +4,7 @@ use crate::gateway::{GatewayConfig, GatewayRepository, GatewayState, ListenerRol
 use crate::replay::default_replay_http_client;
 use crate::roles::ServerRoleSet;
 use crate::routes::{
-    create_blackbox_ui_app, create_thelake_blackbox_mcp_app,
-    create_unified_app_with_gateway_and_roles,
+    create_blackbox_ui_app, create_thelake_blackbox_mcp_app, create_unified_app_with_repository,
 };
 use anyhow::Context;
 use clap::Args;
@@ -139,12 +138,21 @@ pub async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         gateway_state = gateway_state.with_repo(gw_repo);
     }
 
-    let (unified_app, state, arex_state) = create_unified_app_with_gateway_and_roles(
+    let repo = match optional_env("AREX_DATABASE_URL") {
+        Some(dsn) if server_roles.has_query() || server_roles.has_ingest() => {
+            let schema = optional_env("AREX_DATABASE_SCHEMA")
+                .unwrap_or_else(|| crate::repo::DEFAULT_AREX_SCHEMA.to_owned());
+            Some(crate::repo::ArexRepository::connect_and_migrate(&dsn, &schema, 16).await?)
+        }
+        _ => None,
+    };
+    let (unified_app, state, arex_state) = create_unified_app_with_repository(
         config.clone(),
         Some(control_plane),
         auth_config,
         Some(gateway_state),
         &server_roles,
+        repo,
     )
     .await?;
 

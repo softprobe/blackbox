@@ -311,7 +311,39 @@ pub struct TargetPayload {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AgentEntry {
+    pub category: String,
+    pub request_type: Option<String>,
+    #[serde(default)]
+    pub attributes: BTreeMap<String, String>,
+}
+
+impl AgentEntry {
+    pub fn from_target(category: &str, target: &TargetPayload) -> Self {
+        Self {
+            category: category.to_owned(),
+            request_type: target.payload_type.clone(),
+            attributes: target
+                .attributes
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        v.as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| v.to_string()),
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EntryCapture {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentEntry>,
     pub method: String,
     pub path: String,
     #[serde(default)]
@@ -478,6 +510,10 @@ pub struct ReplayPlanConfig {
     pub concurrency: usize,
     #[serde(default)]
     pub ignore_dependencies: bool,
+    #[serde(flatten)]
+    pub mock_settings: crate::mocker::MockSettings,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub case_operation_ids: BTreeMap<String, String>,
 }
 
 fn default_concurrency() -> usize {

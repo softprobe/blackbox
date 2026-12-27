@@ -253,7 +253,15 @@ pub async fn run_up(args: UpArgs) -> anyhow::Result<()> {
 
     let mut tasks: JoinSet<anyhow::Result<()>> = JoinSet::new();
 
-    let ui_app = create_blackbox_ui_app(arex_state.clone(), max_body);
+    let mut ui_app = create_blackbox_ui_app(arex_state.clone(), max_body);
+    let injection_catalog = data_dir.join("injection.json");
+    if injection_catalog.try_exists()? {
+        anyhow::ensure!(
+            primary_bound.ip().is_loopback(),
+            "injection requires a loopback listener"
+        );
+        ui_app = crate::injection::mount(ui_app, &injection_catalog)?;
+    }
     tasks.spawn(async move {
         axum::serve(primary_listener, ui_app)
             .await

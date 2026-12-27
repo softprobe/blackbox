@@ -22,7 +22,6 @@ use softprobe_server::mocker::{
 use softprobe_server::replay::default_replay_http_client;
 use softprobe_server::roles::ServerRoleSet;
 use softprobe_server::routes::create_unified_app_with_extensions;
-use std::path::Path;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -257,15 +256,8 @@ async fn ext_ws_echo(ws: WebSocketUpgrade) -> impl IntoResponse {
 fn local_ducklake_config(temp: &TempDir) -> Config {
     let data_dir = temp.path().join("data");
     std::fs::create_dir_all(&data_dir).expect("create data dir");
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dist_ext = manifest_dir.join("../thelake/dist/ducklake.duckdb_extension");
-    let target_ext =
-        manifest_dir.join("../thelake/target/ducklake-extension/ducklake.duckdb_extension");
-    let ext_path = if dist_ext.is_file() {
-        dist_ext
-    } else {
-        target_ext
-    };
+    let ext_path =
+        softprobe_server::cli::up::resolve_ducklake_extension_path().expect("DuckLake extension");
     let mut cfg = Config::local_sqlite(temp.path().join("catalog.sqlite"), &data_dir);
     cfg.ducklake.extension_path = ext_path.to_string_lossy().into_owned();
     cfg.query.cache_dir = Some(temp.path().join("cache").to_string_lossy().into_owned());
@@ -446,7 +438,8 @@ async fn extension_host_http_uds_ws_mcp_rbac_hybrid_mocker_and_async_span_hook()
             stubs: Vec::new(),
             policies: &[],
             ignore_dependencies: true,
-        });
+        })
+        .unwrap();
 
     let bb_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let bb_addr = bb_listener.local_addr().unwrap();

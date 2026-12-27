@@ -905,6 +905,7 @@ async fn tool_export_test_case(
 }
 
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct RunReplayArgs {
     #[serde(default, alias = "serviceName")]
     service_name: Option<String>,
@@ -992,7 +993,6 @@ async fn create_plan_from_args(
     parsed: &RunReplayArgs,
     explicit_id: Option<String>,
 ) -> Result<String, (bool, Value)> {
-    let store = state.case_store();
     let raw_svc = parsed.service_name.as_deref().unwrap_or_default();
     let service_name =
         ServiceName::parse(raw_svc).map_err(|err| tool_err("invalid_argument", err.to_string()))?;
@@ -1049,15 +1049,23 @@ async fn create_plan_from_args(
             labels: clean_labels(parsed.labels.clone()),
             concurrency: parsed.concurrency.unwrap_or(4).clamp(1, 64),
             ignore_dependencies: parsed.ignore_dependencies.unwrap_or(false),
+            mock_settings: Default::default(),
+            case_operation_ids: Default::default(),
         },
         created_at: now,
         updated_at: now,
     };
 
-    store
-        .upsert_replay_plan(&plan)
+    crate::routes::admit_replay_plan(state, plan)
         .await
-        .map_err(|err| tool_err("internal_error", err.to_string()))?;
+        .map_err(|err| {
+            let code = if err.status.is_client_error() {
+                "invalid_argument"
+            } else {
+                "internal_error"
+            };
+            tool_err(code, err.message)
+        })?;
     Ok(id)
 }
 

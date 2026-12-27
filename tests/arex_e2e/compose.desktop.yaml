@@ -1,0 +1,5 @@
+services:
+  travel-ota:
+    network_mode: bridge
+    ports:
+      - "127.0.0.1:${SP_OTA_PORT:?}:${SP_OTA_PORT:?}"

@@ -43,6 +43,7 @@ pub struct PortableReplayRequest {
     pub target_endpoint: String,
     pub policies: Vec<ReplayPolicy>,
     pub ignore_dependencies: bool,
+    pub mock_settings: crate::mocker::MockSettings,
     pub allow_private_targets: bool,
 }
 
@@ -183,6 +184,14 @@ pub async fn execute_replay_plan_for_context(
                 case,
                 target_endpoint: &plan.target_endpoint,
                 ignore_dependencies: plan.config.ignore_dependencies,
+                mock_settings: &plan.config.mock_settings,
+                operation_id: plan
+                    .config
+                    .case_operation_ids
+                    .get(&case.id)
+                    .map(String::as_str)
+                    .or(case.operation_name.as_deref())
+                    .unwrap_or_default(),
                 replay_trace_id,
                 workspace_policies: &workspace_policies,
                 case_policies: &case_policies,
@@ -270,6 +279,12 @@ pub async fn execute_portable_cases(
                 case: &case_input.test_case,
                 target_endpoint: &req.target_endpoint,
                 ignore_dependencies: req.ignore_dependencies,
+                mock_settings: &req.mock_settings,
+                operation_id: case_input
+                    .test_case
+                    .operation_name
+                    .as_deref()
+                    .unwrap_or_default(),
                 replay_trace_id,
                 workspace_policies: &scoped_policies,
                 case_policies: &case_input.policies,
@@ -305,6 +320,8 @@ pub async fn execute_portable_cases(
             labels: Vec::new(),
             concurrency: 1,
             ignore_dependencies: req.ignore_dependencies,
+            mock_settings: req.mock_settings,
+            case_operation_ids: Default::default(),
         },
         created_at: now,
         updated_at: Utc::now(),
@@ -324,6 +341,8 @@ struct SingleCaseExchangeInput<'a> {
     case: &'a TestCase,
     target_endpoint: &'a str,
     ignore_dependencies: bool,
+    mock_settings: &'a crate::mocker::MockSettings,
+    operation_id: &'a str,
     replay_trace_id: String,
     workspace_policies: &'a [ReplayPolicy],
     case_policies: &'a [ReplayPolicy],
@@ -341,7 +360,7 @@ async fn run_single_case_exchange(
     sessions: &ReplaySessionStore,
     http_client: &reqwest::Client,
 ) -> Result<SingleCaseExchangeResult> {
-    let replay_id = format!("rpl-{}", Uuid::new_v4().simple());
+    let replay_id = Uuid::new_v4().simple().to_string()[..16].to_string();
     let disposable_span_id = &Uuid::new_v4().simple().to_string()[..16];
     let recorded_tid = input
         .case
@@ -355,16 +374,20 @@ async fn run_single_case_exchange(
     merged_policies.extend(input.workspace_policies.iter().cloned());
     merged_policies.extend(input.case_policies.iter().cloned());
 
-    sessions.register_session(RegisterReplaySessionInput {
-        workspace_id: input.workspace_id,
-        replay_id: replay_id.clone(),
-        trace_id: Some(recorded_tid),
-        service_name: input.case.service_name.clone(),
-        case_id: input.case.id.clone(),
-        stubs: input.case.payload.mocks.clone(),
-        policies: &merged_policies,
-        ignore_dependencies: input.ignore_dependencies,
-    });
+    sessions.register_plan_session(
+        RegisterReplaySessionInput {
+            workspace_id: input.workspace_id,
+            replay_id: replay_id.clone(),
+            trace_id: Some(recorded_tid),
+            service_name: input.case.service_name.clone(),
+            case_id: input.case.id.clone(),
+            stubs: input.case.payload.mocks.clone(),
+            policies: &merged_policies,
+            ignore_dependencies: input.ignore_dependencies,
+        },
+        input.mock_settings,
+        input.operation_id,
+    )?;
 
     let target_url = join_endpoint_and_path(input.target_endpoint, &input.case.payload.entry.path);
     let method =
@@ -383,13 +406,23 @@ async fn run_single_case_exchange(
         .header("sp-schedule-replay", "true")
         .header("sp-replay-id", &replay_id);
 
+    if let Some(sig) = sessions
+        .sign_recorded_request(
+            input.workspace_id,
+            &replay_id,
+            recorded_tid,
+            input.case.service_name.as_str(),
+        )
+        .await?
+    {
+        req_builder = req_builder.header(crate::replay_signature::HEADER, sig);
+    }
     if let Some(seg_id) = input.case.payload.entry.segment_id.as_deref() {
         req_builder = req_builder.header("sp-segment-id", seg_id);
     }
-    if input.ignore_dependencies {
-        req_builder = req_builder.header("sp-ignore-dependencies", "true");
-    }
-    for (hdr_k, hdr_v) in &input.case.payload.entry.headers {
+    let mut headers = input.case.payload.entry.headers.clone();
+    crate::mocker::strip_replay_headers(&mut headers);
+    for (hdr_k, hdr_v) in &headers {
         let lower = hdr_k.trim().to_ascii_lowercase();
         if matches!(
             lower.as_str(),
@@ -415,7 +448,6 @@ async fn run_single_case_exchange(
                 | "sp-schedule-replay"
                 | "sp-replay-id"
                 | "sp-segment-id"
-                | "sp-ignore-dependencies"
         ) || lower.starts_with("x-forwarded-")
         {
             continue;
@@ -428,7 +460,7 @@ async fn run_single_case_exchange(
 
     let send_res = req_builder.send().await;
     let finished_session =
-        sessions.finish_session(input.workspace_id, &replay_id, Some(recorded_tid));
+        sessions.snapshot_session(input.workspace_id, &replay_id, Some(recorded_tid));
     let unrecorded_deps = finished_session
         .as_ref()
         .map(|s| s.unrecorded_dependencies.as_slice())
@@ -614,7 +646,7 @@ pub fn default_replay_http_client() -> Result<reqwest::Client> {
         .context("build replay HTTP client")
 }
 
-async fn load_plan_cases(
+pub(crate) async fn load_plan_cases(
     store: &dyn ReplayCaseStore,
     workspace_id: WorkspaceId,
     plan: &ReplayPlan,

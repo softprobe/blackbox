@@ -10,6 +10,7 @@ use crate::domain::{
     TestCaseFilter, TestCasePayload, TestCaseSource, WorkspaceId,
 };
 use crate::payload_resolver::HttpPayloadCaptureMeta;
+use crate::repo::ArexRepository;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -500,6 +501,7 @@ impl ReplayCaseDocument {
             version: self.metadata.version.clone(),
             payload: TestCasePayload {
                 entry: EntryCapture {
+                    agent: None,
                     method,
                     path,
                     headers: self.request.headers.clone(),
@@ -746,6 +748,236 @@ pub trait ReplayCaseStore: Send + Sync {
         case_id: Option<&'a str>,
         limit: usize,
     ) -> BoxFuture<'a, Result<Vec<CompareResult>>>;
+}
+
+/// Hosted PostgreSQL backend delegating to [`ArexRepository`].
+#[derive(Clone)]
+pub struct PostgresCaseStore {
+    repo: ArexRepository,
+}
+
+impl PostgresCaseStore {
+    pub fn new(repo: ArexRepository) -> Self {
+        Self { repo }
+    }
+}
+
+impl ReplayCaseStore for PostgresCaseStore {
+    fn get_test_case(
+        &self,
+        workspace_id: WorkspaceId,
+        id: &str,
+    ) -> BoxFuture<'_, Result<Option<TestCase>>> {
+        let id = id.to_string();
+        Box::pin(async move { self.repo.get_test_case(workspace_id, &id).await })
+    }
+
+    fn list_test_cases(
+        &self,
+        workspace_id: WorkspaceId,
+        filter: &TestCaseFilter,
+    ) -> BoxFuture<'_, Result<Vec<TestCase>>> {
+        let filter = filter.clone();
+        Box::pin(async move { self.repo.list_test_cases(workspace_id, &filter).await })
+    }
+
+    fn upsert_test_case<'a>(&'a self, input: &'a TestCase) -> BoxFuture<'a, Result<TestCase>> {
+        Box::pin(async move { self.repo.upsert_test_case(input).await })
+    }
+
+    fn delete_test_case(&self, workspace_id: WorkspaceId, id: &str) -> BoxFuture<'_, Result<bool>> {
+        let id = id.to_string();
+        Box::pin(async move { self.repo.delete_test_case(workspace_id, &id).await })
+    }
+
+    fn get_case_assertions(
+        &self,
+        workspace_id: WorkspaceId,
+        id: &str,
+    ) -> BoxFuture<'_, Result<(Vec<ReplayPolicy>, Vec<CelAssertionSpec>)>> {
+        let id = id.to_string();
+        Box::pin(async move {
+            let Some(doc_rec) = self
+                .repo
+                .get_test_case_document(workspace_id, &id, None)
+                .await?
+            else {
+                return Ok((Vec::new(), Vec::new()));
+            };
+            let Some(arex_spec) = doc_rec.payload.get("arexSpec") else {
+                return Ok((Vec::new(), Vec::new()));
+            };
+
+            let mut cel_specs = Vec::new();
+            if let Some(raw_assertions) = arex_spec
+                .get("assertionRules")
+                .and_then(|ar| ar.get("assertions"))
+                .filter(|v| !v.is_null())
+            {
+                cel_specs = serde_json::from_value::<Vec<CelAssertionSpec>>(raw_assertions.clone())
+                    .with_context(|| {
+                        format!(
+                            "parse test_case_document `{id}` arexSpec.assertionRules.assertions"
+                        )
+                    })?;
+                for spec in &cel_specs {
+                    validate_case_assertion(&spec.expression).map_err(|err| {
+                        anyhow!(
+                            "invalid CEL assertion `{}` on test_case_document `{id}`: {err}",
+                            spec.expression
+                        )
+                    })?;
+                }
+            }
+
+            let mut policies = Vec::new();
+            if let Some(raw_compare) = arex_spec.get("compareRules").filter(|v| !v.is_null()) {
+                let compare: ReplayCaseCompareRules = serde_json::from_value(raw_compare.clone())
+                    .with_context(|| {
+                    format!("parse test_case_document `{id}` arexSpec.compareRules")
+                })?;
+                let service_name = doc_rec.service_name.clone();
+                let now = doc_rec.updated_at;
+                if !compare.ignore_paths.is_empty() {
+                    policies.push(ReplayPolicy {
+                        workspace_id,
+                        id: format!("case-ignore-{id}"),
+                        service_name: service_name.clone(),
+                        kind: PolicyKind::IgnoreRule,
+                        operation_name: None,
+                        payload: json!({ "paths": compare.ignore_paths }),
+                        updated_at: now,
+                    });
+                }
+                for (tidx, tol) in compare.time_tolerances.iter().enumerate() {
+                    policies.push(ReplayPolicy {
+                        workspace_id,
+                        id: format!("case-time-{id}-{tidx}"),
+                        service_name: service_name.clone(),
+                        kind: PolicyKind::TimeTolerance,
+                        operation_name: None,
+                        payload: json!({
+                            "toleranceMs": tol.tolerance_ms,
+                            "paths": tol.paths,
+                        }),
+                        updated_at: now,
+                    });
+                }
+            }
+
+            Ok((policies, cel_specs))
+        })
+    }
+
+    fn upsert_replay_policy<'a>(
+        &'a self,
+        policy: &'a ReplayPolicy,
+    ) -> BoxFuture<'a, Result<ReplayPolicy>> {
+        Box::pin(async move { self.repo.upsert_replay_policy(policy).await })
+    }
+
+    fn list_replay_policies<'a>(
+        &'a self,
+        workspace_id: WorkspaceId,
+        service_name: Option<&'a ServiceName>,
+        kind: Option<PolicyKind>,
+    ) -> BoxFuture<'a, Result<Vec<ReplayPolicy>>> {
+        Box::pin(async move {
+            self.repo
+                .list_replay_policies(workspace_id, service_name, kind)
+                .await
+        })
+    }
+
+    fn delete_replay_policy(
+        &self,
+        workspace_id: WorkspaceId,
+        id: &str,
+    ) -> BoxFuture<'_, Result<bool>> {
+        let id = id.to_string();
+        Box::pin(async move { self.repo.delete_replay_policy(workspace_id, &id).await })
+    }
+
+    fn upsert_replay_plan<'a>(&'a self, plan: &'a ReplayPlan) -> BoxFuture<'a, Result<ReplayPlan>> {
+        Box::pin(async move { self.repo.upsert_replay_plan(plan).await })
+    }
+
+    fn update_replay_plan_status(
+        &self,
+        workspace_id: WorkspaceId,
+        plan_id: &str,
+        status: ReplayPlanStatus,
+    ) -> BoxFuture<'_, Result<Option<ReplayPlan>>> {
+        let plan_id = plan_id.to_string();
+        Box::pin(async move {
+            self.repo
+                .update_replay_plan_status(workspace_id, &plan_id, status)
+                .await
+        })
+    }
+
+    fn get_replay_plan(
+        &self,
+        workspace_id: WorkspaceId,
+        id: &str,
+    ) -> BoxFuture<'_, Result<Option<ReplayPlan>>> {
+        let id = id.to_string();
+        Box::pin(async move { self.repo.get_replay_plan(workspace_id, &id).await })
+    }
+
+    fn list_replay_plans<'a>(
+        &'a self,
+        workspace_id: WorkspaceId,
+        service_name: Option<&'a ServiceName>,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<Vec<ReplayPlan>>> {
+        Box::pin(async move {
+            self.repo
+                .list_replay_plans(workspace_id, service_name, limit)
+                .await
+        })
+    }
+
+    fn upsert_replay_plan_item<'a>(
+        &'a self,
+        item: &'a ReplayPlanItem,
+    ) -> BoxFuture<'a, Result<ReplayPlanItem>> {
+        Box::pin(async move { self.repo.upsert_replay_plan_item(item).await })
+    }
+
+    fn list_replay_plan_items(
+        &self,
+        workspace_id: WorkspaceId,
+        plan_id: &str,
+    ) -> BoxFuture<'_, Result<Vec<ReplayPlanItem>>> {
+        let plan_id = plan_id.to_string();
+        Box::pin(async move {
+            self.repo
+                .list_replay_plan_items(workspace_id, &plan_id)
+                .await
+        })
+    }
+
+    fn insert_compare_result<'a>(
+        &'a self,
+        result: &'a CompareResult,
+    ) -> BoxFuture<'a, Result<CompareResult>> {
+        Box::pin(async move { self.repo.insert_compare_result(result).await })
+    }
+
+    fn list_compare_results<'a>(
+        &'a self,
+        workspace_id: WorkspaceId,
+        plan_id: Option<&'a str>,
+        case_id: Option<&'a str>,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<Vec<CompareResult>>> {
+        Box::pin(async move {
+            self.repo
+                .list_compare_results(workspace_id, plan_id, case_id, limit)
+                .await
+        })
+    }
 }
 
 /// Fail-closed store returned in cloud mode when no Postgres/extension store backs replay cases.
@@ -1520,6 +1752,7 @@ assertions:
             version: None,
             payload: TestCasePayload {
                 entry: EntryCapture {
+                    agent: None,
                     method: "POST".to_string(),
                     path: "/api/flights/search".to_string(),
                     headers: BTreeMap::new(),

@@ -24,3 +24,9 @@ test: dist/image/bin/blackbox
 
 e2e: $(if $(BLACKBOX_IMAGE),,image)
 	BLACKBOX_IMAGE="$(or $(BLACKBOX_IMAGE),$(IMAGE))" uv run --no-project --with-requirements e2e/requirements.txt pytest -v e2e --storage-mode="$(STORAGE_MODE)"
+
+.PHONY: test-arex
+test-arex: dist/image/bin/blackbox
+	DUCKLAKE_EXTENSION_PATH="$(CURDIR)/dist/image/lib/ducklake.duckdb_extension" \
+	LD_LIBRARY_PATH="$(CURDIR)/dist/image/lib" DYLD_LIBRARY_PATH="$(CURDIR)/dist/image/lib" \
+	DUCKDB_DOWNLOAD_LIB=1 ./scripts/test-arex.sh

@@ -1,0 +1,63 @@
+name: Arex CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arex:
+    name: Arex native and end-to-end tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      DUCKDB_DOWNLOAD_LIB: '1'
+      DUCKLAKE_EXTENSION_PATH: ${{ github.workspace }}/dist/image/lib/ducklake.duckdb_extension
+      LD_LIBRARY_PATH: ${{ github.workspace }}/dist/image/lib
+      BLACKBOX: ${{ github.workspace }}/target/debug/blackbox
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang mold cmake pkg-config protobuf-compiler libssl-dev patchelf
+      - name: Cache Rust dependencies for this pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+            target/duckdb-download
+          key: arex-debug-v1-pr-${{ github.event.pull_request.number }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml') }}
+      - name: Build Blackbox and matching DuckLake libraries
+        run: |
+          ./scripts/build-blackbox-bundle.sh --profile debug
+          mkdir -p dist/image
+          tar -xzf dist/blackbox/blackbox-linux-amd64.tar.gz -C dist/image
+      - name: Check Rust formatting and lint all targets
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Run native tests including PostgreSQL replay and live injection
+        run: ./scripts/test-arex.sh
+      - name: Run Arex end-to-end tests against the PR binary
+        run: bash scripts/test-arex-e2e.sh
