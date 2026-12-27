@@ -86,8 +86,9 @@ export class FlowError extends Error {
     public code: string,
     message: string,
     public exitCode = 2,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
   }
 }
 

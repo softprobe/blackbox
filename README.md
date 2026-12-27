@@ -74,6 +74,76 @@ The terminal shows flow and step progress, a final result summary, and run stati
 
 Watch lets you pause after a step, control the page, edit the Markdown, and ask the model to help clarify an assertion. Save the Markdown before selecting **Rerun**. Environment variables are read when watch starts. Restart it after changing them.
 
+## Run from Node.js
+
+Import the web runner from `uwright` in trusted test code. Give each run a fresh lifecycle when the test needs backend evidence or request interception. Markdown describes behavior and cannot import handlers.
+
+```ts
+import { runFlow } from 'uwright';
+
+await runFlow({
+  flow: 'uwright/flows/search.flow.md',
+  mode: 'strict',
+  async start({ context, baseURL }) {
+    const responses: number[] = [];
+    const onResponse = (response: import('playwright').Response) => {
+      if (response.url() === new URL('/api/search', baseURL).href) responses.push(response.status());
+    };
+    context.on('response', onResponse);
+    return {
+      beforeStep({ source, line, text }) {
+        console.log(source, line, text);
+      },
+      verify() {
+        if (responses.length !== 1 || responses[0] !== 200) throw new Error('Expected one successful search');
+      },
+      stop() {
+        context.off('response', onResponse);
+      },
+    };
+  },
+});
+```
+
+`runFlow` uses the workspace configuration, reports and locks. Choose `heal` to record or refresh a plan or `strict` to replay it. The promise resolves with a report or rejects on failure.
+
+- Uwright awaits `start({ root, flow, baseURL, context })` after preflight, before the first application request. `root` defaults to the current directory and is absolute in hooks. `flow` is relative to it. If startup throws, the starter must unwind its own partial setup.
+- The optional `beforeStep` runs before each authored item, including setup, nested skill invocations and postconditions, outcomes and teardown. It receives the live `page`, top-level `flow`, document `source`, `line`, `section`, one-based section `index`, `text`, `kind`, `id` and optional `parentId`.
+- After the flow succeeds, Uwright awaits `verify({ page })`. It awaits `stop()` exactly once for every started lifecycle, including on errors, before closing the managed browser. Verification and cleanup must both succeed for a passing run and a new lock. If the flow and cleanup both fail, the error includes both failures. Managed runs retain the original hook error as a cause for programmatic use. Log the redacted message, since the original cause may contain sensitive data.
+
+### Use existing Playwright actions and assertions
+
+With an isolated Playwright test fixture, call `runPlaywrightFlow` before navigating. Keep the first navigation in a step. The caller owns the page and context. This path uses no workspace config, AI, skill expansion or locks.
+
+```md
+---
+name: Search flights
+---
+## Steps
+1. Open the flight search.
+## Expected Outcome
+- The search form appears.
+```
+
+```ts
+import { expect, test } from '@playwright/test';
+import { runPlaywrightFlow } from 'uwright';
+
+test('search', async ({ page, baseURL }) => {
+  await runPlaywrightFlow({
+    flow: 'uwright/flows/search.flow.md',
+    baseURL: baseURL!,
+    page,
+    steps: {
+      'Open the flight search.': async ({ page }) => { await page.goto('/search'); },
+      'The search form appears.': async ({ page }) => { await expect(page.getByRole('form')).toBeVisible(); },
+    },
+  });
+});
+```
+
+Pass the same `start` hook here to verify backend behavior. Bind every setup, step, expected outcome and teardown item by its exact text, including punctuation and inline Markdown. Use distinct text for each. Uwright rejects missing, duplicate or stale bindings before starting and runs the callbacks in Markdown order. An assertion must throw or reject on failure.
+
 ## Organize your tests
 
 Commit `uwright/`, including its config, flows, skills, context, non-sensitive fixtures, and locks. Review generated lock changes for sensitive data before committing. `uwright/.gitignore` excludes local artifacts and lock publication state. Existing workspaces using `uwright.config.yaml` continue to work with their configured paths.

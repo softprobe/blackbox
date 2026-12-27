@@ -21,7 +21,7 @@ Use this map to choose the user path and its focused regression checks. The full
 
 ## Features
 
-- [Flow authoring and runs](./flow-authoring-and-runs.md) covers initialization, validation, compilation, browser actions, checks, and execution modes.
+- [Flow authoring and runs](./flow-authoring-and-runs.md) covers initialization, validation, compilation, browser actions, checks, execution modes, lifecycle hooks and Playwright bindings.
 - [Recordings and locks](./recordings-and-locks.md) covers strict replay, healing, lock status, diff, migration, and recovery.
 - [Watch](./watch.md) covers the live browser view, pause and resume, manual actions, edits, and reruns.
 - [CLI and MCP](./cli-and-mcp.md) covers the installed package, workspace commands, and MCP client integration.

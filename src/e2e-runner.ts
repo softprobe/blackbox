@@ -3,13 +3,14 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { launch, type Secret } from '@e2e-dev/core';
 import { createAgent } from '@e2e-dev/core/agent';
-import { surfaceOf, web } from '@e2e-dev/web/engine';
+import { type PlaywrightLiveSurface, surfaceOf, web } from '@e2e-dev/web/engine';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import { modelFor, providerOptionsFor } from './ai-provider.js';
 import { ensureBrowserInstalled } from './browser-install.js';
 import { compiledSectionSchema, type E2EPlan, invocationSuffix, newE2EPlan, stageE2ELock } from './e2e-lock.js';
 import { preflightE2E } from './e2e-preflight.js';
+import { type FlowLifecycle, type StartFlow, withCleanup, withLifecycle } from './lifecycle.js';
 import { type Document, FlowError, type RunOutcome, type Workspace } from './model.js';
 import { captureNavigation, type Navigation, replayNavigation } from './navigation-action.js';
 import { RunLog } from './run-log.js';
@@ -121,6 +122,7 @@ export async function runE2E(
   mode: string,
   watch?: Watch,
   progress?: RunProgress,
+  start?: StartFlow,
 ): Promise<Report> {
   const failureOutcomes = new WeakMap<Error, RunOutcome>();
 
@@ -239,31 +241,27 @@ export async function runE2E(
   log(
     'Experimental e2e runtime: action recordings are stored in the flow lock; model-call limits apply per operation, not per flow. Traces can contain secrets.\n',
   );
-  try {
-    const session = await host.newSession();
-    const surface = surfaceOf(engine);
-    if (!surface) throw new FlowError('TRACE_UNAVAILABLE', 'Unable to access browser tracing.');
-    const browserSurface = surface;
-    await surface.context().tracing.start({ screenshots: true, snapshots: true, sources: true });
-    tracing = true;
-    recordings = await stageE2ELock(ws, flow, Object.values(secretValues));
-    plan = await recordings.loadPlan(plan, strict);
-    if (strict) await preflightE2E(ws, flow, plan, recordings.directory);
-    watch?.plan(flowPlan(ws, flow, plan).map((item) => ({ ...item, text: redact(item.text) })));
+  const flowPath = path.relative(ws.root, flow.path).split(path.sep).join('/');
+  async function runBrowser(
+    session: Awaited<ReturnType<typeof host.newSession>>,
+    browserSurface: PlaywrightLiveSurface,
+    directory: string,
+    hooks?: FlowLifecycle,
+  ) {
     await session.app.open(plan.policy.initialPath);
     if (watch) {
-      await watch.attach(surface.page());
+      await watch.attach(browserSurface.page());
       await watch.waitForViewer();
       await watch.waitForStart();
     }
     const record = (event: RunEvent) =>
-      viewer.add(event, (file) => surface.page().screenshot({ path: file, timeout: 5000 }));
+      viewer.add(event, (file) => browserSurface.page().screenshot({ path: file, timeout: 5000 }));
     const agent = createAgent(session, {
       model: modelFor(ws.config.ai, ws.config.ai.explorerModel),
       judge: modelFor(ws.config.ai, ws.config.ai.judgeModel),
       maxSteps: Math.min(ws.config.ai.maxStepsPerExplore, 100),
       maxModelCalls: Math.min(ws.config.ai.maxModelCallsPerFlow, 100),
-      cache: { dir: recordings.directory, mode: strict ? 'read-only' : 'read-write', strict },
+      cache: { dir: directory, mode: strict ? 'read-only' : 'read-write', strict },
     });
     const completed: string[] = [];
     async function bind(
@@ -456,6 +454,18 @@ ${context}`);
           progress?.step?.(redact(item.text), 'running');
           let detail: string | undefined = kind === 'check' ? 'Model-assisted check' : undefined;
           try {
+            await hooks?.beforeStep?.({
+              page: browserSurface.page(),
+              flow: flowPath,
+              source,
+              section,
+              index: i + 1,
+              line: item.line,
+              text: item.text,
+              id,
+              parentId,
+              kind,
+            });
             if (valueBinding) {
               const current = await readRuntimeValue(browserSurface.page(), valueBinding.source);
               if (valueBinding.operation === 'capture') runtimeValues.set(valueBinding.key, current);
@@ -741,35 +751,42 @@ Current step: ${item.text}`,
             const failure = new FlowError(
               error instanceof FlowError ? error.code : 'STEP_FAILED',
               `${source}:${item.line} ${redact(item.text)}: ${detail}`,
+              2,
+              hooks ? { cause: error } : undefined,
             );
             failureOutcomes.set(failure, failureOutcome(error));
             throw failure;
           }
         }
       }
-      let primary: unknown;
-      try {
+      async function runSections() {
         await executeSection('setup');
         await executeSection('steps');
-        const outcomes = doc === flow ? (doc.sections['expected outcome'] ?? []) : (doc.sections.postconditions ?? []);
-        for (const item of outcomes) {
+        const section = doc === flow ? 'expected outcome' : 'postconditions';
+        for (const [i, item] of (doc.sections[section] ?? []).entries()) {
           const id = `${parentId ? `${parentId}>` : ''}${source}:${item.line}`;
-          await watch?.boundary(
-            redact(item.text),
-            id,
-            parentId,
-            'check',
-            doc === flow ? 'expected outcome' : 'postconditions',
-          );
+          await watch?.boundary(redact(item.text), id, parentId, 'check', section);
           progress?.step?.(redact(item.text), 'running');
           let claim = item.text;
           for (const key of Object.keys(scopedParams)) claim = claim.split('`' + key + '`').join('{' + key + '}');
-          const checkKey = `${source}:${doc === flow ? 'expected outcome' : 'postconditions'}:${item.line}${invocation}`;
+          const checkKey = `${source}:${section}:${item.line}${invocation}`;
           if (strict && !plan.assertions[checkKey])
             throw new FlowError('LOCK_INCOMPLETE', `Missing assertion ${checkKey}`, 3);
           const check =
             plan.assertions[checkKey] ?? redact(`${fullContext()}\nEvaluate only this current check: ${claim}`);
           try {
+            await hooks?.beforeStep?.({
+              page: browserSurface.page(),
+              flow: flowPath,
+              source,
+              section,
+              index: i + 1,
+              line: item.line,
+              text: item.text,
+              id,
+              parentId,
+              kind: 'check',
+            });
             await agent.waitFor(check, {
               params: scopedParams,
               vision: plan.policy.checkVision,
@@ -782,7 +799,12 @@ Current step: ${item.text}`,
             progress?.step?.(redact(item.text), 'failed');
             watch?.add({ text: redact(item.text), status: 'failed', detail: `${source}:${item.line} · ${detail}` }, id);
             throw markFailure(
-              new FlowError('ASSERTION_FAILED', `${source}:${item.line} ${redact(item.text)}: ${detail}`),
+              new FlowError(
+                'ASSERTION_FAILED',
+                `${source}:${item.line} ${redact(item.text)}: ${detail}`,
+                2,
+                hooks ? { cause: error } : undefined,
+              ),
               'check',
             );
           }
@@ -796,18 +818,35 @@ Current step: ${item.text}`,
             id,
           );
         }
-      } catch (error) {
-        primary = error;
-      } finally {
+      }
+      await withCleanup(runSections, async () => {
         try {
           await executeSection('teardown');
         } catch (error) {
+          if (hooks) throw error;
           await log(`Teardown failed: ${redact(error instanceof Error ? error.message : String(error))}\n`);
         }
-      }
-      if (primary) throw primary;
+      });
     }
     await execute(flow, {}, []);
+  }
+  try {
+    const session = await host.newSession();
+    const surface = surfaceOf(engine);
+    if (!surface) throw new FlowError('TRACE_UNAVAILABLE', 'Unable to access browser tracing.');
+    await surface.context().tracing.start({ screenshots: true, snapshots: true, sources: true });
+    tracing = true;
+    recordings = await stageE2ELock(ws, flow, Object.values(secretValues));
+    plan = await recordings.loadPlan(plan, strict);
+    if (strict) await preflightE2E(ws, flow, plan, recordings.directory);
+    watch?.plan(flowPlan(ws, flow, plan).map((item) => ({ ...item, text: redact(item.text) })));
+    const directory = recordings.directory;
+    await withLifecycle(
+      start,
+      { root: ws.root, flow: flowPath, baseURL: ws.config.target.baseUrl, context: surface.context() },
+      () => surface.page(),
+      (hooks) => runBrowser(session, surface, directory, hooks),
+    );
     succeeded = true;
     return report;
   } catch (error) {
@@ -826,7 +865,8 @@ Current step: ${item.text}`,
         await surface.page().screenshot({ path: file, timeout: 5000 });
       },
     );
-    const outcome = failureOutcome(error);
+    const primary = error instanceof AggregateError ? error.errors[0] : error;
+    const outcome = failureOutcome(primary);
     await viewer.finish('failed', outcome);
     watch?.done(
       watch.signal.aborted ? 'stopped' : outcome.verdict === 'inconclusive' ? 'inconclusive' : 'failed',
@@ -834,8 +874,18 @@ Current step: ${item.text}`,
     );
     const detail = error instanceof Error ? error.message : String(error);
     const code =
-      error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'E2E_RUNTIME_ERROR';
-    const failure = error instanceof FlowError ? error : new FlowError(code, redact(detail), 1);
+      primary instanceof Error && 'code' in primary && typeof primary.code === 'string'
+        ? primary.code
+        : 'E2E_RUNTIME_ERROR';
+    const failure =
+      error instanceof FlowError && detail === redact(detail) && code === redact(code)
+        ? error
+        : new FlowError(
+            redact(code),
+            redact(detail),
+            primary instanceof FlowError ? primary.exitCode : 1,
+            start ? { cause: error } : undefined,
+          );
     failure.artifacts = {
       outcome,
       reportFile: viewer.file,

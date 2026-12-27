@@ -1,0 +1,85 @@
+import path from 'node:path';
+import { type FlowStep, type StartFlow, withCleanup, withLifecycle } from './lifecycle.js';
+import { FlowError } from './model.js';
+import { loadWorkspace, parseDocument, validateDocument } from './workspace.js';
+
+export type { FlowContext, FlowLifecycle, FlowStep, StartFlow } from './lifecycle.js';
+export { FlowError } from './model.js';
+
+type FlowOptions = {
+  root?: string;
+  flow: string;
+};
+
+export async function runFlow(options: FlowOptions & { mode: 'heal' | 'strict'; start?: StartFlow }) {
+  const root = path.resolve(options.root ?? '.');
+  const ws = await loadWorkspace(root);
+  const file = path.resolve(root, options.flow);
+  const flow = ws.flows.find((doc) => doc.path === file);
+  if (!flow) throw new FlowError('FLOW_NOT_FOUND', `Flow not found in workspace: ${options.flow}`);
+  if (ws.config.execution.runtime !== 'e2e')
+    throw new FlowError('UNSUPPORTED_RUNTIME', 'runFlow requires the e2e runtime');
+  const { runE2E } = await import('./e2e-runner.js');
+  return runE2E(ws, flow, options.mode, undefined, undefined, options.start);
+}
+
+// Infer the caller's Page and BrowserContext together. The test suite can use a
+// different Playwright version from the managed web runtime.
+export async function runPlaywrightFlow<P, C>(
+  options: FlowOptions & {
+    baseURL: string;
+    page: P & { context(): C };
+    start?: StartFlow<P, C>;
+    steps: Record<string, (step: FlowStep<P>) => void | Promise<void>>;
+  },
+) {
+  const { page, baseURL, steps, start } = options;
+  const root = path.resolve(options.root ?? '.');
+  const file = path.resolve(root, options.flow);
+  const flow = path.relative(root, file).split(path.sep).join('/');
+  if (!flow.endsWith('.flow.md')) throw new FlowError('FLOW_NOT_FOUND', 'Expected a .flow.md file');
+  const doc = await parseDocument(file);
+  validateDocument(doc);
+  const bindings = new Map(Object.entries(steps));
+  const plan = (['setup', 'steps', 'expected outcome', 'teardown'] as const).flatMap((section) =>
+    (doc.sections[section] ?? []).map(({ line, text }, index) => {
+      const id = `${flow}:${line}`;
+      const run = bindings.get(text);
+      if (typeof run !== 'function')
+        throw new FlowError('INVALID_BINDING', `${id}: missing or repeated binding: ${text}`);
+      bindings.delete(text);
+      const step: FlowStep<P> = {
+        page,
+        flow,
+        source: flow,
+        section,
+        index: index + 1,
+        line,
+        text,
+        id,
+        kind: section === 'expected outcome' ? 'check' : 'action',
+      };
+      return { step: Object.freeze(step), run };
+    }),
+  );
+  if (bindings.size)
+    throw new FlowError('INVALID_BINDING', `${flow}: unused bindings: ${[...bindings.keys()].join(', ')}`);
+  await withLifecycle<P, C>(
+    start,
+    { root, flow, baseURL, context: page.context() },
+    () => page,
+    async (hooks) => {
+      async function execute(teardown: boolean) {
+        for (const { step, run } of plan) {
+          if ((step.section === 'teardown') !== teardown) continue;
+          await hooks?.beforeStep?.(step);
+          await run(step);
+        }
+      }
+      await withCleanup(
+        () => execute(false),
+        () => execute(true),
+      );
+    },
+  );
+}

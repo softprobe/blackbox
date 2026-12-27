@@ -19,6 +19,16 @@ try {
   const cli = path.join(root, 'node_modules', 'uwright', 'dist', 'cli.js');
   run(process.execPath, [cli, 'init'], root);
   run(process.execPath, [cli, 'validate'], root);
+  run(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { runFlow, runPlaywrightFlow } from 'uwright';
+    const flow = 'uwright/flows/flight-search.flow.md';
+    const start = () => assert.fail('Invalid modes and bindings must fail before startup');
+    await assert.rejects(runFlow({ flow, start, mode: 'typo' }), { code: 'UNSUPPORTED_MODE' });
+    await assert.rejects(runPlaywrightFlow({ flow, start, steps: {} }), { code: 'INVALID_BINDING' });
+  `], root);
+  await readFile(path.join(root, 'node_modules', 'uwright', 'dist', 'index.d.ts'));
+  console.log('Installed Node runners reject an invalid mode and stale Markdown bindings before startup.');
   const result = run('npx', ['--no-install', 'uwright', 'run', '--mode', 'strict'], root, 3);
   if (!result.includes('LOCK_MISSING_IN_STRICT_MODE')) throw new Error(`Expected a missing lock after starting the engine: ${result}`);
   for (const message of [

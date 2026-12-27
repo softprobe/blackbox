@@ -26,7 +26,13 @@ export async function parseDocument(file: string): Promise<Document> {
   const source = await readFile(file, 'utf8');
   let parsed: ReturnType<typeof matter>;
   try {
-    parsed = matter(source);
+    parsed = matter(source, {
+      engines: {
+        javascript: () => {
+          throw new Error('Executable front matter is not supported');
+        },
+      },
+    });
   } catch (e) {
     throw new FlowError('MARKDOWN_LINT_ERROR', `${file}:1: ${String(e)}`);
   }
@@ -73,6 +79,14 @@ export async function parseDocument(file: string): Promise<Document> {
   return { path: file, source, frontmatter: fm.data, sections };
 }
 
+export function validateDocument(d: Document) {
+  const required = d.path.endsWith('.flow.md') ? 'expected outcome' : 'postconditions';
+  if (!d.frontmatter.name) throw new FlowError('MARKDOWN_LINT_ERROR', `${d.path}:1: name is required`);
+  if (!d.sections.steps?.length || !d.sections[required]?.length)
+    throw new FlowError('MARKDOWN_LINT_ERROR', `${d.path}:1: nonempty Steps and ${required} sections are required`);
+  return d.frontmatter.name;
+}
+
 export async function loadWorkspace(root = process.cwd()): Promise<Workspace> {
   const legacyPath = path.join(root, 'uwright.config.yaml');
   const newPath = path.join(root, 'uwright', 'config.yaml');
@@ -117,14 +131,10 @@ export async function loadWorkspace(root = process.cwd()): Promise<Workspace> {
     contexts = docs.filter((d) => path.basename(d.path) === 'CONTEXT.md');
   const names = new Set<string>();
   for (const d of [...flows, ...skills]) {
-    const required = d.path.endsWith('.flow.md') ? 'expected outcome' : 'postconditions';
-    if (!d.frontmatter.name) throw new FlowError('MARKDOWN_LINT_ERROR', `${d.path}:1: name is required`);
-    if (!d.sections.steps?.length || !d.sections[required]?.length)
-      throw new FlowError('MARKDOWN_LINT_ERROR', `${d.path}:1: nonempty Steps and ${required} sections are required`);
+    const name = validateDocument(d);
     if (d.path.endsWith('.skill.md')) {
-      if (names.has(d.frontmatter.name))
-        throw new FlowError('MARKDOWN_LINT_ERROR', `${d.path}:1: duplicate skill ${d.frontmatter.name}`);
-      names.add(d.frontmatter.name);
+      if (names.has(name)) throw new FlowError('MARKDOWN_LINT_ERROR', `${d.path}:1: duplicate skill ${name}`);
+      names.add(name);
     }
   }
   return { root, config: parsed.data, flows, skills, contexts };

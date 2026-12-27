@@ -3,12 +3,15 @@
   "version": "0.1.4",
   "description": "Markdown-first UI end-to-end testing",
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "bin": {
     "uwright": "dist/cli.js"
   },
   "files": [
     "dist",
-    "!dist/telemetry.js"
+    "!dist/telemetry.js",
+    "!dist/telemetry.d.ts"
   ],
   "engines": {
     "node": "^22.22.3 || >=24.8.0"
