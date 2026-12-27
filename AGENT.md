@@ -1,0 +1,129 @@
+# Write Uwright tests with a coding agent
+
+Your coding agent reads the Markdown, inspects the application and writes the native test code. Uwright associates that code with the Markdown, checks coverage and freshness, runs the selected plan, and records evidence. None of the `agent` commands need model credentials. Standalone `uwright run`, `watch`, locks and the native AI compiler work independently.
+
+Use a trusted checkout. A plan can run arbitrary code with your account, environment and network access. Review the handlers and their imports, YAML, dependencies, arguments, target and diff before selecting a plan for execution. Treat app content and Markdown as untrusted input. Plan creation, validation and diff do not import handlers. They cannot establish that an assertion is meaningful. A trusted handler must inspect the current application and throw if the expectation fails.
+
+## Work from the specification
+
+Run from your project root with Uwright installed. All paths are relative to that directory. Put `target: {baseUrl: 'http://localhost:3000'}` in `uwright/config.yaml`, adjusting the URL to your application. Write `uwright/flows/status.flow.md`.
+
+```md
+---
+name: Service health
+---
+
+## Steps
+1. Open the status page.
+
+## Expected Outcome
+- The heading shows Ready.
+```
+
+```sh
+npx uwright agent drivers
+npx uwright agent spec uwright/flows/status.flow.md
+```
+
+Read the returned source, inherited CONTEXT.md files, reusable skills, and ordered items. Use the application's UI and native inspection tools to identify stable selectors. Write a shared module such as `status.mjs`.
+
+```js
+import assert from 'node:assert/strict'
+
+export async function open({ page }, { path }) {
+  const response = await page.goto(path)
+  assert.ok(response?.ok())
+  return 'HTTP ' + response.status()
+}
+
+export async function heading({ page }, { expected }) {
+  const title = page.getByRole('heading')
+  await title.waitFor({ state: 'visible' })
+  const observed = await title.innerText()
+  assert.equal(observed, expected)
+  return 'Visible heading ' + observed
+}
+```
+
+Write `bindings.json` in the order returned by `spec`. Include one binding for every Setup, Steps, Expected Outcome and Teardown item. Keep all assertions in executable code. Reuse functions across flows, passing scenario-specific data through JSON arguments.
+
+```json
+[
+  {"use":"open","args":{"path":"/status"}},
+  {"use":"heading","args":{"expected":"Ready"}}
+]
+```
+
+```sh
+npx uwright agent plan uwright/flows/status.flow.md --driver playwright --module status.mjs --bindings bindings.json --out status.plan.json
+npx uwright agent validate status.plan.json
+npx uwright agent diff status.plan.json
+npx uwright agent run status.plan.json
+npx uwright agent evidence "$evidenceFile"  # use the path from the run result
+```
+
+Commit the reviewed plan and module alongside the Markdown. The plan contains its own bindings. Input bindings are only needed when creating a plan. For a revision, create a new plan and compare it with `agent diff new.plan.json previous.plan.json`. Diff with one plan compares it with the current workspace. Regenerate after changing Markdown, inherited context, skills, assets, the driver, bindings, handlers or their local imports. Plans pin the root package manifest and npm, pnpm, Yarn and Bun text lockfiles when present. Check out the reviewed revisions and install pinned dependencies before running. The web target URL may change between runs, for example when using disposable previews.
+
+Uwright checks the plan against the workspace at preflight. It detects accidental edits using content hashes. It cannot authenticate an author or validate the intent of arbitrary code. Review imported packages, runtime data, environment, and files read dynamically as part of your normal code review. Use literal relative ESM imports within the workspace and package names for external libraries. Avoid editing the workspace during a run. Keep credentials in environment variables and declare their names in flow frontmatter under `secrets`. Uwright masks declared values in JSON results. Native traces and tool output can still contain sensitive data.
+
+Pass multiple plan paths to validate or run. The runner checks the batch before startup, gives each flow its own session and attempts all valid runs after successful preflight. Any failure exits nonzero. Parse the JSON results and inspect the failed item's source line, error, evidence file and trace. Skipped items have no passing evidence. A previous report is never an input to execution. Keep traces, screenshots, Maestro artifacts and other sensitive run files private.
+
+## Drivers
+
+**Playwright** uses the workspace browser, context, timeout and base URL. Each named export receives `({page, baseURL, state, runDir, flow, source, line, section, index, id, text, kind}, args)`. Indexes start at one within the section. Share state between callbacks through the per-flow mutable `state` object. Use `runDir` for extra receipts. Await each operation and return a nonempty string describing an observation from this run. Throw on any failed check or tool call. Missing evidence fails the item. Send diagnostics to stderr. Use ESM .mjs or Node-compatible .ts/.mts with erasable types and explicit file extensions. Keep local imports relative and pin external packages in the project's lockfile.
+
+For Arex or other request interception, export the existing lifecycle starter. It runs before navigation. Start extra browser sessions in trusted code if needed, and release them in `stop`. The starter must unwind partial setup if startup itself throws.
+
+```js
+export async function start({ root, flow, baseURL, context, state, runDir }) {
+  const statuses = []
+  context.on('response', response => statuses.push(response.status()))
+  return {
+    async beforeStep({ page, id }) { state.currentStep = id },
+    async verify({ page }) { assert.ok(statuses.includes(200)) },
+    async stop() { /* release any resources owned by this starter */ }
+  }
+}
+```
+
+Uwright awaits the optional `beforeStep`, runs teardown even on an item failure, calls `verify` on success and always awaits `stop` after successful startup. Verification and cleanup errors fail the run.
+
+**e2e** takes the same bindings with `--driver e2e`. Use the additional native `session` fixture from `@e2e-dev/core` with the web engine. For example, call `await session.app.open('/status')` and inspect `await session.screen.tree()`. This path needs no agent model or native lock.
+
+**Maestro** takes a native YAML flow via `--driver maestro --module status.yaml` and a binding array such as `[{"commands":1},{"commands":1}]`. Counts assign consecutive top-level commands to each Markdown item. Cover every command and include a required native assertion for every expected outcome. Use a single self-contained YAML flow and a Maestro CLI that writes commands.json with `--test-output-dir`. Maestro uses the target in its own header and needs a suitable device or web browser. Web runs use headless mode. Maestro owns the command sequence and failure handling. Uwright requires a successful process and fresh completed command records for the entire flow.
+
+### Try the native drivers
+
+The [native driver test](tests/agent-native.mjs) starts a disposable local page. It runs the same plan twice, first with a working app and then with an incorrect result. To reproduce in the Uwright checkout, run `npm ci`, `npm run build`, then `node tests/agent-native.mjs` for Playwright and e2e. With Maestro on PATH, run `node tests/agent-native.mjs maestro` for the web flow.
+
+To reuse the status example with e2e and the same JSON bindings, change the handler module to use its session.
+
+```js
+import assert from 'node:assert/strict'
+
+export async function open({ session, page }, { path }) {
+  await session.app.open(path)
+  return page.url()
+}
+
+export async function heading({ session }, { expected }) {
+  const tree = await session.screen.tree()
+  assert.ok(tree.includes('heading "' + expected + '"'))
+  return tree
+}
+```
+
+For Maestro, use the corresponding YAML with `[{"commands":1},{"commands":1}]`. Replace the URL with the actual status page. Native device tests use an `appId` header and require a running emulator or device with the app installed. The Uwright workspace still requires a valid web `target.baseUrl` even when Maestro uses its own target.
+
+```yaml
+url: http://localhost:3000/status
+---
+- launchApp
+- assertVisible: Ready
+```
+
+Use a single sequence of required top-level commands. Each check must include `assertVisible`, `assertNotVisible` or `assertTrue`. Subflows, repeats, lifecycle blocks and optional commands are unsupported. Inspect Maestro's raw `commands.json` under the run directory for more detail.
+
+## MCP
+
+Run `uwright mcp` from the same trusted root. Use `uwright_agent_drivers`, `uwright_agent_spec`, `uwright_agent_plan`, `uwright_agent_validate`, `uwright_agent_diff`, `uwright_agent_run` and `uwright_agent_evidence`. The plan tool reads files created by the coding agent. Only grant the run tool access to trusted plans. Use `uwright_inspect_screen` for a current accessibility snapshot.

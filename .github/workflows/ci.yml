@@ -23,4 +23,5 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: node tests/mcp-smoke.mjs
+      - run: node tests/agent-native.mjs
       - run: node tests/package-smoke.mjs

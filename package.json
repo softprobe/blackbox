@@ -10,6 +10,7 @@
   },
   "files": [
     "dist",
+    "AGENT.md",
     "!dist/telemetry.js",
     "!dist/telemetry.d.ts"
   ],
@@ -20,7 +21,7 @@
     "build": "tsc && node scripts/copy-html-templates.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run tests",
-    "verify": "npm run typecheck && npm run check && npm test && npm run build && node tests/package-smoke.mjs && node tests/mcp-smoke.mjs",
+    "verify": "npm run typecheck && npm run check && npm test && npm run build && node tests/package-smoke.mjs && node tests/mcp-smoke.mjs && node tests/agent-native.mjs",
     "format": "biome format --write src tests && node scripts/enforce-function-spacing.mjs",
     "lint": "biome lint src tests",
     "check": "biome check src tests"
@@ -33,6 +34,7 @@
     "@e2e-dev/web": "0.17.0",
     "@modelcontextprotocol/sdk": "^1.0.0",
     "ai": "^7.0.185",
+    "es-module-lexer": "^2.3.2",
     "gray-matter": "^4.0.3",
     "playwright": "1.65.1",
     "remark-parse": "^11.0.0",

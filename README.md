@@ -2,11 +2,13 @@
 
 Uwright makes browser testing easier to write and cheaper to run. Describe a user journey in Markdown. AI helps you create and update the test, while routine runs replay it without relying on AI to drive every step.
 
+With a coding agent, [author and run driver-native plans](AGENT.md) using the agent’s own reasoning. The `uwright agent` commands make no model calls. The standard `uwright run` and `watch` commands below continue to use the built-in AI compiler and locks by default.
+
 ## See it in action
 
 ![Edit a Markdown flow in Uwright, then watch it run live against Softprobe Blackbox Explorer](assets/uwright-markdown-live.gif)
 
-## Get started
+## Get started with the built-in AI compiler
 
 You need Node.js 22.22.3 or later, credentials for OpenAI or Google Gemini, and a web app to test. Uwright defaults to `gpt-6-luna` with OpenAI and `gemini-4-hydrogen` with Gemini. `npx` fetches Uwright when needed, and the first test run downloads Chromium automatically.
 

@@ -1,0 +1,247 @@
+import { createHash } from 'node:crypto';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
+import { stripTypeScriptTypes } from 'node:module';
+import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { init, parse } from 'es-module-lexer';
+import { z } from 'zod';
+import { validateMaestro } from './agent-maestro.js';
+import { newE2EPlan } from './e2e-lock.js';
+import { FlowError, type Workspace } from './model.js';
+import { contextsFor } from './workspace.js';
+
+export const driverSchema = z.enum(['playwright', 'e2e', 'maestro']);
+const bindingSchema = z.union([
+  z.strictObject({ use: z.string().min(1), args: z.json().optional() }),
+  z.strictObject({ commands: z.number().int().positive() }),
+]);
+const itemSchema = z.strictObject({
+  id: z.string(),
+  section: z.enum(['setup', 'steps', 'expected outcome', 'teardown']),
+  index: z.number().int().positive(),
+  line: z.number().int().positive(),
+  text: z.string().min(1),
+  kind: z.enum(['check', 'action']),
+  binding: bindingSchema,
+});
+const planSchema = z.strictObject({
+  version: z.literal(1),
+  driver: driverSchema,
+  flow: z.string(),
+  module: z.string(),
+  bindingHash: z.string(),
+  dependencies: z.array(z.strictObject({ source: z.string(), hash: z.string() })),
+  items: z.array(itemSchema).min(1),
+});
+export type AgentPlan = z.infer<typeof planSchema>;
+
+export function relative(root: string, file: string) {
+  const name = path.relative(root, path.resolve(root, file)).split(path.sep).join('/');
+  if (!name || name === '..' || name.startsWith('../') || path.isAbsolute(name))
+    throw new FlowError('INVALID_PATH', 'Expected a file inside the workspace');
+  return name;
+}
+
+export async function localFile(root: string, file: string) {
+  const absolute = path.join(root, relative(root, file));
+  relative(await realpath(root), await realpath(absolute));
+  return absolute;
+}
+
+export async function readJson(root: string, file: string) {
+  if (!file.endsWith('.json')) throw new FlowError('INVALID_PATH', 'Expected a JSON file');
+  const source = await readFile(await localFile(root, file), 'utf8');
+  try {
+    return JSON.parse(source);
+  } catch {
+    throw new FlowError('INVALID_PLAN', `Invalid JSON in ${file}`);
+  }
+}
+
+export function redactor(ws: Workspace) {
+  const keys = new Set([...ws.flows, ...ws.contexts, ...ws.skills].flatMap((doc) => doc.frontmatter.secrets));
+  const secrets = [...keys]
+    .map((key) => [key, process.env[key] ?? ''] as const)
+    .filter(([, value]) => value)
+    .sort((a, b) => b[1].length - a[1].length);
+  return (text: string) => secrets.reduce((s, [key, value]) => s.replaceAll(value, `[REDACTED:${key}]`), text);
+}
+
+export function agentSpec(ws: Workspace, file: string) {
+  const flow = relative(ws.root, file);
+  const doc = ws.flows.find((f) => f.path === path.resolve(ws.root, file));
+  if (!doc) throw new FlowError('FLOW_NOT_FOUND', flow);
+  const contexts = contextsFor(ws, doc);
+  const describe = (d: typeof doc) => ({ path: relative(ws.root, d.path), source: d.source });
+  const items = (['setup', 'steps', 'expected outcome', 'teardown'] as const).flatMap((section) =>
+    (doc.sections[section] ?? []).map(
+      ({ line, text }, i) =>
+        ({
+          id: `${flow}:${line}`,
+          section,
+          index: i + 1,
+          line,
+          text,
+          kind: section === 'expected outcome' ? 'check' : 'action',
+        }) as const,
+    ),
+  );
+  return {
+    flow,
+    source: doc.source,
+    frontmatter: doc.frontmatter,
+    contexts: contexts.map(describe),
+    skills: ws.skills.map(describe),
+    items,
+    dependencies: newE2EPlan({ ...ws, contexts }, doc).dependencies,
+  };
+}
+
+export function digest(content: string) {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+// Inspect exports and pin relative imports without executing reviewed code.
+async function inspectModule(root: string, plan: AgentPlan, review = false) {
+  if (plan.driver !== 'maestro' && !/\.m?[jt]s$/.test(plan.module))
+    throw new FlowError('INVALID_BINDING', 'Use a JavaScript or TypeScript ES module');
+  const visited = new Set<string>();
+  await init;
+  async function inspect(name: string) {
+    if (visited.has(name)) return;
+    visited.add(name);
+    const source = await readFile(await localFile(root, name), 'utf8');
+    plan.dependencies.push({ source: name, hash: digest(source) });
+    if (name === plan.module && plan.driver === 'maestro') {
+      if (!review) validateMaestro(source, plan.items);
+      return;
+    }
+    if (name.endsWith('.json')) return;
+    const [imports, exports] = parse(/\.m?ts$/.test(name) ? stripTypeScriptTypes(source) : source, name);
+    if (!review && name === plan.module) {
+      const names = new Set(exports.map((e) => e.n));
+      for (const { id, binding } of plan.items) {
+        if (!('use' in binding) || binding.use === 'start' || !names.has(binding.use))
+          throw new FlowError('INVALID_BINDING', `${id}: expected a named handler exported by ${name}`);
+      }
+    }
+    for (const { n, d } of imports) {
+      if (d === -2) continue; // import.meta
+      if (!n || path.isAbsolute(n) || /^(file|data):/.test(n))
+        throw new FlowError('INVALID_BINDING', `${name}: use a literal relative import or a package name`);
+      if (n.startsWith('.')) await inspect(relative(root, path.join(path.dirname(name), n)));
+    }
+  }
+  await inspect(plan.module);
+  if (plan.driver !== 'maestro') {
+    for (const name of ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock']) {
+      try {
+        const source = await readFile(await localFile(root, name), 'utf8');
+        if (!visited.has(name)) plan.dependencies.push({ source: name, hash: digest(source) });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+  }
+}
+
+function bindingHash(driver: AgentPlan['driver'], module: string, bindings: unknown) {
+  return digest(JSON.stringify({ driver, module, bindings }));
+}
+
+async function compile(ws: Workspace, driver: AgentPlan['driver'], file: string, module: string, bindings: unknown) {
+  const spec = agentSpec(ws, file);
+  const slots = z.array(bindingSchema).parse(bindings);
+  if (spec.items.length !== slots.length)
+    throw new FlowError(
+      'INVALID_BINDING',
+      `${spec.flow}: need ${spec.items.length} bindings, received ${slots.length}`,
+    );
+  const plan = planSchema.parse({
+    version: 1,
+    driver,
+    flow: spec.flow,
+    module: relative(ws.root, module),
+    bindingHash: bindingHash(driver, relative(ws.root, module), slots),
+    dependencies: spec.dependencies,
+    items: spec.items.map((item, i) => ({ ...item, binding: slots[i] })),
+  });
+  await inspectModule(ws.root, plan);
+  return plan;
+}
+
+export async function createPlan(
+  ws: Workspace,
+  input: { driver: AgentPlan['driver']; flow: string; module: string; bindings: string; out: string },
+) {
+  const plan = await compile(ws, input.driver, input.flow, input.module, await readJson(ws.root, input.bindings));
+  const out = relative(ws.root, input.out);
+  if (!out.endsWith('.plan.json')) throw new FlowError('INVALID_PATH', 'Use a new .plan.json file');
+  const dest = path.join(ws.root, out);
+  relative(await realpath(ws.root), path.join(await realpath(path.dirname(dest)), path.basename(out)));
+  const redact = redactor(ws);
+  const json = JSON.stringify(
+    plan,
+    (_, value) => {
+      if (typeof value === 'string' && value !== redact(value))
+        throw new FlowError('INVALID_BINDING', 'Remove declared secret values from the Markdown or bindings');
+      return value;
+    },
+    2,
+  );
+  await writeFile(dest, json + '\n', { flag: 'wx' });
+  return { out, plan };
+}
+
+async function readPlan(ws: Workspace, file: string) {
+  return planSchema.parse(await readJson(ws.root, file));
+}
+
+export async function validatePlan(ws: Workspace, file: string) {
+  const plan = await readPlan(ws, file);
+  const current = await compile(
+    ws,
+    plan.driver,
+    plan.flow,
+    plan.module,
+    plan.items.map((i) => i.binding),
+  );
+  if (!isDeepStrictEqual(plan, current))
+    throw new FlowError(
+      'STALE_PLAN',
+      `${file}: source, bindings or dependencies changed. Review with agent diff and regenerate.`,
+      3,
+    );
+  return plan;
+}
+
+export async function diffPlan(ws: Workspace, file: string, previous?: string) {
+  const selected = await readPlan(ws, file);
+  const before = previous ? await readPlan(ws, previous) : selected;
+  const after = previous ? selected : await current();
+  async function current() {
+    const spec = agentSpec(ws, selected.flow);
+    const latest = { ...selected, dependencies: spec.dependencies };
+    await inspectModule(ws.root, latest, true);
+    latest.bindingHash = bindingHash(
+      selected.driver,
+      selected.module,
+      selected.items.map((item) => item.binding),
+    );
+    return { ...latest, items: spec.items.map((item, i) => ({ ...item, binding: selected.items[i]?.binding })) };
+  }
+  const changes: Array<{ key: string; before: unknown; after: unknown }> = [];
+  const compare = (key: string, a: unknown, b: unknown) => {
+    if (!isDeepStrictEqual(a, b)) changes.push({ key, before: a ?? null, after: b ?? null });
+  };
+  for (const key of ['flow', 'driver', 'module', 'bindingHash'] as const) compare(key, before[key], after[key]);
+  for (const name of new Set([...before.dependencies, ...after.dependencies].map((d) => d.source)))
+    compare(
+      name,
+      before.dependencies.find((d) => d.source === name)?.hash,
+      after.dependencies.find((d) => d.source === name)?.hash,
+    );
+  for (let i = 0; i < Math.max(before.items.length, after.items.length); i++)
+    compare(`item ${i + 1}`, before.items[i], after.items[i]);
+  return { flow: selected.flow, changes };
+}

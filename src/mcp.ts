@@ -1,7 +1,11 @@
+import { execFile } from 'node:child_process';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import { driverSchema } from './agent-plan.js';
 import { diffLocks } from './diff.js';
 import { WebDriver } from './driver.js';
 import { runE2E } from './e2e-runner.js';
@@ -9,6 +13,21 @@ import { Runner } from './runner.js';
 import { loadWorkspace } from './workspace.js';
 
 const result = (data: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] });
+
+// A fresh process keeps trusted modules and their transitive imports out of
+// the long-lived server's module cache. A later run always loads current code.
+async function agent(...args: string[]) {
+  const cli = fileURLToPath(new URL('./cli.js', import.meta.url));
+  try {
+    const { stdout } = await promisify(execFile)(process.execPath, [cli, 'agent', ...args], {
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return result(JSON.parse(stdout));
+  } catch (error) {
+    const { stdout, stderr } = error as { stdout?: string; stderr?: string };
+    return { isError: true, content: [{ type: 'text' as const, text: stdout || stderr || String(error) }] };
+  }
+}
 
 export async function startMcp() {
   const server = new McpServer({ name: 'uwright', version: '0.1.0' });
@@ -77,6 +96,57 @@ export async function startMcp() {
         await d.stop();
       }
     },
+  );
+  const file = z.string().min(1);
+  server.registerTool(
+    'uwright_agent_drivers',
+    { description: 'Discover native plan drivers, bindings and requirements', inputSchema: {} },
+    () => agent('drivers'),
+  );
+  server.registerTool(
+    'uwright_agent_spec',
+    { description: 'Read a Markdown flow, its contexts, skills and ordered items', inputSchema: { flow: file } },
+    ({ flow }) => agent('spec', flow),
+  );
+  server.registerTool(
+    'uwright_agent_plan',
+    {
+      description:
+        'Bind ordered JSON entries to a native module and write a new .plan.json file. Does not execute handlers.',
+      inputSchema: { flow: file, driver: driverSchema, module: file, bindings: file, out: file },
+    },
+    ({ flow, driver, module, bindings, out }) =>
+      agent('plan', flow, '--driver', driver, '--module', module, '--bindings', bindings, '--out', out),
+  );
+  server.registerTool(
+    'uwright_agent_validate',
+    {
+      description: 'Check every binding and plan dependency without executing handlers',
+      inputSchema: { plans: z.array(file).min(1) },
+    },
+    ({ plans }) => agent('validate', ...plans),
+  );
+  server.registerTool(
+    'uwright_agent_diff',
+    {
+      description: 'Compare a plan with the workspace or a previous plan',
+      inputSchema: { plan: file, previous: file.optional() },
+    },
+    ({ plan, previous }) => agent('diff', plan, ...(previous ? [previous] : [])),
+  );
+  server.registerTool(
+    'uwright_agent_run',
+    {
+      description:
+        'Run reviewed, trusted plans only. Executes native code with your environment, network and filesystem permissions.',
+      inputSchema: { plans: z.array(file).min(1) },
+    },
+    ({ plans }) => agent('run', ...plans),
+  );
+  server.registerTool(
+    'uwright_agent_evidence',
+    { description: 'Read saved agent run evidence by evidenceFile', inputSchema: { evidenceFile: file } },
+    ({ evidenceFile }) => agent('evidence', evidenceFile),
   );
   await server.connect(new StdioServerTransport());
 }
