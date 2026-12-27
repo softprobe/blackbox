@@ -505,9 +505,10 @@ where
 /// Capability required on `X-Softprobe-Assertion` tokens authorizing `/v1/traces/recording` (§1.2, §5.3.2).
 pub const RECORDING_INGEST_CAPABILITY: &str = "recording:ingest";
 
-/// Verified caller identity authorized exclusively for `/v1/traces/recording` (`IngestProvenance::AuthorizedRecording`).
+/// Dedicated recording identity for ingestion and the replay host protocol.
 #[derive(Debug, Clone)]
 pub struct RecordingIngestWorkspace {
+    subject: String,
     pub workspace_id: WorkspaceId,
     pub workspace_auth: WorkspaceAuth,
 }
@@ -579,6 +580,7 @@ fn verify_recording_assertion_token(
             .map(str::to_string),
     };
     Ok(RecordingIngestWorkspace {
+        subject: claims.sub,
         workspace_id,
         workspace_auth,
     })
@@ -735,6 +737,7 @@ pub fn resolve_recording_ingest_workspace_with_config(
         .ok_or(StatusCode::FORBIDDEN)?;
 
     Ok(RecordingIngestWorkspace {
+        subject: "dedicated-recording-token".into(),
         workspace_id: ws_id,
         workspace_auth: local_workspace_auth(ws_id),
     })
@@ -753,6 +756,39 @@ where
             state.arex_auth_config(),
             state.gateway_app_state(),
         )
+    }
+}
+
+/// Replay hosts can receive captured request bodies. Observation-only keys cannot.
+pub(crate) struct ReplayCaller {
+    pub workspace_id: WorkspaceId,
+    pub principal: String,
+}
+
+impl FromRequestParts<crate::routes::ArexState> for ReplayCaller {
+    type Rejection = StatusCode;
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &crate::routes::ArexState,
+    ) -> Result<Self, StatusCode> {
+        if let Some(rec) = parts.extensions.get::<RecordingIngestWorkspace>() {
+            return Ok(Self {
+                workspace_id: rec.workspace_id,
+                principal: format!(
+                    "recording:{}",
+                    json!([rec.subject, rec.workspace_auth.agent_id])
+                ),
+            });
+        }
+        let bound = BoundWorkspace::from_request_parts(parts, state).await?;
+        let identity = parts
+            .extensions
+            .get::<GatewayIdentity>()
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        Ok(Self {
+            workspace_id: bound.workspace_id,
+            principal: format!("user:{}", identity.sub),
+        })
     }
 }
 
@@ -798,6 +834,12 @@ pub async fn resolve_agent_or_workspace_auth_from_parts_with_gateway(
     auth_config: &ArexAuthConfig,
     gateway: Option<&crate::gateway::middleware::GatewayAppState>,
 ) -> Result<AgentOrWorkspaceAuth, StatusCode> {
+    if let Some(rec) = parts.extensions.get::<RecordingIngestWorkspace>() {
+        return Ok(AgentOrWorkspaceAuth::Agent(IngestWorkspace {
+            workspace_id: rec.workspace_id,
+            workspace_auth: rec.workspace_auth.clone(),
+        }));
+    }
     match resolve_bound_workspace_from_parts(parts, auth_config) {
         Ok(bw) => Ok(AgentOrWorkspaceAuth::Workspace(bw)),
         Err(StatusCode::FORBIDDEN) => {

@@ -446,7 +446,8 @@ async fn extension_host_http_uds_ws_mcp_rbac_hybrid_mocker_and_async_span_hook()
             stubs: Vec::new(),
             policies: &[],
             ignore_dependencies: true,
-        });
+        })
+        .unwrap();
 
     let bb_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let bb_addr = bb_listener.local_addr().unwrap();

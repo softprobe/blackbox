@@ -1,6 +1,9 @@
 //! Arex mocker wire protocol (`SpMocker` + Zstd), deterministic mock lookup,
 //! workspace-isolated replay observation state, and Blackbox-trace promotion.
 
+mod policy;
+pub use policy::{should_intercept_live, MockSettings};
+
 use crate::domain::{
     EntryCapture, MockStub, PolicyKind, ReplayPolicy, ServiceName, TargetPayload, TestCase,
     TestCasePayload, TestCaseSource, UnrecordedDependencyDetail, WorkspaceId,
@@ -83,6 +86,8 @@ pub const KNOWN_MOCK_CATEGORIES: &[(&str, bool, bool)] = &[
     ("ThriftConsumer", false, false),
     ("HsmClient", false, false),
     ("HsbConsumer", false, false),
+    ("AmesbConsumer", false, false),
+    ("Sftp", false, false),
     ("IbmMQ", false, false),
     ("SoapClient", false, false),
     ("DSR", false, false),
@@ -176,10 +181,16 @@ pub struct SpMocker {
     pub record_environment: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_version: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_payload")]
     pub target_request: TargetPayload,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_payload")]
     pub target_response: TargetPayload,
+}
+
+fn deserialize_null_payload<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<TargetPayload, D::Error> {
+    Ok(Option::<TargetPayload>::deserialize(de)?.unwrap_or_default())
 }
 
 pub fn encode_zstd_json<T: Serialize>(value: &T) -> Result<Vec<u8>> {
@@ -238,8 +249,8 @@ fn decompress_zstd_bounded(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
 pub enum MockQueryDecision {
     EntryRecorded(SpMocker),
     Hit(SpMocker),
-    SkipMock,
-    Miss { must_mock: bool },
+    SkipMock { real_call_id: Option<String> },
+    Miss,
 }
 
 #[derive(Debug, Clone)]
@@ -249,26 +260,55 @@ pub struct ActiveReplaySession {
     pub service_name: ServiceName,
     pub case_id: String,
     pub stubs: Vec<MockStub>,
-    pub must_mock: bool,
+    trace_id: Option<String>,
+    policy: policy::BoundPolicy,
+    expires: std::time::Instant,
+    deliveries: HashMap<String, Delivery>,
+    audit: Vec<Value>,
     pub disable_preload: bool,
-    pub skip_operations: Vec<String>,
-    pub consumed_counts: HashMap<String, usize>,
+    consumed: std::collections::HashSet<usize>,
     pub observed_dependencies: Vec<SpMocker>,
     pub unrecorded_dependencies: Vec<String>,
     pub unrecorded_dependency_details: Vec<UnrecordedDependencyDetail>,
     pub entry_observation: Option<SpMocker>,
 }
 
+pub struct ReplayObservations {
+    pub observed_dependencies: Vec<SpMocker>,
+    pub unrecorded_dependencies: Vec<String>,
+    pub unrecorded_dependency_details: Vec<UnrecordedDependencyDetail>,
+}
+
+#[derive(Debug, Clone)]
+struct Delivery {
+    app_id: Option<String>,
+    category: String,
+    operation: String,
+    decision: MockQueryDecision,
+}
+
+impl ActiveReplaySession {
+    fn check_scope(&self, trace_id: &str, app: Option<&str>) -> Result<(), axum::http::StatusCode> {
+        if self.expires <= std::time::Instant::now()
+            || self.trace_id.as_deref().is_some_and(|tid| tid != trace_id)
+            || app.is_some_and(|app| app != self.service_name.as_str())
+        {
+            return Err(axum::http::StatusCode::FORBIDDEN);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct ReplaySessionStoreInner {
     by_replay_id: DashMap<(WorkspaceId, String), ActiveReplaySession>,
-    trace_to_replay: DashMap<(WorkspaceId, String), String>,
 }
 
 /// Workspace-keyed active replay sessions shared across Axum route clones via `Arc`.
 #[derive(Clone, Default)]
 pub struct ReplaySessionStore {
     inner: Arc<ReplaySessionStoreInner>,
+    signing_repo: Option<crate::repo::ArexRepository>,
 }
 
 pub struct RegisterReplaySessionInput<'a> {
@@ -283,62 +323,71 @@ pub struct RegisterReplaySessionInput<'a> {
 }
 
 impl ReplaySessionStore {
+    pub(crate) fn for_server(signing_repo: Option<crate::repo::ArexRepository>) -> Self {
+        Self {
+            signing_repo,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) async fn sign_recorded_request(
+        &self,
+        workspace: WorkspaceId,
+        rid: &str,
+        tid: &str,
+        app: &str,
+    ) -> Result<Option<String>> {
+        let Some(repo) = &self.signing_repo else {
+            return Ok(None);
+        };
+        repo.replay_key(workspace)
+            .await?
+            .sign(rid, tid, app)
+            .map(Some)
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn register_session(&self, input: RegisterReplaySessionInput<'_>) {
-        let mut must_mock = true;
-        let mut skip_operations = Vec::new();
-        if input.ignore_dependencies {
-            must_mock = false;
-        }
-        for policy in input.policies {
-            if policy.kind == PolicyKind::MockRule {
-                if let Some(flag) = policy.payload.get("mustMock").and_then(Value::as_bool) {
-                    must_mock = flag;
-                }
-                if let Some(ops) = policy
-                    .payload
-                    .get("skipOperations")
-                    .and_then(Value::as_array)
-                {
-                    for op in ops.iter().filter_map(Value::as_str) {
-                        skip_operations.push(op.to_string());
-                    }
-                }
-            }
-            if policy.kind == PolicyKind::RecordingFallback {
-                if let Some(op) = policy.operation_name.as_ref() {
-                    skip_operations.push(op.clone());
-                }
-            }
-        }
+    pub fn register_session(&self, input: RegisterReplaySessionInput<'_>) -> Result<()> {
+        self.register_plan_session(input, &MockSettings::default(), "")
+    }
 
-        if let Some(tid) = input.trace_id.map(str::trim).filter(|s| !s.is_empty()) {
-            self.inner.trace_to_replay.insert(
-                (input.workspace_id, tid.to_string()),
-                input.replay_id.clone(),
-            );
-        }
-        self.inner.by_replay_id.insert(
-            (input.workspace_id, input.replay_id.clone()),
-            ActiveReplaySession {
-                workspace_id: input.workspace_id,
-                replay_id: input.replay_id,
-                service_name: input.service_name,
-                case_id: input.case_id,
-                stubs: input.stubs,
-                must_mock,
-                disable_preload: false,
-                skip_operations,
-                consumed_counts: HashMap::new(),
-                observed_dependencies: Vec::new(),
-                unrecorded_dependencies: Vec::new(),
-                unrecorded_dependency_details: Vec::new(),
-                entry_observation: None,
-            },
-        );
+    pub fn register_plan_session(
+        &self,
+        input: RegisterReplaySessionInput<'_>,
+        settings: &MockSettings,
+        operation_id: &str,
+    ) -> Result<()> {
+        let policy = settings.bind(operation_id, input.ignore_dependencies, input.policies)?;
+        let key = (input.workspace_id, input.replay_id.clone());
+        let now = std::time::Instant::now();
+        self.inner
+            .by_replay_id
+            .retain(|_, session| session.expires > now);
+        let dashmap::mapref::entry::Entry::Vacant(slot) = self.inner.by_replay_id.entry(key) else {
+            bail!("conflicting replay binding");
+        };
+        slot.insert(ActiveReplaySession {
+            workspace_id: input.workspace_id,
+            replay_id: input.replay_id,
+            trace_id: input.trace_id.map(str::to_string),
+            service_name: input.service_name,
+            case_id: input.case_id,
+            stubs: input.stubs,
+            policy,
+            expires: now + std::time::Duration::from_secs(2 * 60 * 60),
+            deliveries: HashMap::new(),
+            audit: Vec::new(),
+            disable_preload: false,
+            consumed: Default::default(),
+            observed_dependencies: Vec::new(),
+            unrecorded_dependencies: Vec::new(),
+            unrecorded_dependency_details: Vec::new(),
+            entry_observation: None,
+        });
+        Ok(())
     }
 
     pub fn disable_preload_for_replay(&self, workspace_id: WorkspaceId, replay_id: &str) {
@@ -357,21 +406,136 @@ impl ReplaySessionStore {
             .contains_key(&(workspace_id, replay_id.to_string()))
     }
 
-    pub fn should_disable_preload(&self, workspace_id: WorkspaceId, trace_id: &str) -> bool {
-        let Some(rid_ref) = self
+    pub fn probe(
+        &self,
+        workspace: WorkspaceId,
+        call: &SpMocker,
+    ) -> Result<bool, axum::http::StatusCode> {
+        let rid = call
+            .replay_id
+            .as_ref()
+            .ok_or(axum::http::StatusCode::BAD_REQUEST)?;
+        let session = self
             .inner
-            .trace_to_replay
-            .get(&(workspace_id, trace_id.trim().to_string()))
-        else {
-            return false;
-        };
-        let rid = rid_ref.value().clone();
-        drop(rid_ref);
+            .by_replay_id
+            .get(&(workspace, rid.clone()))
+            .ok_or(axum::http::StatusCode::FORBIDDEN)?;
+        session.check_scope(&call.trace_id, call.app_id.as_deref())?;
+        Ok(call.category_type.entry_point || session.policy.intercept(call))
+    }
+
+    /// The agent sends the real outcome separately, using the backend-issued ID.
+    pub fn report_real_call(
+        &self,
+        workspace: WorkspaceId,
+        report: SpMocker,
+    ) -> Result<(), axum::http::StatusCode> {
+        use axum::http::StatusCode;
+        let rid = report.replay_id.ok_or(StatusCode::BAD_REQUEST)?;
+        let id = report
+            .id
+            .filter(|id| !id.is_empty())
+            .ok_or(StatusCode::BAD_REQUEST)?;
+        let mut active = self
+            .inner
+            .by_replay_id
+            .get_mut(&(workspace, rid))
+            .ok_or(StatusCode::FORBIDDEN)?;
+        active.check_scope(&report.trace_id, report.app_id.as_deref())?;
+        let call = active
+            .observed_dependencies
+            .iter_mut()
+            .find(|obs| {
+                obs.target_response
+                    .attributes
+                    .get("spRealCallId")
+                    .and_then(Value::as_str)
+                    == Some(id.as_str())
+            })
+            .ok_or(StatusCode::FORBIDDEN)?;
+        let mut outcome = report.target_response;
+        outcome
+            .attributes
+            .insert("spRealCallId".to_owned(), json!(id));
+        if call.id.as_deref() == Some(&id) && call.target_response != outcome {
+            return Err(StatusCode::CONFLICT);
+        }
+        call.id = Some(id);
+        call.target_response = outcome;
+        Ok(())
+    }
+
+    pub fn preload(
+        &self,
+        workspace: WorkspaceId,
+        rid: &str,
+        tid: &str,
+        app: Option<&str>,
+    ) -> Result<Vec<SpMocker>, axum::http::StatusCode> {
+        let session = self
+            .inner
+            .by_replay_id
+            .get(&(workspace, rid.to_owned()))
+            .ok_or(axum::http::StatusCode::FORBIDDEN)?;
+        session.check_scope(tid, app)?;
+        if session.disable_preload {
+            return Ok(Vec::new());
+        }
+        let mut result = Vec::new();
+        for (index, stub) in session.stubs.iter().enumerate() {
+            if session.consumed.contains(&index) {
+                continue;
+            }
+            let mocker = SpMocker {
+                id: Some(stub.id.clone()),
+                category_type: lookup_mock_category(&stub.category).unwrap_or_else(|| {
+                    CategoryType {
+                        name: stub.category.clone(),
+                        ..Default::default()
+                    }
+                }),
+                replay_id: Some(rid.to_owned()),
+                trace_id: tid.to_owned(),
+                app_id: Some(session.service_name.as_str().to_owned()),
+                operation_name: stub.operation_name.clone(),
+                target_request: stub.target_request.clone(),
+                target_response: stub.target_response.clone(),
+                ..Default::default()
+            };
+            if session.policy.intercept(&mocker) {
+                result.push(mocker);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Completing the application request freezes the comparison input, but
+    /// late receipts and retries must still resolve against the original binding.
+    pub fn snapshot_session(
+        &self,
+        workspace: WorkspaceId,
+        rid: &str,
+        tid: Option<&str>,
+    ) -> Option<ReplayObservations> {
+        let session = self.inner.by_replay_id.get(&(workspace, rid.to_owned()))?;
+        session.check_scope(tid?, None).ok()?;
+        Some(ReplayObservations {
+            observed_dependencies: session.observed_dependencies.clone(),
+            unrecorded_dependencies: session.unrecorded_dependencies.clone(),
+            unrecorded_dependency_details: session.unrecorded_dependency_details.clone(),
+        })
+    }
+
+    pub fn audit_nodes(&self, workspace: WorkspaceId, rid: &str, app: Option<&str>) -> Vec<Value> {
         self.inner
             .by_replay_id
-            .get(&(workspace_id, rid))
-            .map(|s| s.disable_preload)
-            .unwrap_or(false)
+            .get(&(workspace, rid.to_owned()))
+            .filter(|s| {
+                s.expires > std::time::Instant::now()
+                    && app.is_none_or(|a| a == s.service_name.as_str())
+            })
+            .map(|s| s.audit.clone())
+            .unwrap_or_default()
     }
 
     pub fn finish_session(
@@ -380,14 +544,11 @@ impl ReplaySessionStore {
         replay_id: &str,
         trace_id: Option<&str>,
     ) -> Option<ActiveReplaySession> {
-        if let Some(tid) = trace_id.map(str::trim).filter(|s| !s.is_empty()) {
-            self.inner
-                .trace_to_replay
-                .remove(&(workspace_id, tid.to_string()));
-        }
         self.inner
             .by_replay_id
-            .remove(&(workspace_id, replay_id.to_string()))
+            .remove_if(&(workspace_id, replay_id.to_string()), |_, session| {
+                trace_id.is_none() || session.trace_id.as_deref() == trace_id
+            })
             .map(|(_, session)| session)
     }
 
@@ -420,21 +581,13 @@ impl ReplaySessionStore {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let lookup_replay_id = req_replay_id.map(str::to_string).or_else(|| {
-            let tid = request.trace_id.trim();
-            self.inner
-                .trace_to_replay
-                .get(&(workspace_id, tid.to_string()))
-                .map(|r| r.value().clone())
-        });
-        let Some(lookup_replay_id) = lookup_replay_id else {
+        let Some(lookup_replay_id) = req_replay_id else {
             return Ok(None);
         };
-
         let Some(mut entry) = self
             .inner
             .by_replay_id
-            .get_mut(&(workspace_id, lookup_replay_id.clone()))
+            .get_mut(&(workspace_id, lookup_replay_id.to_owned()))
         else {
             if self
                 .inner
@@ -447,15 +600,40 @@ impl ReplaySessionStore {
             return Ok(None);
         };
 
-        if let Some(req_svc) = req_service {
-            if entry.service_name.as_str() != req_svc {
-                return Err(axum::http::StatusCode::FORBIDDEN);
+        entry.check_scope(&request.trace_id, req_service)?;
+        // The mutable workspace/rid guard serializes retries with the first lookup.
+        let Some(id) = request.target_request.attributes.get("spCallId") else {
+            return Ok(Some(evaluate_mocker_against_session(
+                &mut entry, request, strategy,
+            )));
+        };
+        let id = id
+            .as_str()
+            .filter(|s| {
+                (1..=64).contains(&s.len())
+                    && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+            .ok_or(axum::http::StatusCode::BAD_REQUEST)?;
+        if let Some(delivery) = entry.deliveries.get(id) {
+            if delivery.app_id != request.app_id
+                || delivery.category != request.category_type.name
+                || delivery.operation != request.operation_name
+            {
+                return Err(axum::http::StatusCode::BAD_REQUEST);
             }
+            return Ok(Some(delivery.decision.clone()));
         }
-
-        Ok(Some(evaluate_mocker_against_session(
-            &mut entry, request, strategy,
-        )))
+        let decision = evaluate_mocker_against_session(&mut entry, request.clone(), strategy);
+        entry.deliveries.insert(
+            id.to_owned(),
+            Delivery {
+                app_id: request.app_id,
+                category: request.category_type.name,
+                operation: request.operation_name,
+                decision: decision.clone(),
+            },
+        );
+        Ok(Some(decision))
     }
 
     pub fn active_session_scope(&self, replay_id: &str) -> Option<(WorkspaceId, String)> {
@@ -486,12 +664,40 @@ pub fn evaluate_mocker_against_session(
         return MockQueryDecision::EntryRecorded(request);
     }
 
-    if session
-        .skip_operations
-        .iter()
-        .any(|op| op == "*" || op == &request.operation_name)
-    {
-        return MockQueryDecision::SkipMock;
+    // The audit surface never carries the dependency's request or response body.
+    let audit = |outcome: &str| {
+        json!({
+            "spanId": request.span_id.clone().filter(|id| !id.is_empty()).unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..16].to_owned()),
+            "parentSpanId": request.parent_span_id,
+            "categoryType": request.category_type.name,
+            "operationName": request.operation_name,
+            "outcome": outcome,
+            "fallbackStrategy": (outcome == "FORCE_MOCK_MISS").then_some("FAIL")
+        })
+    };
+
+    if !session.policy.intercept(&request) {
+        session.audit.push(audit("SKIP_MOCK"));
+        let real_call_id = request
+            .target_request
+            .attributes
+            .get("spRealCallAware")
+            .or_else(|| request.target_response.attributes.get("spRealCallAware"))
+            .filter(|v| {
+                v.as_str() == Some("1") || v.as_bool() == Some(true) || v.as_u64() == Some(1)
+            })
+            .map(|_| uuid::Uuid::new_v4().to_string());
+        if let Some(id) = &real_call_id {
+            let mut observed = request;
+            observed.id = None;
+            observed.target_response = TargetPayload::default();
+            observed
+                .target_response
+                .attributes
+                .insert("spRealCallId".into(), json!(id));
+            session.observed_dependencies.push(observed);
+        }
+        return MockQueryDecision::SkipMock { real_call_id };
     }
 
     let req_norm_op =
@@ -501,65 +707,40 @@ pub fn evaluate_mocker_against_session(
         &req_norm_op,
         request.target_request.body.as_deref(),
     );
-    let op_key = format!("{}::{}", request.category_type.name, req_norm_op);
-
-    let exact_candidates: Vec<&MockStub> = session
-        .stubs
-        .iter()
-        .filter(|stub| {
-            let stub_norm_op =
-                normalize_operation_for_category(&stub.category, &stub.operation_name);
-            stub.category
+    // Strict matching cannot consume another call's row. Sequence prefers an exact
+    // signature, then the first remaining row for the same operation.
+    let mut fallback = None;
+    let mut exact = None;
+    for (index, stub) in session.stubs.iter().enumerate() {
+        if session.consumed.contains(&index)
+            || !stub
+                .category
                 .eq_ignore_ascii_case(&request.category_type.name)
-                && stub_norm_op == req_norm_op
-                && request_signature(
-                    &stub.category,
-                    &stub_norm_op,
-                    stub.target_request.body.as_deref(),
-                ) == sig
-        })
-        .collect();
-
-    let op_candidates: Vec<&MockStub> = session
-        .stubs
-        .iter()
-        .filter(|stub| {
-            stub.category
-                .eq_ignore_ascii_case(&request.category_type.name)
-                && normalize_operation_for_category(&stub.category, &stub.operation_name)
-                    == req_norm_op
-        })
-        .collect();
-
-    let matched: Option<&MockStub> = match strategy {
-        MockMatchStrategy::StrictSignature => {
-            if !exact_candidates.is_empty() {
-                let idx = next_index(&mut session.consumed_counts, &sig, exact_candidates.len());
-                Some(exact_candidates[idx])
-            } else {
-                None
-            }
+        {
+            continue;
         }
-        MockMatchStrategy::Sequence => {
-            if !exact_candidates.is_empty() {
-                let idx = next_index(&mut session.consumed_counts, &sig, exact_candidates.len());
-                Some(exact_candidates[idx])
-            } else if !op_candidates.is_empty() {
-                let idx = next_index(&mut session.consumed_counts, &op_key, op_candidates.len());
-                Some(op_candidates[idx])
-            } else {
-                None
-            }
+        let operation = normalize_operation_for_category(&stub.category, &stub.operation_name);
+        if operation != req_norm_op {
+            continue;
         }
-        MockMatchStrategy::FuzzyOperation => {
-            if !op_candidates.is_empty() {
-                let idx = next_index(&mut session.consumed_counts, &op_key, op_candidates.len());
-                Some(op_candidates[idx])
-            } else {
-                None
-            }
+        fallback.get_or_insert(index);
+        if strategy == MockMatchStrategy::FuzzyOperation
+            || request_signature(
+                &stub.category,
+                &operation,
+                stub.target_request.body.as_deref(),
+            ) == sig
+        {
+            exact = Some(index);
+            break;
         }
-    };
+    }
+    let matched = exact
+        .or_else(|| fallback.filter(|_| strategy != MockMatchStrategy::StrictSignature))
+        .map(|index| {
+            session.consumed.insert(index);
+            &session.stubs[index]
+        });
 
     let mut observed = request.clone();
     observed.target_response = TargetPayload::default();
@@ -567,42 +748,62 @@ pub fn evaluate_mocker_against_session(
 
     match matched {
         Some(stub) => {
+            session.audit.push(audit("HIT"));
             let mut reply = request;
             reply.id = Some(stub.id.clone());
             reply.target_response = stub.target_response.clone();
             MockQueryDecision::Hit(reply)
         }
         None => {
-            let skip_cmp = lookup_mock_category(&request.category_type.name)
-                .map(|c| c.skip_comparison)
-                .unwrap_or(request.category_type.skip_comparison);
-            let fail_on_miss = session.must_mock && !skip_cmp;
-            if fail_on_miss {
-                session.unrecorded_dependencies.push(format!(
-                    "{}:{}",
-                    request.category_type.name, request.operation_name
-                ));
-                session
-                    .unrecorded_dependency_details
-                    .push(UnrecordedDependencyDetail {
-                        category: request.category_type.name.clone(),
-                        operation_name: request.operation_name.clone(),
-                        sequence: session.observed_dependencies.len() as u32,
-                        target_request: request.target_request.clone(),
-                    });
-            }
-            MockQueryDecision::Miss {
-                must_mock: fail_on_miss,
-            }
+            session.audit.push(audit("FORCE_MOCK_MISS"));
+            session.unrecorded_dependencies.push(format!(
+                "{}:{}",
+                request.category_type.name, request.operation_name
+            ));
+            session
+                .unrecorded_dependency_details
+                .push(UnrecordedDependencyDetail {
+                    category: request.category_type.name,
+                    operation_name: request.operation_name,
+                    sequence: session.observed_dependencies.len() as u32,
+                    target_request: request.target_request,
+                });
+            MockQueryDecision::Miss
         }
     }
 }
 
-fn next_index(counts: &mut HashMap<String, usize>, key: &str, len: usize) -> usize {
-    let slot = counts.entry(key.to_string()).or_insert(0);
-    let current = (*slot).min(len.saturating_sub(1));
-    *slot += 1;
-    current
+/// Captured session routing and request policy never control a new recorded run.
+pub fn strip_replay_headers(headers: &mut BTreeMap<String, String>) {
+    headers.retain(
+        |name, value| match name.trim().to_ascii_lowercase().as_str() {
+            "x-sp-replay-sig"
+            | "x-sp-replay-ts"
+            | "x-sp-replay-nonce"
+            | "x-sp-gateway-replay-sig"
+            | "x-sp-gateway-replay-ts"
+            | "x-sp-gateway-replay-nonce"
+            | "sp-ignore-dependencies"
+            | "x-sp-exclusion-operations"
+            | "x-sp-inclusion-operations" => false,
+            "baggage" => {
+                *value = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|member| {
+                        let key = member.split('=').next().unwrap_or_default().trim();
+                        !member.is_empty()
+                            && !url::form_urlencoded::parse(key.as_bytes())
+                                .next()
+                                .is_some_and(|(key, _)| key.eq_ignore_ascii_case("sp.session.id"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                !value.is_empty()
+            }
+            _ => true,
+        },
+    );
 }
 
 fn normalize_operation_for_category(category: &str, operation_name: &str) -> String {
@@ -953,8 +1154,10 @@ pub fn promote_trace_spans_to_test_case(
             .and_then(Value::as_str);
         let span_kind = normalized_span_kind(span, attrs);
 
-        let is_entry =
-            sp_category == Some("Servlet") || (entry_capture.is_none() && span_kind == "SERVER");
+        let is_entry = sp_category
+            .and_then(lookup_mock_category)
+            .is_some_and(|c| c.entry_point)
+            || (entry_capture.is_none() && span_kind == "SERVER");
 
         if is_entry && entry_capture.is_none() {
             if let Some(svc) = span_service {
@@ -1116,10 +1319,17 @@ fn extract_entry_capture(
 
     // §2 & §5.3.4: CanonicalEvent & PhysicalColumn plaintext strings are STRICTLY OPAQUE.
     // Legacy Base64 Servlet decoding is permitted ONLY on LegacyMockerTarget!
+    let category = attrs
+        .and_then(|m| m.get("sp_category_type"))
+        .and_then(Value::as_str);
     let request_body = match (&resolved.request_body.value, resolved.request_body.source) {
-        (Some(raw), PayloadSourceKind::LegacyMockerTarget) => Some(
-            crate::otlp_bridge::decode_servlet_request_body_for_replay(raw),
-        ),
+        (Some(raw), PayloadSourceKind::LegacyMockerTarget)
+            if category.is_none_or(|c| c == "Servlet") =>
+        {
+            Some(crate::otlp_bridge::decode_servlet_request_body_for_replay(
+                raw,
+            ))
+        }
         (Some(raw), _) => Some(raw.clone()),
         (None, _) => None,
     };
@@ -1181,6 +1391,11 @@ fn extract_entry_capture(
     };
 
     EntryCapture {
+        agent: category
+            .filter(|category| *category != "Servlet")
+            .map(|category| {
+                crate::domain::AgentEntry::from_target(category, &sp_req.unwrap_or_default())
+            }),
         method,
         path,
         headers,
@@ -1465,26 +1680,30 @@ mod tests {
             payload_capture: None,
         }];
 
-        store.register_session(RegisterReplaySessionInput {
-            workspace_id: ws_a,
-            replay_id: "shared-replay-id".to_string(),
-            trace_id: Some("shared-trace-id"),
-            service_name: svc.clone(),
-            case_id: "case-1".to_string(),
-            stubs: stubs_a,
-            policies: &[],
-            ignore_dependencies: false,
-        });
-        store.register_session(RegisterReplaySessionInput {
-            workspace_id: ws_b,
-            replay_id: "shared-replay-id".to_string(),
-            trace_id: Some("shared-trace-id"),
-            service_name: svc,
-            case_id: "case-1".to_string(),
-            stubs: stubs_b,
-            policies: &[],
-            ignore_dependencies: false,
-        });
+        store
+            .register_session(RegisterReplaySessionInput {
+                workspace_id: ws_a,
+                replay_id: "shared-replay-id".to_string(),
+                trace_id: Some("shared-trace-id"),
+                service_name: svc.clone(),
+                case_id: "case-1".to_string(),
+                stubs: stubs_a,
+                policies: &[],
+                ignore_dependencies: false,
+            })
+            .unwrap();
+        store
+            .register_session(RegisterReplaySessionInput {
+                workspace_id: ws_b,
+                replay_id: "shared-replay-id".to_string(),
+                trace_id: Some("shared-trace-id"),
+                service_name: svc,
+                case_id: "case-1".to_string(),
+                stubs: stubs_b,
+                policies: &[],
+                ignore_dependencies: false,
+            })
+            .unwrap();
 
         let query = SpMocker {
             category_type: CategoryType {
@@ -1550,13 +1769,14 @@ mod tests {
         let ws = WorkspaceId::from_str("11111111-1111-4111-8111-111111111111").unwrap();
         let svc = ServiceName::parse("travel-ota").unwrap();
 
-        store.register_session(RegisterReplaySessionInput {
-            workspace_id: ws,
-            replay_id: "rpl-norm".to_string(),
-            trace_id: Some("trace-norm"),
-            service_name: svc,
-            case_id: "case-norm".to_string(),
-            stubs: vec![
+        store
+            .register_session(RegisterReplaySessionInput {
+                workspace_id: ws,
+                replay_id: "rpl-norm".to_string(),
+                trace_id: Some("trace-norm"),
+                service_name: svc,
+                case_id: "case-norm".to_string(),
+                stubs: vec![
                 MockStub {
                     id: "sql-1".to_string(),
                     category: "Database".to_string(),
@@ -1591,9 +1811,10 @@ mod tests {
                     payload_capture: None,
                 },
             ],
-            policies: &[],
-            ignore_dependencies: false,
-        });
+                policies: &[],
+                ignore_dependencies: false,
+            })
+            .unwrap();
 
         let sql_hit = store
             .handle_query(

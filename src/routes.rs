@@ -33,8 +33,10 @@ use crate::replay::{
     ReplayExecutionReport,
 };
 use crate::replay_store::{
-    LocalFileCaseStore, ReplayCaseDocument, ReplayCaseStore, UnavailableCaseStore,
+    LocalFileCaseStore, PostgresCaseStore, ReplayCaseDocument, ReplayCaseStore,
+    UnavailableCaseStore,
 };
+use crate::repo::ArexRepository;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
@@ -66,6 +68,11 @@ pub struct ArexState {
     pub thelake: AppState,
     pub thelake_router: Router,
     pub roles: crate::roles::ServerRoleSet,
+    pub repo: Option<ArexRepository>,
+    pub(crate) agent_dispatch: crate::agent_dispatch::AgentDispatch,
+    pub tunnels: crate::schedule_api::TunnelRegistry,
+    pub(crate) injection: crate::injection::Hosted,
+    pub recent_traces: crate::otlp_bridge::RecentTraceIngestRegistry,
     pub case_store: Arc<dyn ReplayCaseStore>,
     pub sessions: ReplaySessionStore,
     pub extensions: ExtensionHost,
@@ -75,6 +82,25 @@ pub struct ArexState {
 }
 
 impl ArexState {
+    pub fn arex_repo(&self) -> Option<&ArexRepository> {
+        self.repo.as_ref()
+    }
+
+    pub fn require_arex_repo(&self) -> anyhow::Result<&ArexRepository> {
+        self.repo.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("AREX_DATABASE_URL is required when 'arex' role is enabled")
+        })
+    }
+
+    pub fn repo_or_envelope(&self) -> Result<&ArexRepository, Box<Response>> {
+        self.arex_repo().ok_or_else(|| {
+            Box::new(crate::envelope::envelope_err(
+                crate::envelope::RESPONSE_CODE_EXCEPTION,
+                "Arex database is not configured",
+            ))
+        })
+    }
+
     pub fn case_store(&self) -> &dyn ReplayCaseStore {
         &*self.case_store
     }
@@ -106,9 +132,18 @@ impl HasArexAuthConfig for ArexState {
 pub async fn create_unified_app(
     config: Arc<Config>,
     control_plane: Option<ControlPlaneRuntime>,
+    repo: ArexRepository,
     auth_config: ArexAuthConfig,
 ) -> anyhow::Result<(Router, AppState, ArexState)> {
-    create_unified_app_with_gateway(config, control_plane, auth_config, None).await
+    create_unified_app_with_repository(
+        config,
+        control_plane,
+        auth_config,
+        None,
+        &crate::roles::ServerRoleSet::all(),
+        Some(repo),
+    )
+    .await
 }
 
 /// Build the unified router and shared state with an optional explicit [`GatewayState`].
@@ -210,6 +245,18 @@ pub async fn create_unified_app_with_gateway_and_roles(
     gateway: Option<GatewayState>,
     roles: &crate::roles::ServerRoleSet,
 ) -> anyhow::Result<(Router, AppState, ArexState)> {
+    create_unified_app_with_repository(config, control_plane, auth_config, gateway, roles, None)
+        .await
+}
+
+pub async fn create_unified_app_with_repository(
+    config: Arc<Config>,
+    control_plane: Option<ControlPlaneRuntime>,
+    auth_config: ArexAuthConfig,
+    gateway: Option<GatewayState>,
+    roles: &crate::roles::ServerRoleSet,
+    repo: Option<ArexRepository>,
+) -> anyhow::Result<(Router, AppState, ArexState)> {
     let http_client = default_replay_http_client()?;
     let ext_configs = load_extension_configs_from_env_and_files();
     let extensions = ExtensionHost::connect_from_entries(ext_configs, http_client.clone()).await?;
@@ -219,7 +266,7 @@ pub async fn create_unified_app_with_gateway_and_roles(
         auth_config,
         gateway,
         roles,
-        http_client,
+        repo,
         extensions,
     )
     .await
@@ -234,14 +281,13 @@ pub async fn create_unified_app_with_extensions(
     roles: &crate::roles::ServerRoleSet,
     extensions: ExtensionHost,
 ) -> anyhow::Result<(Router, AppState, ArexState)> {
-    let http_client = extensions.http_client().clone();
     create_unified_app_with_extensions_inner(
         config,
         control_plane,
         auth_config,
         gateway,
         roles,
-        http_client,
+        None,
         extensions,
     )
     .await
@@ -253,10 +299,13 @@ async fn create_unified_app_with_extensions_inner(
     auth_config: ArexAuthConfig,
     gateway: Option<GatewayState>,
     roles: &crate::roles::ServerRoleSet,
-    http_client: reqwest::Client,
+    repo: Option<ArexRepository>,
     extensions: ExtensionHost,
 ) -> anyhow::Result<(Router, AppState, ArexState)> {
-    let case_store: Arc<dyn ReplayCaseStore> = if auth_config.mode == ArexAuthMode::Local {
+    let http_client = extensions.http_client().clone();
+    let case_store: Arc<dyn ReplayCaseStore> = if let Some(pg) = &repo {
+        Arc::new(PostgresCaseStore::new(pg.clone()))
+    } else if auth_config.mode == ArexAuthMode::Local {
         let cases_dir = auth_config.local_cases_dir.clone().unwrap_or_else(|| {
             std::env::temp_dir().join(format!("blackbox-cases-{}", auth_config.local_workspace_id))
         });
@@ -346,7 +395,12 @@ async fn create_unified_app_with_extensions_inner(
         thelake_router: thelake_router.clone(),
         roles: roles.clone(),
         case_store,
-        sessions: ReplaySessionStore::new(),
+        sessions: ReplaySessionStore::for_server(repo.clone()),
+        repo,
+        agent_dispatch: Default::default(),
+        tunnels: crate::schedule_api::TunnelRegistry::new(),
+        injection: crate::injection::Hosted::default(),
+        recent_traces: crate::otlp_bridge::RecentTraceIngestRegistry::default(),
         extensions,
         auth_config,
         http_client,
@@ -384,7 +438,10 @@ async fn create_unified_app_with_extensions_inner(
             .merge(metrics_ingest)
             .merge(recording_traces_ingest_router(arex_state.clone()));
     }
-    if arex_state.auth_config.mode == ArexAuthMode::Local
+    if roles.has_query() && arex_state.repo.is_some() {
+        app = app.merge(persisted_arex_routes(arex_state.clone()));
+    } else if arex_state.repo.is_none()
+        && arex_state.auth_config.mode == ArexAuthMode::Local
         && (roles.has_query() || roles.has_mcp() || roles.has_ui())
     {
         app = app.merge(local_arex_or_extension_routes(arex_state.clone()));
@@ -587,7 +644,7 @@ pub fn create_blackbox_ui_app(state: ArexState, max_body: usize) -> Router {
             .merge(blackbox_mcp_oauth_routes(state.gateway.clone()));
     }
 
-    if state.auth_config.mode == ArexAuthMode::Local {
+    if state.repo.is_none() && state.auth_config.mode == ArexAuthMode::Local {
         app = app.merge(local_arex_or_extension_routes(state.clone()));
     }
     if state.roles.has_query()
@@ -729,8 +786,39 @@ async fn arex_auth_middleware(
         return next.run(req).await;
     }
     let has_body = crate::gateway::middleware::request_has_body_framing(req.headers());
+    if matches!(
+        path.as_str(),
+        "/api/config/agent/load"
+            | "/api/config/agent/agentStatus"
+            | "/api/replay/mq/poll"
+            | "/api/config/agent/replay-sig/jwks"
+            | "/api/replay/mq/ack"
+            | "/api/storage/record/query"
+            | "/api/storage/record/mockDecision"
+            | "/api/storage/record/queryMockers"
+            | "/api/storage/replay/realCallResult"
+            | "/api/storage/record/invalidCase"
+            | "/api/storage/record/invalidIncompleteRecord"
+            | "/api/storage/code/manifest"
+            | "/api/storage/code/blobs"
+            | "/api/storage/code/texts"
+            | "/api/storage/code/seal"
+            | "/api/storage/code/seen"
+    ) {
+        if let Ok(agent) = crate::auth::resolve_recording_ingest_workspace_from_headers(
+            req.headers(),
+            &state.auth_config,
+            Some(&state.gateway),
+        ) {
+            req.extensions_mut().insert(agent.workspace_auth.clone());
+            req.extensions_mut().insert(agent);
+            return next.run(req).await;
+        }
+    }
     match authenticate_arex_request(&state.gateway, &state.auth_config, &mut req).await {
-        Ok(()) => next.run(req).await,
+        Ok(()) => crate::injection::intercept(&state, req, next)
+            .await
+            .into_response(),
         Err(res) => {
             crate::gateway::middleware::with_connection_close_if_unread_body(has_body, *res)
         }
@@ -817,6 +905,36 @@ async fn unified_otlp_intercept_middleware(
     }
 }
 
+async fn arex_ui_config_handler(State(state): State<ArexState>) -> Json<Value> {
+    let auth_mode = match state.auth_config.mode {
+        ArexAuthMode::Local => "local",
+        ArexAuthMode::Supabase => "supabase",
+    };
+    let mut body = json!({
+        "authMode": auth_mode,
+    });
+    if state.auth_config.mode == ArexAuthMode::Local {
+        body["localWorkspaceId"] = json!(state.auth_config.local_workspace_id.to_string());
+    }
+    Json(body)
+}
+
+fn persisted_arex_routes(state: ArexState) -> Router {
+    core_replay_routes_without_auth()
+        .route("/v1/arex/ui-config", get(arex_ui_config_handler))
+        .merge(crate::injection::hosted_routes(&state))
+        .merge(crate::control_plane::control_plane_routes())
+        .merge(crate::control_ext::control_ext_routes())
+        .merge(crate::storage_routes::storage_and_trace_routes())
+        .merge(crate::storage_ext::storage_ext_routes())
+        .merge(crate::testcase_v1::testcase_v1_routes())
+        .merge(crate::policy_api::compare_and_policy_routes())
+        .merge(crate::schedule_api::schedule_and_tunnel_routes())
+        .merge(crate::report_and_triage::report_and_triage_routes())
+        .with_state(state.clone())
+        .route_layer(from_fn_with_state(state, arex_auth_middleware))
+}
+
 /// Core portable `/v1/arex/*` routes backed by [`ReplayCaseStore`] (local YAML files), yielding to
 /// an extension when registered.
 pub fn local_arex_or_extension_routes(state: ArexState) -> Router {
@@ -833,23 +951,35 @@ pub fn local_arex_or_extension_routes(state: ArexState) -> Router {
 /// `/api/storage/record/query`).
 pub fn core_replay_routes(state: ArexState) -> Router {
     core_replay_routes_without_auth()
-        .route("/v1/replay/execute", post(execute_portable_replay_handler))
-        .route(
-            "/api/storage/record/query",
-            post(hybrid_mocker_query_handler),
-        )
+        .merge(agent_replay_routes())
         .with_state(state.clone())
         .route_layer(from_fn_with_state(state, arex_auth_middleware))
 }
 
-/// Portable replay execution and agent mock-query routes mounted in both local and cloud modes.
-pub fn portable_replay_routes(state: ArexState) -> Router {
+/// Use the bound execution for decisions, preloads and the final dependency query.
+fn agent_replay_routes() -> Router<ArexState> {
     Router::new()
+        .route(
+            "/api/storage/replay/realCallResult",
+            post(crate::storage_routes::real_call_result_handler),
+        )
         .route("/v1/replay/execute", post(execute_portable_replay_handler))
         .route(
             "/api/storage/record/query",
             post(hybrid_mocker_query_handler),
         )
+        .route(
+            "/api/storage/record/mockDecision",
+            post(crate::storage_routes::mock_decision_handler),
+        )
+        .route(
+            "/api/storage/record/queryMockers",
+            post(crate::storage_routes::query_mockers_zstd_handler),
+        )
+}
+
+pub fn portable_replay_routes(state: ArexState) -> Router {
+    agent_replay_routes()
         .with_state(state.clone())
         .route_layer(from_fn_with_state(state, arex_auth_middleware))
 }
@@ -911,8 +1041,8 @@ pub fn build_standalone_mocker_router(
 
 #[derive(Debug)]
 pub struct HttpApiError {
-    status: StatusCode,
-    message: String,
+    pub(crate) status: StatusCode,
+    pub(crate) message: String,
 }
 
 impl HttpApiError {
@@ -1369,21 +1499,64 @@ async fn create_replay_plan_handler(
     .map_err(HttpApiError::bad_request)?;
     let now = Utc::now();
 
-    let saved = state
-        .case_store()
-        .upsert_replay_plan(&ReplayPlan {
-            workspace_id: bound.workspace_id,
-            id,
-            service_name,
-            status: ReplayPlanStatus::Pending,
-            target_endpoint,
-            config: req.config,
-            created_at: now,
-            updated_at: now,
-        })
-        .await
-        .map_err(HttpApiError::internal)?;
+    let plan = ReplayPlan {
+        workspace_id: bound.workspace_id,
+        id,
+        service_name,
+        target_endpoint,
+        status: ReplayPlanStatus::Pending,
+        config: req.config,
+        created_at: now,
+        updated_at: now,
+    };
+    let saved = admit_replay_plan(&state, plan).await?;
     Ok((StatusCode::CREATED, Json(saved)))
+}
+
+pub(crate) async fn admit_replay_plan(
+    state: &ArexState,
+    mut plan: ReplayPlan,
+) -> Result<ReplayPlan, HttpApiError> {
+    // Only the schedule API binds operation IDs from operationCaseInfoList.
+    plan.config.case_operation_ids.clear();
+    let settings = &plan.config.mock_settings;
+    if settings.has_actions() {
+        let cases = crate::replay::load_plan_cases(state.case_store(), plan.workspace_id, &plan)
+            .await
+            .map_err(|e| HttpApiError::bad_request(e.to_string()))?;
+        settings
+            .validate(
+                plan.config.ignore_dependencies,
+                cases.iter().filter_map(|c| c.operation_name.as_deref()),
+            )
+            .map_err(|err| HttpApiError::bad_request(err.to_string()))?;
+    } else {
+        settings
+            .validate(plan.config.ignore_dependencies, std::iter::empty())
+            .map_err(|err| HttpApiError::bad_request(err.to_string()))?;
+    }
+    if let Some(repo) = state.arex_repo() {
+        plan.config
+            .mock_settings
+            .pin(repo, plan.workspace_id, &plan.service_name)
+            .await
+            .map_err(HttpApiError::internal)?;
+    } else {
+        let policies = state
+            .case_store()
+            .list_replay_policies(plan.workspace_id, Some(&plan.service_name), None)
+            .await
+            .map_err(HttpApiError::internal)?;
+        plan.config
+            .mock_settings
+            .pin_local(&policies)
+            .map_err(HttpApiError::internal)?;
+    }
+    state
+        .case_store()
+        .upsert_replay_plan(&plan)
+        .await
+        .map_err(HttpApiError::internal)
 }
 
 async fn get_replay_plan_handler(
@@ -1494,6 +1667,8 @@ pub struct ExecutePortableReplayHttpRequest {
     pub policies: Vec<ReplayPolicy>,
     #[serde(default)]
     pub ignore_dependencies: bool,
+    #[serde(flatten)]
+    pub mock_settings: crate::mocker::MockSettings,
 }
 
 async fn execute_portable_replay_handler(
@@ -1534,6 +1709,15 @@ async fn execute_portable_replay_handler(
         workspace_policies.push(extra);
     }
 
+    let mock_settings = req.mock_settings;
+    mock_settings
+        .validate(
+            req.ignore_dependencies,
+            cases
+                .iter()
+                .filter_map(|c| c.test_case.operation_name.as_deref()),
+        )
+        .map_err(|e| HttpApiError::bad_request(e.to_string()))?;
     let report = execute_portable_cases(
         &state.sessions,
         &state.http_client,
@@ -1543,6 +1727,7 @@ async fn execute_portable_replay_handler(
             target_endpoint,
             policies: workspace_policies,
             ignore_dependencies: req.ignore_dependencies,
+            mock_settings,
             allow_private_targets: state.auth_config.allow_private_targets,
         },
     )
@@ -1641,8 +1826,18 @@ fn handle_mocker_query_inner(
         ));
     }
 
-    let request: SpMocker = decode_mocker_request(&body, MAX_MOCKER_DECOMPRESSED_BYTES)
+    let mut request: SpMocker = decode_mocker_request(&body, MAX_MOCKER_DECOMPRESSED_BYTES)
         .map_err(|e| HttpApiError::bad_request(e.to_string()))?;
+    if let Some(app) = headers
+        .get("sp-app-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|a| !a.is_empty())
+    {
+        if request.app_id.as_deref().is_some_and(|body| body != app) {
+            return Err(HttpApiError::forbidden("conflicting app id"));
+        }
+        request.app_id = Some(app.to_owned());
+    }
 
     let decision = sessions
         .handle_query_checked(
@@ -1662,17 +1857,23 @@ fn handle_mocker_query_inner(
             let compressed = encode_zstd_json(&echo).map_err(HttpApiError::internal)?;
             Ok(zstd_octet_response(compressed, false))
         }
-        Some(MockQueryDecision::SkipMock) => Ok(zstd_octet_response(
+        Some(MockQueryDecision::SkipMock {
+            real_call_id: Some(id),
+        }) => {
+            let marker =
+                json!({"targetResponse":{"attributes":{"skipMock":true,"spRealCallId":id}}});
+            Ok(zstd_octet_response(
+                encode_zstd_json(&marker).map_err(HttpApiError::internal)?,
+                false,
+            ))
+        }
+        Some(MockQueryDecision::SkipMock { real_call_id: None }) => Ok(zstd_octet_response(
             REPLAY_SKIP_MOCK_ZSTD_BYTES.to_vec(),
             false,
         )),
-        Some(MockQueryDecision::Miss { must_mock }) => Ok(zstd_octet_response(
+        Some(MockQueryDecision::Miss) | None => Ok(zstd_octet_response(
             EMPTY_INSTANCE_ZSTD_BYTES.to_vec(),
-            must_mock,
-        )),
-        None => Ok(zstd_octet_response(
-            EMPTY_INSTANCE_ZSTD_BYTES.to_vec(),
-            false,
+            true,
         )),
     }
 }
@@ -1685,10 +1886,9 @@ fn zstd_octet_response(compressed: Vec<u8>, must_mock: bool) -> Response {
     )
         .into_response();
     if must_mock {
-        resp.headers_mut().insert(
-            HEADER_MUST_MOCK,
-            "true".parse().expect("valid mustMock header"),
-        );
+        // The Java wire contract uses a presence-only marker.
+        resp.headers_mut()
+            .insert(HEADER_MUST_MOCK, axum::http::HeaderValue::from_static(""));
     }
     resp
 }

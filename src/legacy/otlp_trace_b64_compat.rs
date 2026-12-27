@@ -148,6 +148,9 @@ pub fn normalize_dotted_mocker_attrs(attrs: &mut [KeyValue]) {
 
 use softprobe_runtime::payload_policy::PayloadPolicy;
 
+/// Recording-only marker for a synthetic Event whose raw bytes are an Arex Target.
+pub(crate) const TARGET_SOURCE: &str = "__softprobe.arex_target_source";
+
 struct SpanTargetSideSpec<'a> {
     attr_key: &'a str,
     event_name: &'a str,
@@ -215,21 +218,19 @@ fn sync_one_side(
     }
 
     if let Some(target_str) = existing_attr {
-        if let Some(idx) = first_ev_idx {
-            upsert_kv_str(&mut events[idx].attributes, spec.body_attr_key, &target_str);
-        } else {
+        let idx = first_ev_idx.unwrap_or_else(|| {
             events.push(OtlpSpanEvent {
                 time_unix_nano: spec.span_start_ns,
                 name: spec.event_name.to_string(),
-                attributes: vec![KeyValue {
-                    key: spec.body_attr_key.to_string(),
-                    value: Some(AnyValue {
-                        value: Some(any_value::Value::StringValue(target_str.clone())),
-                    }),
-                }],
+                attributes: Vec::new(),
                 dropped_attributes_count: 0,
             });
-        }
+            events.len() - 1
+        });
+        // Keep the typed wire bytes for replay. Promotion needs to distinguish this
+        // synthetic body from an ordinary user payload with a JSON "body" property.
+        upsert_kv_str(&mut events[idx].attributes, spec.body_attr_key, &target_str);
+        upsert_kv_str(&mut events[idx].attributes, TARGET_SOURCE, spec.attr_key);
         return target_str;
     }
 

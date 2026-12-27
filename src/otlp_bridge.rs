@@ -1,6 +1,10 @@
 //! Unified in-process OTLP `/v1/traces`, `/v1/logs`, and `/v1/metrics` bridge.
 
-use crate::auth::{IngestWorkspace, RecordingIngestWorkspace};
+mod recording_policy;
+
+use crate::auth::{BoundWorkspace, IngestWorkspace, RecordingIngestWorkspace, WorkspaceContext};
+use crate::domain::{ServiceName, TargetPayload, WorkspaceId};
+use crate::envelope::{envelope_err, RESPONSE_CODE_PARAM_INVALID};
 use crate::legacy::otlp_logs_compat::{agent_flat_logs_response, convert_agent_flat_logs_json};
 pub use crate::legacy::otlp_trace_b64_compat::{
     decode_servlet_request_body_for_replay, unwrap_mocker_body_for_display,
@@ -8,7 +12,10 @@ pub use crate::legacy::otlp_trace_b64_compat::{
 use crate::legacy::otlp_trace_b64_compat::{
     normalize_dotted_mocker_attrs, sync_target_attributes_and_events,
 };
+use crate::mocker::SpMocker;
 use crate::mocker::{lookup_mock_category, CategoryType};
+use crate::repo_control::recording::invalidated;
+use crate::repo_control::{RollingCaseIndexRecord, RollingCaseQuery};
 use crate::routes::ArexState;
 use anyhow::{anyhow, Result};
 use axum::body::Bytes;
@@ -20,6 +27,7 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
     Engine as _,
 };
+use chrono::Duration as ChronoDuration;
 use chrono::{DateTime, Utc};
 use opentelemetry_proto::tonic::collector::logs::v1::{
     ExportLogsServiceRequest, ExportLogsServiceResponse,
@@ -34,7 +42,9 @@ use opentelemetry_proto::tonic::common::v1::{any_value, AnyValue, KeyValue};
 use opentelemetry_proto::tonic::metrics::v1::metric::Data as MetricDataVariant;
 use opentelemetry_proto::tonic::metrics::v1::number_data_point::Value as NumberPointValue;
 use prost::Message as _;
+use regex::Regex;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use softprobe_runtime::api::ingest::IngestResponse;
 use softprobe_runtime::api::AppState;
 use softprobe_runtime::authn::WorkspaceAuth;
@@ -43,11 +53,183 @@ use softprobe_runtime::payload_policy::IngestProvenance;
 use softprobe_runtime::promotion::{
     parse_promotion_manifest, promotion_manifest_hash, PromotionManifest, TelemetryTable,
 };
+use softprobe_runtime::sql::QueryWindow;
+use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
+use std::sync::Arc;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 use uuid::Uuid;
+
+const RECENT_TRACE_INGEST_TTL_SECS: i64 = 600;
+const RECENT_TRACE_INGEST_MAX_ENTRIES: usize = 4096;
+
+#[derive(Debug, Clone)]
+pub(crate) struct IngestedMockerMarker {
+    trace_id: String,
+    record_id: String,
+    app_id: String,
+    is_entry: bool,
+}
+
+#[derive(Debug, Clone)]
+struct RecentTraceIngestEntry {
+    records: Vec<(String, String)>,
+    has_dependency: bool,
+    last_ingest_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RecentTraceSnapshot {
+    pub(crate) expected_ids: HashSet<String>,
+    pub(crate) last_ingest_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Default)]
+pub struct RecentTraceIngestRegistry {
+    entries: Arc<Mutex<HashMap<(WorkspaceId, String), RecentTraceIngestEntry>>>,
+}
+
+impl RecentTraceIngestRegistry {
+    pub(crate) fn record_batch(
+        &self,
+        workspace_id: WorkspaceId,
+        now: DateTime<Utc>,
+        markers: &[IngestedMockerMarker],
+    ) {
+        if markers.is_empty() {
+            return;
+        }
+        let Ok(mut map) = self.entries.lock() else {
+            return;
+        };
+        let cutoff = now - ChronoDuration::seconds(RECENT_TRACE_INGEST_TTL_SECS);
+        if map.len() >= RECENT_TRACE_INGEST_MAX_ENTRIES {
+            map.retain(|_, v| v.last_ingest_at >= cutoff);
+        }
+        while map.len() >= RECENT_TRACE_INGEST_MAX_ENTRIES {
+            let oldest_key = map
+                .iter()
+                .min_by_key(|(_, v)| v.last_ingest_at)
+                .map(|(k, _)| k.clone());
+            let Some(k) = oldest_key else {
+                break;
+            };
+            map.remove(&k);
+        }
+        for marker in markers {
+            if marker.trace_id.trim().is_empty() || marker.record_id.trim().is_empty() {
+                continue;
+            }
+            let key = (workspace_id, marker.trace_id.clone());
+            let entry = map.entry(key).or_insert_with(|| RecentTraceIngestEntry {
+                records: Vec::new(),
+                has_dependency: false,
+                last_ingest_at: now,
+            });
+            if !entry
+                .records
+                .iter()
+                .any(|(rid, _)| rid == &marker.record_id)
+            {
+                entry
+                    .records
+                    .push((marker.record_id.clone(), marker.app_id.clone()));
+            }
+            if !marker.is_entry {
+                entry.has_dependency = true;
+            }
+            entry.last_ingest_at = now;
+        }
+    }
+
+    pub(crate) fn snapshot(
+        &self,
+        workspace_id: WorkspaceId,
+        trace_id: &str,
+        service_name: Option<&str>,
+    ) -> Option<RecentTraceSnapshot> {
+        let map = self.entries.lock().ok()?;
+        let entry = map.get(&(workspace_id, trace_id.to_string()))?;
+        let clean_service = service_name.map(str::trim).filter(|s| !s.is_empty());
+        let expected_ids: HashSet<String> = entry
+            .records
+            .iter()
+            .filter(|(_, svc)| clean_service.is_none_or(|want| svc == want))
+            .map(|(rid, _)| rid.clone())
+            .collect();
+        Some(RecentTraceSnapshot {
+            expected_ids,
+            last_ingest_at: entry.last_ingest_at,
+        })
+    }
+
+    pub fn has_dependency(&self, workspace_id: WorkspaceId, trace_id: &str) -> bool {
+        let Ok(map) = self.entries.lock() else {
+            return false;
+        };
+        map.get(&(workspace_id, trace_id.to_string()))
+            .is_some_and(|e| e.has_dependency)
+    }
+
+    pub fn has_missing_records(
+        &self,
+        workspace_id: WorkspaceId,
+        trace_id: &str,
+        service_name: Option<&str>,
+        loaded_mockers: &[Value],
+    ) -> bool {
+        let Some(snap) = self.snapshot(workspace_id, trace_id, service_name) else {
+            return false;
+        };
+        if snap.expected_ids.is_empty() {
+            return false;
+        }
+        let present: HashSet<&str> = loaded_mockers
+            .iter()
+            .filter_map(|v| v.get("id").and_then(Value::as_str))
+            .collect();
+        !snap
+            .expected_ids
+            .iter()
+            .all(|rid| present.contains(rid.as_str()))
+    }
+}
+
+const INTERNAL_METRIC_ENVELOPE_KEYS: &[&str] = &[
+    "sp_signal",
+    "sp_metric_name",
+    "sp_metric_type",
+    "sp_metric_unit",
+    "sp_metric_value",
+    "service_name",
+];
+
+const HIGH_CARDINALITY_DENY_KEYS: &[&str] = &[
+    "http_request_body",
+    "http_response_body",
+    "mocker_id",
+    "parent_span_id",
+    "record_id",
+    "request_id",
+    "session_id",
+    "sp_mocker_id",
+    "sp_record_id",
+    "sp_segment_id",
+    "span_id",
+];
+
+const REJECT_AS_LOG_FILTER_KEYS: &[&str] = &[
+    "include_recording_log",
+    "mode",
+    "plan_id",
+    "plan_item_id",
+    "replay_id",
+    "sp_plan_id",
+    "sp_plan_item_id",
+    "sp_replay_id",
+];
 
 type WorkspacePromotionCacheKey = (usize, String, String, String);
 type SharedScopePromotionCacheKey = (usize, String, String);
@@ -466,8 +648,65 @@ pub async fn handle_otlp_traces_http_with_provenance(
             .into_response();
     }
 
+    let mut pending_index_rows: Vec<(RollingCaseIndexRecord, Value, String)> = Vec::new();
+    let mut coverage_fps_by_trace: HashMap<String, String> = HashMap::new();
+    let mut ingested_mocker_markers: Vec<IngestedMockerMarker> = Vec::new();
+
+    let mut recording_workspace = None;
     if provenance.is_authorized_recording() {
+        let Ok(workspace_id) = workspace_auth.workspace_id.parse::<WorkspaceId>() else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        recording_workspace = Some(workspace_id);
+        let invalid = {
+            let mut traces = HashSet::new();
+            for span in request
+                .resource_spans
+                .iter_mut()
+                .flat_map(|rs| &mut rs.scope_spans)
+                .flat_map(|ss| &mut ss.spans)
+            {
+                normalize_dotted_mocker_attrs(&mut span.attributes);
+                if span.trace_id.is_empty() {
+                    if let Some(raw) = find_kv_str(&span.attributes, "sp_trace_id") {
+                        span.trace_id = hex::decode(raw.trim()).unwrap_or_default();
+                    }
+                }
+                traces.insert(hex::encode(&span.trace_id));
+            }
+            if let Some(repo) = &state.repo {
+                if recording_policy::protect(repo, workspace_id, &mut request)
+                    .await
+                    .is_err()
+                {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                match repo
+                    .invalid_recordings(workspace_id, &traces.into_iter().collect::<Vec<_>>())
+                    .await
+                {
+                    Ok(rows) => rows,
+                    Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                }
+            } else {
+                Default::default()
+            }
+        };
+        let retention_days = match state.repo.as_ref() {
+            Some(repo) => repo
+                .get_control_config(workspace_id, "sys:retention")
+                .await
+                .ok()
+                .flatten()
+                .and_then(|r| r.payload.get("recordingDays").and_then(Value::as_i64))
+                .unwrap_or(7)
+                .clamp(1, 3650),
+            None => 7,
+        };
+
         let now_ms = Utc::now().timestamp_millis();
+        let exp_ms = now_ms + retention_days * 86_400_000;
+
         for rs in &mut request.resource_spans {
             let has_canonical_res_service = rs
                 .resource
@@ -478,13 +717,16 @@ pub async fn handle_otlp_traces_http_with_provenance(
                 .resource
                 .as_ref()
                 .and_then(|r| find_service_name_in_kvs(&r.attributes));
+            let res_session_id = rs
+                .resource
+                .as_ref()
+                .and_then(|r| find_kv_str(&r.attributes, "sp.session.id"));
 
             let mut inferred_app_id: Option<String> = res_service_name.clone();
 
             for ss in &mut rs.scope_spans {
-                for span in &mut ss.spans {
-                    // Preserves dotted `sp.mode` (§1.2, §5.3.2)!
-                    normalize_dotted_mocker_attrs(&mut span.attributes);
+                let mut removed = Vec::new();
+                for (pos, span) in ss.spans.iter_mut().enumerate() {
                     if inferred_app_id.is_none() {
                         inferred_app_id = find_kv_str(&span.attributes, "sp_app_id")
                             .or_else(|| find_service_name_in_kvs(&span.attributes));
@@ -505,14 +747,6 @@ pub async fn handle_otlp_traces_http_with_provenance(
                         &canonical_cat.name,
                     );
 
-                    if span.trace_id.is_empty() {
-                        if let Some(attr_tid) = find_kv_str(&span.attributes, "sp_trace_id")
-                            .and_then(|s| hex::decode(s.trim()).ok())
-                            .filter(|b| !b.is_empty())
-                        {
-                            span.trace_id = attr_tid;
-                        }
-                    }
                     if span.span_id.is_empty() {
                         if let Some(attr_sid) = find_kv_str(&span.attributes, "sp_span_id")
                             .and_then(|s| hex::decode(s.trim()).ok())
@@ -524,7 +758,14 @@ pub async fn handle_otlp_traces_http_with_provenance(
                         }
                     }
 
+                    let trace_hex = hex::encode(&span.trace_id);
                     let span_hex = hex::encode(&span.span_id);
+                    let parent_hex = if span.parent_span_id.is_empty() {
+                        None
+                    } else {
+                        Some(hex::encode(&span.parent_span_id))
+                    };
+
                     let raw_op = find_kv_str(&span.attributes, "sp_operation_name")
                         .unwrap_or_else(|| span.name.clone());
                     let stripped_op = raw_op
@@ -572,16 +813,131 @@ pub async fn handle_otlp_traces_http_with_provenance(
                         .min(now_ms + 60_000);
                     upsert_kv_i64(&mut span.attributes, "sp_creation_time", creation_ms);
 
+                    let end_ms = if span.end_time_unix_nano > 0 {
+                        ((span.end_time_unix_nano / 1_000_000) as i64).max(creation_ms)
+                    } else {
+                        creation_ms
+                    };
+
                     let rec_env =
                         find_kv_i64(&span.attributes, "sp_record_environment").unwrap_or(0);
                     upsert_kv_i64(&mut span.attributes, "sp_record_environment", rec_env);
 
-                    // Preserves existing raw encoded Event Target bytes losslessly (§1.2, §4.1.B, §5.3.2)!
-                    let _ = sync_target_attributes_and_events(
+                    let rec_ver = find_kv_str(&span.attributes, "sp_record_version")
+                        .filter(|s| !s.trim().is_empty());
+                    let seg_id = find_kv_str(&span.attributes, "sp_segment_id")
+                        .filter(|s| !s.trim().is_empty());
+                    let sess_id = find_kv_str(&span.attributes, "sp.session.id")
+                        .or_else(|| res_session_id.clone())
+                        .filter(|s| !s.trim().is_empty());
+
+                    let is_replay_span = is_replay_artifact(&span.attributes);
+
+                    let segment = seg_id.as_deref().unwrap_or(if canonical_cat.entry_point {
+                        &span_hex
+                    } else {
+                        ""
+                    });
+                    if !is_replay_span
+                        && canonical_cat.name != "ConfigFile"
+                        && invalidated(&invalid, &app_id, &trace_hex, segment)
+                    {
+                        removed.push(pos);
+                        continue;
+                    }
+                    let (req_target_json, resp_target_json) = sync_target_attributes_and_events(
                         &span.attributes,
                         &mut span.events,
                         span.start_time_unix_nano,
                     );
+
+                    if state.repo.is_none() {
+                        continue;
+                    }
+                    if canonical_cat.name.eq_ignore_ascii_case("Coverage") {
+                        coverage_fps_by_trace.insert(
+                            trace_hex.clone(),
+                            format!("{stripped_op}:{req_target_json}:{resp_target_json}"),
+                        );
+                    }
+
+                    if !is_replay_span && !trace_hex.is_empty() {
+                        ingested_mocker_markers.push(IngestedMockerMarker {
+                            trace_id: trace_hex.clone(),
+                            record_id: record_id.clone(),
+                            app_id: app_id.clone(),
+                            is_entry: canonical_cat.entry_point,
+                        });
+                    }
+
+                    if canonical_cat.entry_point && !is_replay_span && !trace_hex.is_empty() {
+                        if let Ok(svc_name) = ServiceName::parse(&app_id) {
+                            let tags_val = find_kv_str(&span.attributes, "sp_tags_json")
+                                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                                .filter(Value::is_object)
+                                .unwrap_or_else(|| json!({}));
+
+                            let req_val: Value = serde_json::from_str(&req_target_json)
+                                .unwrap_or_else(
+                                    |_| json!({"body": req_target_json, "attributes": {}}),
+                                );
+                            let resp_val: Value = serde_json::from_str(&resp_target_json)
+                                .unwrap_or_else(
+                                    |_| json!({"body": resp_target_json, "attributes": {}}),
+                                );
+
+                            let mocker_payload = json!({
+                                "id": record_id,
+                                "recordId": record_id,
+                                "appId": svc_name.as_str(),
+                                "traceId": trace_hex,
+                                "spanId": span_hex,
+                                "parentSpanId": parent_hex,
+                                "segmentId": seg_id,
+                                "categoryType": canonical_cat,
+                                "operationName": stripped_op,
+                                "creationTime": creation_ms,
+                                "createTime": creation_ms,
+                                "recordEnvironment": rec_env,
+                                "recordVersion": rec_ver,
+                                "tags": tags_val,
+                                "targetRequest": req_val,
+                                "targetResponse": resp_val,
+                            });
+
+                            let idx_rec = RollingCaseIndexRecord {
+                                workspace_id,
+                                record_id,
+                                service_name: svc_name,
+                                trace_id: trace_hex,
+                                span_id: if span_hex.is_empty() {
+                                    None
+                                } else {
+                                    Some(span_hex)
+                                },
+                                session_id: sess_id,
+                                category: canonical_cat.name,
+                                operation_name: stripped_op,
+                                record_environment: rec_env as i32,
+                                record_version: rec_ver,
+                                creation_time: creation_ms,
+                                end_time: end_ms,
+                                expiration_time: Some(exp_ms),
+                                tags: tags_val,
+                                updated_at: Utc::now(),
+                            };
+                            pending_index_rows.push((idx_rec, mocker_payload, req_target_json));
+                        }
+                    }
+                }
+                if !removed.is_empty() {
+                    let mut i = 0;
+                    let mut skipped = removed.into_iter().peekable();
+                    ss.spans.retain(|_| {
+                        let drop_span = skipped.next_if_eq(&i).is_some();
+                        i += 1;
+                        !drop_span
+                    });
                 }
             }
 
@@ -643,6 +999,57 @@ pub async fn handle_otlp_traces_http_with_provenance(
 
     match ingest_res {
         Ok(count) => {
+            if let Some(workspace_id) = recording_workspace {
+                if let Some(repo) = state.repo.as_ref() {
+                    for (idx_rec, mocker_payload, req_target_json) in pending_index_rows {
+                        let Ok(dedup_enabled) = is_service_dedup_enabled(
+                            repo,
+                            workspace_id,
+                            idx_rec.service_name.as_str(),
+                        )
+                        .await
+                        else {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        };
+                        let scene = if dedup_enabled {
+                            let req_body_raw = serde_json::from_str::<Value>(&req_target_json)
+                                .ok()
+                                .and_then(|v| {
+                                    v.get("body").and_then(Value::as_str).map(str::to_string)
+                                })
+                                .unwrap_or(req_target_json);
+                            let decoded_req = decode_servlet_request_body_for_replay(&req_body_raw);
+                            let cov_fp = coverage_fps_by_trace
+                                .get(&idx_rec.trace_id)
+                                .map(String::as_str)
+                                .unwrap_or("");
+                            let mut hasher = Sha256::new();
+                            hasher.update(idx_rec.service_name.as_str().as_bytes());
+                            hasher.update(b"|");
+                            hasher.update(idx_rec.operation_name.as_bytes());
+                            hasher.update(b"|");
+                            hasher.update(decoded_req.trim().as_bytes());
+                            hasher.update(b"|");
+                            hasher.update(cov_fp.as_bytes());
+                            Some(hex::encode(&hasher.finalize()[..12]))
+                        } else {
+                            None
+                        };
+                        if repo
+                            .publish_recording(&idx_rec, mocker_payload, scene.as_deref())
+                            .await
+                            .is_err()
+                        {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                    }
+                }
+                state.recent_traces.record_batch(
+                    workspace_id,
+                    Utc::now(),
+                    &ingested_mocker_markers,
+                );
+            }
             if is_protobuf {
                 protobuf_ok_response(&ExportTraceServiceResponse {
                     partial_success: None,
@@ -679,6 +1086,22 @@ pub async fn handle_otlp_traces_http_with_provenance(
             }
         }
     }
+}
+
+async fn is_service_dedup_enabled(
+    repo: &crate::repo::ArexRepository,
+    workspace_id: WorkspaceId,
+    service_name: &str,
+) -> Result<bool> {
+    let cfg_id = format!("recording_fallback:{service_name}");
+    let Some(cfg) = repo.get_control_config(workspace_id, &cfg_id).await? else {
+        return Ok(false);
+    };
+    let flag = &cfg.payload["extras"]["sp.dedup.enabled"];
+    Ok(flag.as_bool().unwrap_or_else(|| {
+        flag.as_str()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
+    }))
 }
 
 /// Handle `POST /v1/logs` (Protobuf, OTLP JSON, or Agent flat JSON) and emit P0 self-metrics.
@@ -1158,6 +1581,1481 @@ fn build_metric_log_row(mut spec: MetricLogRowSpec<'_>) -> LogData {
     }
 }
 
+fn format_iso_utc(dt: DateTime<Utc>) -> String {
+    dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+/// Apply active `SensitivePolicy` `fieldNameRules` and `regexRules` for `app_id` onto display text.
+pub async fn apply_sensitive_policies_to_text(
+    state: &ArexState,
+    workspace_id: WorkspaceId,
+    app_id: Option<&str>,
+    raw: &str,
+) -> String {
+    if raw.is_empty() || raw.len() > 1_000_000 {
+        return raw.to_string();
+    }
+    let Some(repo) = state.repo.as_ref() else {
+        return raw.to_string();
+    };
+    let configs = repo
+        .list_control_configs(workspace_id, "sensitive_policy", None)
+        .await
+        .unwrap_or_default();
+    if configs.is_empty() {
+        return raw.to_string();
+    }
+
+    let app_clean = app_id.map(str::trim).filter(|s| !s.is_empty());
+    let mut field_names_lower = BTreeSet::new();
+    let mut field_name_regexes: Vec<Regex> = Vec::new();
+    let mut compiled_regexes: Vec<(Regex, String)> = Vec::new();
+
+    for rec in configs {
+        let enabled = rec
+            .payload
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if !enabled {
+            continue;
+        }
+        if let Some(target_app) = app_clean {
+            if let Some(sel) = rec.payload.get("selector") {
+                let single_app = sel
+                    .get("appId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let app_list = sel.get("appIds").and_then(Value::as_array);
+                if let Some(sa) = single_app {
+                    if sa != target_app {
+                        continue;
+                    }
+                } else if let Some(arr) = app_list {
+                    let non_empty: Vec<&str> = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if !non_empty.is_empty() && !non_empty.contains(&target_app) {
+                        continue;
+                    }
+                }
+            }
+        }
+        let Some(spec) = rec.payload.get("spec") else {
+            continue;
+        };
+        if let Some(rules) = spec.get("fieldNameRules").and_then(Value::as_array) {
+            for r in rules {
+                if let Some(names) = r.get("fieldNames").and_then(Value::as_array) {
+                    for n in names.iter().filter_map(Value::as_str) {
+                        field_names_lower.insert(n.trim().to_ascii_lowercase());
+                    }
+                }
+                if let Some(single) = r.get("fieldName").and_then(Value::as_str) {
+                    field_names_lower.insert(single.trim().to_ascii_lowercase());
+                }
+                if let Some(pat) = r.get("pattern").and_then(Value::as_str) {
+                    if let Ok(re) = Regex::new(pat) {
+                        field_name_regexes.push(re);
+                    }
+                }
+            }
+        }
+        if let Some(rr) = spec.get("regexRules").and_then(Value::as_array) {
+            for r in rr {
+                if let Some(pat) = r.get("pattern").and_then(Value::as_str) {
+                    if let Ok(re) = Regex::new(pat) {
+                        let repl = r
+                            .get("replacement")
+                            .and_then(Value::as_str)
+                            .unwrap_or("[REDACTED]")
+                            .to_string();
+                        compiled_regexes.push((re, repl));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = if !field_names_lower.is_empty() || !field_name_regexes.is_empty() {
+        let trimmed = raw.trim();
+        if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+            || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        {
+            if let Ok(mut parsed) = serde_json::from_str::<Value>(trimmed) {
+                mask_json_fields_in_place(&mut parsed, &field_names_lower, &field_name_regexes);
+                serde_json::to_string(&parsed).unwrap_or_else(|_| raw.to_string())
+            } else {
+                raw.to_string()
+            }
+        } else {
+            raw.to_string()
+        }
+    } else {
+        raw.to_string()
+    };
+
+    for (re, repl) in &compiled_regexes {
+        out = re.replace_all(&out, repl.as_str()).into_owned();
+    }
+    out
+}
+
+fn mask_json_fields_in_place(
+    val: &mut Value,
+    field_names_lower: &BTreeSet<String>,
+    field_name_regexes: &[Regex],
+) {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                let k_trim = k.trim();
+                let matched = field_names_lower.contains(&k_trim.to_ascii_lowercase())
+                    || field_name_regexes.iter().any(|re| re.is_match(k_trim));
+                if matched {
+                    *v = json!("***");
+                } else {
+                    mask_json_fields_in_place(v, field_names_lower, field_name_regexes);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                mask_json_fields_in_place(item, field_names_lower, field_name_regexes);
+            }
+        }
+        Value::String(s) => {
+            let t = s.trim();
+            if (t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']'))
+            {
+                if let Ok(mut inner) = serde_json::from_str::<Value>(t) {
+                    mask_json_fields_in_place(&mut inner, field_names_lower, field_name_regexes);
+                    if let Ok(re_ser) = serde_json::to_string(&inner) {
+                        *s = re_ser;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Query all mocker rows (`Servlet` + dependencies) for `trace_id` from DuckLake `traces`,
+/// hydrating entry-point tags from `rolling_case_index`.
+pub async fn load_rolling_mockers_for_trace(
+    state: &ArexState,
+    bound: &BoundWorkspace,
+    trace_id: &str,
+) -> Vec<Value> {
+    load_rolling_mockers_for_trace_for_service(state, bound, trace_id, None).await
+}
+
+pub async fn load_rolling_mockers_for_trace_for_service(
+    state: &ArexState,
+    bound: &BoundWorkspace,
+    trace_id: &str,
+    service_name: Option<&str>,
+) -> Vec<Value> {
+    let ctx = WorkspaceContext::from_bound(bound);
+    load_rolling_mockers_for_trace_with_context(state, &ctx, trace_id, service_name).await
+}
+
+pub async fn load_rolling_mockers_for_trace_with_context(
+    state: &ArexState,
+    ctx: &WorkspaceContext,
+    trace_id: &str,
+    service_name: Option<&str>,
+) -> Vec<Value> {
+    load_rolling_mockers_for_trace_inner(state, ctx, trace_id, service_name, true).await
+}
+
+async fn query_lake_mockers_once(
+    engine: &softprobe_runtime::query::QueryEngine,
+    trace_id: &str,
+    clean_service: Option<&str>,
+    window: QueryWindow,
+    visible_entry_ids: &HashMap<String, &RollingCaseIndexRecord>,
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    let Some(res) = handle_typed_lake_result(
+        "mockers_by_trace",
+        engine
+            .mockers_by_trace(trace_id, clean_service, window)
+            .await,
+    ) else {
+        return out;
+    };
+    // This query covers one workspace and trace. A retry can append the same span
+    // to TheLake after an index failure, but replay must consume that call only once.
+    let mut seen = HashSet::new();
+    for row in &res.rows {
+        let Some(mut mocker_json) = map_ducklake_mocker_row(row) else {
+            continue;
+        };
+        let service = mocker_json["appId"].as_str().unwrap_or_default().trim();
+        if clean_service.is_some_and(|want| !service.is_empty() && service != want) {
+            continue;
+        }
+        if let Some(span) = mocker_json["spanId"].as_str().filter(|v| !v.is_empty()) {
+            if !seen.insert((service.to_owned(), span.to_owned())) {
+                continue;
+            }
+        }
+        let cat_name = mocker_json
+            .get("categoryType")
+            .and_then(|c| c.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let is_entry = lookup_mock_category(cat_name)
+            .map(|c| c.entry_point)
+            .unwrap_or(false);
+        if is_entry {
+            let rid = mocker_json.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(idx_rec) = visible_entry_ids.get(rid) else {
+                continue;
+            };
+            if let Some(obj) = mocker_json.as_object_mut() {
+                obj.insert("tags".to_string(), idx_rec.tags.clone());
+            }
+        }
+        out.push(mocker_json);
+    }
+    out
+}
+
+async fn load_rolling_mockers_for_trace_inner(
+    state: &ArexState,
+    ctx: &WorkspaceContext,
+    trace_id: &str,
+    service_name: Option<&str>,
+    wait_for_fresh_ingest: bool,
+) -> Vec<Value> {
+    let clean_service = service_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let Some(repo) = state.repo.as_ref() else {
+        return Vec::new();
+    };
+    let idx_rows = repo
+        .list_rolling_case_index(
+            ctx.workspace_id,
+            &RollingCaseQuery {
+                service_name: clean_service.clone(),
+                trace_id: Some(trace_id.to_string()),
+                limit: 200,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_or_default();
+    if idx_rows.is_empty() {
+        return Vec::new();
+    }
+
+    let min_ms = idx_rows
+        .iter()
+        .map(|r| r.creation_time)
+        .min()
+        .unwrap_or_else(|| Utc::now().timestamp_millis());
+    let max_ms = idx_rows.iter().map(|r| r.end_time).max().unwrap_or(min_ms);
+    let from_dt = DateTime::from_timestamp_millis(min_ms - 3_600_000)
+        .unwrap_or_else(|| Utc::now() - ChronoDuration::days(7));
+    let to_dt = DateTime::from_timestamp_millis(max_ms + 3_600_000)
+        .unwrap_or_else(|| Utc::now() + ChronoDuration::hours(1))
+        .max(from_dt);
+
+    let visible_entry_ids: HashMap<String, &RollingCaseIndexRecord> =
+        idx_rows.iter().map(|r| (r.record_id.clone(), r)).collect();
+
+    let all_expected_present = |loaded: &[Value]| -> bool {
+        if loaded.is_empty() {
+            return false;
+        }
+        !state.recent_traces.has_missing_records(
+            ctx.workspace_id,
+            trace_id,
+            clean_service.as_deref(),
+            loaded,
+        )
+    };
+
+    let mut out = Vec::new();
+    let window = QueryWindow::try_new(from_dt, to_dt).ok();
+    let engine = workspace_query_engine(state, &ctx.workspace_auth).await;
+    if let (Some(w), Some(eng)) = (window, engine.as_ref()) {
+        out = query_lake_mockers_once(
+            eng,
+            trace_id,
+            clean_service.as_deref(),
+            w,
+            &visible_entry_ids,
+        )
+        .await;
+
+        if wait_for_fresh_ingest && !all_expected_present(&out) {
+            let flush_ms = (state
+                .thelake
+                .workspaces
+                .config()
+                .ingest
+                .flush_interval_seconds as i64)
+                .saturating_mul(1_000);
+            // Uncorrelated traces wait in TraceCorrelator up to its 2s window before Parquet commit.
+            let max_wait_ms = (flush_ms + 4_500).clamp(4_500, 15_000);
+            let idx_newest = idx_rows.iter().map(|r| r.updated_at).max();
+            loop {
+                let snap_newest = state
+                    .recent_traces
+                    .snapshot(ctx.workspace_id, trace_id, clean_service.as_deref())
+                    .map(|s| s.last_ingest_at);
+                let Some(newest_ingest) = idx_newest.into_iter().chain(snap_newest).max() else {
+                    break;
+                };
+                let age_ms = (Utc::now() - newest_ingest).num_milliseconds();
+                if !(-5_000..max_wait_ms).contains(&age_ms) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                if let Some(w_retry) = window {
+                    out = query_lake_mockers_once(
+                        eng,
+                        trace_id,
+                        clean_service.as_deref(),
+                        w_retry,
+                        &visible_entry_ids,
+                    )
+                    .await;
+                    if all_expected_present(&out) {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    if out.is_empty() {
+        for idx in &idx_rows {
+            out.push(lean_rolling_index_to_mocker_json(idx));
+        }
+    }
+    let Ok(invalid) = repo
+        .invalid_recordings(ctx.workspace_id, &[trace_id.to_owned()])
+        .await
+    else {
+        return Vec::new();
+    };
+    out.retain(|m| {
+        let service = m["appId"].as_str().unwrap_or_default();
+        let segment = m["segmentId"]
+            .as_str()
+            .or(m["spanId"].as_str())
+            .unwrap_or_default();
+        !invalidated(&invalid, service, trace_id, segment)
+    });
+    out
+}
+
+/// Hydrate a page of `RollingCaseIndexRecord` rows with full payloads from DuckLake `traces`.
+pub async fn hydrate_rolling_entry_points(
+    state: &ArexState,
+    bound: &BoundWorkspace,
+    idx_rows: &[RollingCaseIndexRecord],
+) -> Vec<Value> {
+    if idx_rows.is_empty() {
+        return Vec::new();
+    }
+    let ctx = WorkspaceContext::from_bound(bound);
+    let mut by_trace_cache: HashMap<(String, String), Vec<Value>> = HashMap::new();
+    let mut out = Vec::with_capacity(idx_rows.len());
+    for idx in idx_rows {
+        let key = (idx.trace_id.clone(), idx.service_name.as_str().to_string());
+        let trace_mockers = if let Some(cached) = by_trace_cache.get(&key) {
+            cached.clone()
+        } else {
+            let loaded = load_rolling_mockers_for_trace_inner(
+                state,
+                &ctx,
+                &idx.trace_id,
+                Some(idx.service_name.as_str()),
+                false,
+            )
+            .await;
+            by_trace_cache.insert(key, loaded.clone());
+            loaded
+        };
+        if let Some(mut found) = trace_mockers
+            .into_iter()
+            .find(|m| m.get("id").and_then(Value::as_str) == Some(idx.record_id.as_str()))
+        {
+            if let Some(obj) = found.as_object_mut() {
+                obj.insert("tags".to_string(), idx.tags.clone());
+            }
+            out.push(found);
+        } else {
+            out.push(lean_rolling_index_to_mocker_json(idx));
+        }
+    }
+    out
+}
+
+pub fn is_lean_rolling_placeholder(mocker: &Value) -> bool {
+    let req_body_null = mocker
+        .pointer("/targetRequest/body")
+        .is_none_or(Value::is_null);
+    let resp_body_null = mocker
+        .pointer("/targetResponse/body")
+        .is_none_or(Value::is_null);
+    let req_attrs_empty = mocker
+        .pointer("/targetRequest/attributes")
+        .and_then(Value::as_object)
+        .is_none_or(serde_json::Map::is_empty);
+    let resp_attrs_empty = mocker
+        .pointer("/targetResponse/attributes")
+        .and_then(Value::as_object)
+        .is_none_or(serde_json::Map::is_empty);
+    req_body_null && resp_body_null && req_attrs_empty && resp_attrs_empty
+}
+
+pub fn lean_rolling_index_to_mocker_json(idx: &RollingCaseIndexRecord) -> Value {
+    let cat = lookup_mock_category(&idx.category).unwrap_or(CategoryType {
+        name: idx.category.clone(),
+        entry_point: true,
+        skip_comparison: false,
+    });
+    json!({
+        "id": idx.record_id,
+        "recordId": idx.record_id,
+        "appId": idx.service_name.as_str(),
+        "traceId": idx.trace_id,
+        "spanId": idx.span_id,
+        "sessionId": idx.session_id,
+        "categoryType": cat,
+        "operationName": idx.operation_name,
+        "creationTime": idx.creation_time,
+        "createTime": idx.creation_time,
+        "recordEnvironment": idx.record_environment,
+        "recordVersion": idx.record_version,
+        "tags": idx.tags,
+        "targetRequest": {"body": Value::Null, "attributes": {}},
+        "targetResponse": {"body": Value::Null, "attributes": {}},
+    })
+}
+
+/// Query dependency operations & counts in DuckLake `traces` for `app_id`.
+pub async fn query_lake_mocker_ops(
+    state: &ArexState,
+    bound: &BoundWorkspace,
+    app_id: &str,
+    begin_ms: Option<i64>,
+    end_ms: Option<i64>,
+) -> Vec<(String, String, usize)> {
+    let now = Utc::now();
+    let from_dt = begin_ms
+        .and_then(DateTime::from_timestamp_millis)
+        .map(|dt| dt - ChronoDuration::hours(1))
+        .unwrap_or_else(|| now - ChronoDuration::days(7));
+    let to_dt = end_ms
+        .and_then(DateTime::from_timestamp_millis)
+        .map(|dt| dt + ChronoDuration::hours(1))
+        .unwrap_or_else(|| now + ChronoDuration::hours(1))
+        .max(from_dt);
+
+    let (Ok(window), Some(engine)) = (
+        QueryWindow::try_new(from_dt, to_dt),
+        workspace_query_engine(state, &bound.workspace_auth).await,
+    ) else {
+        return Vec::new();
+    };
+    let Some(res) = handle_typed_lake_result(
+        "mocker_dep_ops",
+        engine.mocker_dep_ops(app_id, window).await,
+    ) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for row in &res.rows {
+        let cat = row.first().and_then(Value::as_str).unwrap_or("").trim();
+        let op = row.get(1).and_then(Value::as_str).unwrap_or("").trim();
+        let cnt = row
+            .get(2)
+            .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+            .unwrap_or(0) as usize;
+        if !cat.is_empty() && !op.is_empty() && cnt > 0 {
+            out.push((cat.to_string(), op.to_string(), cnt));
+        }
+    }
+    out
+}
+
+/// Lookup a single mocker by `span_id` from DuckLake `traces`, verifying `rolling_case_index` visibility.
+pub async fn query_rolling_mocker_by_span_id(
+    state: &ArexState,
+    bound: &BoundWorkspace,
+    span_id: &str,
+) -> Option<Value> {
+    let now = Utc::now();
+    let from_dt = now - ChronoDuration::days(14);
+    let to_dt = now + ChronoDuration::hours(1);
+    let window = QueryWindow::try_new(from_dt, to_dt).ok()?;
+    let engine = workspace_query_engine(state, &bound.workspace_auth).await?;
+    let res = handle_typed_lake_result(
+        "mocker_by_span",
+        engine.mocker_by_span(span_id, window).await,
+    )?;
+    let row = res.rows.first()?;
+    let mocker = map_ducklake_mocker_row(row)?;
+    let trace_id = mocker.get("traceId").and_then(Value::as_str)?;
+
+    let repo = state.repo.as_ref()?;
+    let visible = repo
+        .count_rolling_case_index(
+            bound.workspace_id,
+            &RollingCaseQuery {
+                trace_id: Some(trace_id.to_string()),
+                limit: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_or(0);
+    if visible <= 0 {
+        return None;
+    }
+    Some(mocker)
+}
+
+/// Query traces belonging to `session_id` from DuckLake `traces` + `rolling_case_index`.
+pub async fn query_session_traces(
+    state: &ArexState,
+    bound: &BoundWorkspace,
+    session_id: &str,
+) -> Vec<Value> {
+    let now = Utc::now();
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    let typed_res = match (
+        QueryWindow::try_new(
+            now - ChronoDuration::days(14),
+            now + ChronoDuration::hours(1),
+        ),
+        workspace_query_engine(state, &bound.workspace_auth).await,
+    ) {
+        (Ok(window), Some(engine)) => handle_typed_lake_result(
+            "session_traces",
+            engine.session_traces(session_id, window).await,
+        ),
+        _ => None,
+    };
+    if let Some(res) = typed_res {
+        for r in &res.rows {
+            if let Some(tid) = r.first().and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                seen.insert(tid.to_string());
+                out.push(json!({
+                    "traceId": tid,
+                    "startTime": r.get(1),
+                    "spanCount": r.get(2).and_then(Value::as_i64).unwrap_or(1),
+                }));
+            }
+        }
+    }
+    out
+}
+
+/// `GET /api/recorder/logs` implementation against DuckLake `logs`.
+pub async fn query_recorder_logs(
+    state: &ArexState,
+    bound: &BoundWorkspace,
+    params: &BTreeMap<String, String>,
+) -> Response {
+    let mut trace_id = params
+        .get("trace_id")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let mut source = params
+        .get("source")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let mut exact_service_name: Option<String> = None;
+    let mut exact_logger_name: Option<String> = None;
+    let mut map_filters: BTreeMap<String, String> = BTreeMap::new();
+
+    for (raw_k, raw_v) in params {
+        let Some(f_key) = raw_k.strip_prefix("f.") else {
+            continue;
+        };
+        let norm_k = normalize_telemetry_key(f_key);
+        if REJECT_AS_LOG_FILTER_KEYS.contains(&norm_k.as_str()) {
+            return envelope_err(
+                RESPONSE_CODE_PARAM_INVALID,
+                format!("filter key `{f_key}` is reserved; pass phase parameter directly"),
+            );
+        }
+        if matches!(norm_k.as_str(), "timestamp" | "body" | "span_id")
+            || HIGH_CARDINALITY_DENY_KEYS.contains(&norm_k.as_str())
+        {
+            return envelope_err(
+                RESPONSE_CODE_PARAM_INVALID,
+                format!("non-filterable column or high-cardinality key `{f_key}`"),
+            );
+        }
+        if norm_k == "trace_id" {
+            if let Some(ref existing) = trace_id {
+                if existing != raw_v.trim() {
+                    return envelope_err(
+                        RESPONSE_CODE_PARAM_INVALID,
+                        "conflicting trace_id filter",
+                    );
+                }
+            } else {
+                trace_id = Some(raw_v.trim().to_string());
+            }
+        } else if norm_k == "source" || norm_k == "sp_source" {
+            if let Some(ref existing) = source {
+                if existing != raw_v.trim() {
+                    return envelope_err(RESPONSE_CODE_PARAM_INVALID, "conflicting source filter");
+                }
+            } else {
+                source = Some(raw_v.trim().to_string());
+            }
+        } else if norm_k == "service_name" {
+            exact_service_name = Some(raw_v.trim().to_string());
+        } else if norm_k == "logger_name" {
+            exact_logger_name = Some(raw_v.trim().to_string());
+        } else {
+            map_filters.insert(norm_k, raw_v.trim().to_string());
+        }
+    }
+
+    if trace_id.is_none() && source.is_none() {
+        return envelope_err(
+            RESPONSE_CODE_PARAM_INVALID,
+            "either trace_id or source is required",
+        );
+    }
+
+    let win = match resolve_telemetry_window(
+        params.get("since").map(String::as_str),
+        params.get("until").map(String::as_str),
+    ) {
+        Ok(win) => win,
+        Err(msg) => return envelope_err(RESPONSE_CODE_PARAM_INVALID, msg),
+    };
+    let since_iso = format_iso_utc(win.since);
+    let until_iso = format_iso_utc(win.reported_until);
+    let window = match QueryWindow::try_new(win.since, win.sql_until) {
+        Ok(w) => w,
+        Err(msg) => return envelope_err(RESPONSE_CODE_PARAM_INVALID, msg),
+    };
+
+    let title_filter = params
+        .get("title")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let severity_filter = params
+        .get("severity")
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty());
+    let replay_id_filter = params
+        .get("replay_id")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let plan_id_filter = params
+        .get("plan_id")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let plan_item_id_filter = params
+        .get("plan_item_id")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mode_filter = params
+        .get("mode")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let mut out_rows = Vec::new();
+    let typed_res = if let Some(engine) = workspace_query_engine(state, &bound.workspace_auth).await
+    {
+        if let Some(ref tid) = trace_id {
+            handle_typed_lake_result("logs_by_trace", engine.logs_by_trace(tid, window).await)
+        } else if let Some(ref src) = source {
+            handle_typed_lake_result("logs_by_source", engine.logs_by_source(src, window).await)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(res) = typed_res {
+        for r in &res.rows {
+            let ts = r.first().and_then(Value::as_str).unwrap_or("");
+            let sev = r.get(1).and_then(Value::as_str).unwrap_or("INFO");
+            let body_txt = r.get(2).and_then(Value::as_str).unwrap_or("");
+            let col_tid = r.get(3).and_then(Value::as_str).unwrap_or("");
+            let col_sid = r.get(4).and_then(Value::as_str).unwrap_or("");
+            let col_logger = r.get(5).and_then(Value::as_str).unwrap_or("");
+            let col_svc = r.get(6).and_then(Value::as_str).unwrap_or("");
+            let col_env = r.get(7).and_then(Value::as_str).unwrap_or("");
+            let raw_attrs = r.get(8).and_then(Value::as_str).unwrap_or("{}");
+            let raw_res_attrs = r.get(9).and_then(Value::as_str).unwrap_or("{}");
+
+            let mut merged_attrs = parse_duck_map_text(raw_res_attrs);
+            for (k, v) in parse_duck_map_text(raw_attrs) {
+                merged_attrs.insert(k, v);
+            }
+            if !col_env.is_empty() {
+                merged_attrs
+                    .entry("deployment_environment".to_string())
+                    .or_insert_with(|| col_env.to_string());
+            }
+
+            let row_tid = if !col_tid.is_empty() {
+                col_tid.to_string()
+            } else {
+                merged_attrs.get("trace_id").cloned().unwrap_or_default()
+            };
+            if let Some(ref want_tid) = trace_id {
+                if &row_tid != want_tid {
+                    continue;
+                }
+            }
+
+            let row_source = merged_attrs
+                .get("sp_source")
+                .or_else(|| merged_attrs.get("sp_log_source"))
+                .or_else(|| merged_attrs.get("source"))
+                .cloned()
+                .unwrap_or_default();
+            if let Some(ref want_src) = source {
+                if !row_source.eq_ignore_ascii_case(want_src) {
+                    continue;
+                }
+            }
+
+            let row_svc = if !col_svc.is_empty() {
+                col_svc.to_string()
+            } else {
+                merged_attrs
+                    .get("service_name")
+                    .or_else(|| merged_attrs.get("sp_app_id"))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            if let Some(ref want_svc) = exact_service_name {
+                if &row_svc != want_svc {
+                    continue;
+                }
+            }
+
+            let row_logger = if !col_logger.is_empty() {
+                col_logger.to_string()
+            } else {
+                merged_attrs
+                    .get("logger_name")
+                    .or_else(|| merged_attrs.get("sp_title"))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            if let Some(ref want_logger) = exact_logger_name {
+                if &row_logger != want_logger {
+                    continue;
+                }
+            }
+            if let Some(ref want_title) = title_filter {
+                if !row_logger.to_ascii_lowercase().contains(want_title) {
+                    continue;
+                }
+            }
+            if let Some(ref want_sev) = severity_filter {
+                if !sev.eq_ignore_ascii_case(want_sev) {
+                    continue;
+                }
+            }
+            if !map_filters
+                .iter()
+                .all(|(fk, fv)| merged_attrs.get(fk).map(String::as_str) == Some(fv.as_str()))
+            {
+                continue;
+            }
+
+            let row_replay_id = merged_attrs
+                .get("sp_replay_id")
+                .or_else(|| merged_attrs.get("replay_id"))
+                .map(String::as_str)
+                .filter(|s| !s.is_empty());
+            let row_plan_id = merged_attrs
+                .get("sp_plan_id")
+                .or_else(|| merged_attrs.get("plan_id"))
+                .map(String::as_str)
+                .filter(|s| !s.is_empty());
+            let row_plan_item_id = merged_attrs
+                .get("sp_plan_item_id")
+                .or_else(|| merged_attrs.get("plan_item_id"))
+                .map(String::as_str)
+                .filter(|s| !s.is_empty());
+
+            let effective_mode = merged_attrs
+                .get("sp_mode")
+                .or_else(|| merged_attrs.get("mode"))
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if row_replay_id.is_some() {
+                    "replay"
+                } else {
+                    "record"
+                });
+
+            // Phase filter semantics:
+            // - `replay_id=X` keeps baseline (`row_replay_id.is_none()`) + rows with `row_replay_id == Some(X)`.
+            // - `mode=replay` keeps only `effective_mode == "replay"`.
+            if let Some(want_rid) = replay_id_filter {
+                if let Some(actual_rid) = row_replay_id {
+                    if actual_rid != want_rid {
+                        continue;
+                    }
+                }
+            }
+            if let Some(want_pid) = plan_id_filter {
+                if row_plan_id != Some(want_pid) {
+                    continue;
+                }
+            }
+            if let Some(want_iid) = plan_item_id_filter {
+                if row_plan_item_id != Some(want_iid) {
+                    continue;
+                }
+            }
+            if let Some(ref want_mode) = mode_filter {
+                if !effective_mode.eq_ignore_ascii_case(want_mode) {
+                    continue;
+                }
+            }
+
+            let mut obj = serde_json::Map::new();
+            obj.insert("timestamp".to_string(), json!(ts));
+            obj.insert("severity".to_string(), json!(sev));
+            obj.insert("body".to_string(), json!(body_txt));
+            if !row_logger.is_empty() {
+                obj.insert("logger_name".to_string(), json!(row_logger));
+            }
+            if !row_svc.is_empty() {
+                obj.insert("service_name".to_string(), json!(row_svc));
+            }
+            if !row_source.is_empty() {
+                obj.insert("sp_source".to_string(), json!(row_source));
+                obj.insert("source".to_string(), json!(row_source));
+            }
+            if !row_tid.is_empty() {
+                obj.insert("trace_id".to_string(), json!(row_tid));
+            }
+            if !col_sid.is_empty() {
+                obj.insert("span_id".to_string(), json!(col_sid));
+            }
+            if let Some(rid) = row_replay_id {
+                obj.insert("sp_replay_id".to_string(), json!(rid));
+                obj.insert("replay_id".to_string(), json!(rid));
+            }
+            if let Some(pid) = row_plan_id {
+                obj.insert("sp_plan_id".to_string(), json!(pid));
+                obj.insert("plan_id".to_string(), json!(pid));
+            }
+            if let Some(iid) = row_plan_item_id {
+                obj.insert("sp_plan_item_id".to_string(), json!(iid));
+                obj.insert("plan_item_id".to_string(), json!(iid));
+            }
+            obj.insert("effective_mode".to_string(), json!(effective_mode));
+            obj.insert(
+                "attributes".to_string(),
+                serde_json::to_value(&merged_attrs).unwrap_or_else(|_| json!({})),
+            );
+            out_rows.push(Value::Object(obj));
+        }
+    }
+
+    let lookup_type = if trace_id.is_some() {
+        "trace"
+    } else {
+        "source"
+    };
+    let lookup_val = trace_id
+        .as_deref()
+        .or(source.as_deref())
+        .unwrap_or_default();
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "lookup": {
+                "type": lookup_type,
+                "value": lookup_val,
+                "windows": [{"since": since_iso, "until": until_iso}],
+                "filters": params,
+            },
+            "rows": out_rows,
+            "warnings": [],
+        })),
+    )
+        .into_response()
+}
+
+/// `GET /api/recorder/metrics` implementation against DuckLake `logs` (`sp.signal = 'metric'`).
+pub async fn query_recorder_metrics(
+    state: &ArexState,
+    bound: &BoundWorkspace,
+    params: &BTreeMap<String, String>,
+) -> Response {
+    let Some(metric_name) = params
+        .get("metric_name")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return envelope_err(RESPONSE_CODE_PARAM_INVALID, "metric_name is required");
+    };
+
+    let win = match resolve_telemetry_window(
+        params.get("since").map(String::as_str),
+        params.get("until").map(String::as_str),
+    ) {
+        Ok(win) => win,
+        Err(msg) => return envelope_err(RESPONSE_CODE_PARAM_INVALID, msg),
+    };
+    let since_iso = format_iso_utc(win.since);
+    let until_iso = format_iso_utc(win.reported_until);
+    let window = match QueryWindow::try_new(win.since, win.sql_until) {
+        Ok(w) => w,
+        Err(msg) => return envelope_err(RESPONSE_CODE_PARAM_INVALID, msg),
+    };
+
+    let mut exact_service_name: Option<String> = None;
+    let mut exact_metric_type: Option<String> = None;
+    let mut map_filters: BTreeMap<String, String> = BTreeMap::new();
+
+    for (raw_k, raw_v) in params {
+        if matches!(raw_k.as_str(), "metric_name" | "since" | "until") {
+            continue;
+        }
+        let clean_k = raw_k.strip_prefix("f.").unwrap_or(raw_k.as_str());
+        let norm_k = normalize_telemetry_key(clean_k);
+        if matches!(
+            norm_k.as_str(),
+            "value" | "count" | "sum" | "timestamp" | "trace_id" | "span_id"
+        ) || HIGH_CARDINALITY_DENY_KEYS.contains(&norm_k.as_str())
+        {
+            return envelope_err(
+                RESPONSE_CODE_PARAM_INVALID,
+                format!("non-filterable metric key `{raw_k}`"),
+            );
+        }
+        if norm_k == "service_name" {
+            exact_service_name = Some(raw_v.trim().to_string());
+        } else if norm_k == "metric_type" {
+            exact_metric_type = Some(raw_v.trim().to_string());
+        } else {
+            map_filters.insert(norm_k, raw_v.trim().to_string());
+        }
+    }
+
+    let mut out_rows = Vec::new();
+    let typed_res = match workspace_query_engine(state, &bound.workspace_auth).await {
+        Some(engine) => handle_typed_lake_result(
+            "metrics_by_name",
+            engine.metrics_by_name(metric_name, window).await,
+        ),
+        None => None,
+    };
+    if let Some(res) = typed_res {
+        for r in &res.rows {
+            let ts = r.first().and_then(Value::as_str).unwrap_or("");
+            let m_name = r.get(1).and_then(Value::as_str).unwrap_or(metric_name);
+            let m_type = r.get(2).and_then(Value::as_str).unwrap_or("sum");
+            let val = r
+                .get(3)
+                .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()))
+                .unwrap_or(0.0);
+            let unit = r.get(4).and_then(Value::as_str).unwrap_or("");
+            let col_svc = r.get(5).and_then(Value::as_str).unwrap_or("");
+            let raw_attrs = r.get(6).and_then(Value::as_str).unwrap_or("{}");
+            let raw_res = r.get(7).and_then(Value::as_str).unwrap_or("{}");
+
+            let mut merged = parse_duck_map_text(raw_res);
+            for (k, v) in parse_duck_map_text(raw_attrs) {
+                merged.insert(k, v);
+            }
+            let svc = if !col_svc.is_empty() {
+                col_svc.to_string()
+            } else {
+                merged.get("service_name").cloned().unwrap_or_default()
+            };
+            for env_k in INTERNAL_METRIC_ENVELOPE_KEYS {
+                merged.remove(*env_k);
+            }
+
+            if let Some(ref want_svc) = exact_service_name {
+                if &svc != want_svc {
+                    continue;
+                }
+            }
+            if let Some(ref want_mt) = exact_metric_type {
+                if !m_type.eq_ignore_ascii_case(want_mt) {
+                    continue;
+                }
+            }
+            if !map_filters
+                .iter()
+                .all(|(fk, fv)| merged.get(fk).map(String::as_str) == Some(fv.as_str()))
+            {
+                continue;
+            }
+
+            out_rows.push(json!({
+                "timestamp": ts,
+                "metric_name": m_name,
+                "metric_type": m_type,
+                "metric_unit": unit,
+                "service_name": svc,
+                "attributes": merged,
+                "value": val,
+            }));
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "lookup": {
+                "metric_name": metric_name,
+                "windows": [{"since": since_iso, "until": until_iso}],
+                "filters": params,
+            },
+            "rows": out_rows,
+            "warnings": [],
+        })),
+    )
+        .into_response()
+}
+
+/// `GET /api/recorder/logs/schema` and `GET /api/recorder/metrics/schema`.
+pub async fn query_recorder_schema(
+    state: &ArexState,
+    bound: &BoundWorkspace,
+    is_metrics: bool,
+    params: &BTreeMap<String, String>,
+) -> Response {
+    let since_opt = params
+        .get("since")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let until_opt = params
+        .get("until")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if since_opt.is_some() != until_opt.is_some() {
+        return envelope_err(
+            RESPONSE_CODE_PARAM_INVALID,
+            "since and until must be provided together",
+        );
+    }
+
+    let observed_keys = if let (Some(s_raw), Some(u_raw)) = (since_opt, until_opt) {
+        let win = match resolve_telemetry_window(Some(s_raw), Some(u_raw)) {
+            Ok(w) => w,
+            Err(msg) => return envelope_err(RESPONSE_CODE_PARAM_INVALID, msg),
+        };
+        let window = match QueryWindow::try_new(win.since, win.sql_until) {
+            Ok(w) => w,
+            Err(msg) => return envelope_err(RESPONSE_CODE_PARAM_INVALID, msg),
+        };
+        let mut keys = BTreeSet::new();
+        let typed_res = match workspace_query_engine(state, &bound.workspace_auth).await {
+            Some(engine) => handle_typed_lake_result(
+                "observed_attribute_keys",
+                engine.observed_attribute_keys(is_metrics, window).await,
+            ),
+            None => None,
+        };
+        if let Some(res) = typed_res {
+            for r in &res.rows {
+                for cell in [r.first(), r.get(1)].into_iter().flatten() {
+                    if let Some(txt) = cell.as_str() {
+                        for k in parse_duck_map_text(txt).into_keys() {
+                            if is_metrics && INTERNAL_METRIC_ENVELOPE_KEYS.contains(&k.as_str()) {
+                                continue;
+                            }
+                            keys.insert(k);
+                        }
+                    }
+                }
+            }
+        }
+        Some(keys.into_iter().collect::<Vec<_>>())
+    } else {
+        None
+    };
+
+    let mut out = if is_metrics {
+        let mut deny = HIGH_CARDINALITY_DENY_KEYS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect::<Vec<_>>();
+        deny.push("trace_id".to_string());
+        deny.sort();
+        json!({
+            "dataset": "metrics",
+            "identity": {
+                "keys": ["metric_name"],
+                "match": "all",
+                "closed_sets": {}
+            },
+            "promoted_columns": [
+                {"name": "timestamp", "type": "TIMESTAMP", "filterable": false},
+                {"name": "metric_name", "type": "VARCHAR", "filterable": false},
+                {"name": "metric_type", "type": "VARCHAR", "filterable": true},
+                {"name": "metric_unit", "type": "VARCHAR", "filterable": false},
+                {"name": "service_name", "type": "VARCHAR", "filterable": true},
+                {"name": "value", "type": "DOUBLE", "filterable": false}
+            ],
+            "reject_as_filter": [],
+            "forbidden_high_cardinality_keys": deny,
+            "map_column": {"name": "attributes", "type": "MAP<VARCHAR, VARCHAR>"},
+            "reserved_operators": [],
+            "warnings": []
+        })
+    } else {
+        json!({
+            "dataset": "logs",
+            "identity": {
+                "keys": ["trace_id", "source"],
+                "match": "any",
+                "closed_sets": {
+                    "source": ["agent", "app", "backend"],
+                    "severity": ["DEBUG", "ERROR", "FATAL", "INFO", "TRACE", "WARN"]
+                }
+            },
+            "promoted_columns": [
+                {"name": "timestamp", "type": "TIMESTAMP", "filterable": false},
+                {"name": "severity", "type": "VARCHAR", "filterable": false},
+                {"name": "body", "type": "VARCHAR", "filterable": false},
+                {"name": "logger_name", "type": "VARCHAR", "filterable": true},
+                {"name": "service_name", "type": "VARCHAR", "filterable": true},
+                {"name": "sp_source", "type": "VARCHAR", "filterable": false},
+                {"name": "trace_id", "type": "VARCHAR", "filterable": false},
+                {"name": "span_id", "type": "VARCHAR", "filterable": false},
+                {"name": "sp_replay_id", "type": "VARCHAR", "filterable": false},
+                {"name": "sp_plan_id", "type": "VARCHAR", "filterable": false},
+                {"name": "sp_plan_item_id", "type": "VARCHAR", "filterable": false}
+            ],
+            "reject_as_filter": REJECT_AS_LOG_FILTER_KEYS,
+            "forbidden_high_cardinality_keys": HIGH_CARDINALITY_DENY_KEYS,
+            "map_column": {"name": "attributes", "type": "MAP<VARCHAR, VARCHAR>"},
+            "reserved_operators": [
+                {"key": "title", "applies_to": "logger_name", "semantics": "case-insensitive substring match"},
+                {"key": "severity", "applies_to": "severity", "semantics": "case-insensitive exact match"}
+            ],
+            "warnings": []
+        })
+    };
+
+    if let Some(obs) = observed_keys {
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("observed_keys".to_string(), json!(obs));
+        }
+    }
+
+    (StatusCode::OK, Json(out)).into_response()
+}
+
+async fn workspace_query_engine(
+    state: &ArexState,
+    workspace_auth: &WorkspaceAuth,
+) -> Option<std::sync::Arc<softprobe_runtime::query::QueryEngine>> {
+    state
+        .thelake
+        .workspace_for_auth(workspace_auth)
+        .await
+        .ok()
+        .map(|ws| ws.query().clone())
+}
+
+fn handle_typed_lake_result(
+    op_name: &str,
+    res: Result<softprobe_runtime::query::QueryResult>,
+) -> Option<softprobe_runtime::query::QueryResult> {
+    match res {
+        Ok(res) => Some(res),
+        Err(err) => {
+            let msg = err.to_string();
+            if msg.contains("does not exist") || msg.contains("not found in FROM clause") {
+                None
+            } else {
+                tracing::debug!("DuckLake typed query `{}` skipped: {}", op_name, msg);
+                None
+            }
+        }
+    }
+}
+
+fn map_ducklake_mocker_row(row: &[Value]) -> Option<Value> {
+    let record_id = row.first()?.as_str()?.to_string();
+    let trace_id = row.get(1)?.as_str()?.to_string();
+    let span_id = row.get(2).and_then(Value::as_str).unwrap_or("").to_string();
+    let parent_span_id = row.get(3).and_then(Value::as_str).unwrap_or("").to_string();
+    let app_id = row.get(4).and_then(Value::as_str).unwrap_or("").to_string();
+    let session_id = row.get(5).and_then(Value::as_str).unwrap_or("").to_string();
+    let span_kind = row.get(6).and_then(Value::as_str).unwrap_or("").to_string();
+    let cat_str = row.get(7).and_then(Value::as_str).unwrap_or("Servlet");
+    let op_name = row.get(8).and_then(Value::as_str).unwrap_or("").to_string();
+    let rec_env = row.get(9).and_then(Value::as_i64).unwrap_or(0);
+    let rec_ver = row.get(10).and_then(Value::as_str).unwrap_or("");
+    let creation_time = row.get(11).and_then(Value::as_i64).unwrap_or(0);
+    let tags_str = row.get(12).and_then(Value::as_str).unwrap_or("");
+    let seg_str = row.get(13).and_then(Value::as_str).unwrap_or("");
+    let req_raw = row.get(14).and_then(Value::as_str).unwrap_or("");
+    let resp_raw = row.get(15).and_then(Value::as_str).unwrap_or("");
+
+    let cat = lookup_mock_category(cat_str).unwrap_or(CategoryType {
+        name: cat_str.to_string(),
+        entry_point: false,
+        skip_comparison: false,
+    });
+    let tags = serde_json::from_str::<Value>(tags_str)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let target_req = decode_stored_target_json(req_raw);
+    let target_resp = decode_stored_target_json(resp_raw);
+
+    Some(json!({
+        "id": record_id,
+        "recordId": record_id,
+        "appId": app_id,
+        "traceId": trace_id,
+        "spanId": span_id,
+        "parentSpanId": if parent_span_id.is_empty() { Value::Null } else { json!(parent_span_id) },
+        "sessionId": if session_id.is_empty() { Value::Null } else { json!(session_id) },
+        "segmentId": if seg_str.is_empty() { Value::Null } else { json!(seg_str) },
+        "spanKind": span_kind,
+        "categoryType": cat,
+        "operationName": op_name,
+        "recordEnvironment": rec_env,
+        "recordVersion": if rec_ver.is_empty() { Value::Null } else { json!(rec_ver) },
+        "creationTime": creation_time,
+        "createTime": creation_time,
+        "tags": tags,
+        "targetRequest": target_req,
+        "targetResponse": target_resp,
+    }))
+}
+
+fn decode_stored_target_json(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return json!({"body": Value::Null, "attributes": {}});
+    }
+    if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+        if parsed.is_object()
+            && (parsed.get("body").is_some() || parsed.get("attributes").is_some())
+        {
+            return parsed;
+        }
+    }
+    json!({
+        "body": raw,
+        "attributes": {},
+        "type": "java.lang.String",
+    })
+}
+
+pub fn mocker_json_to_sp_mocker(val: &Value) -> Option<SpMocker> {
+    let cat_name = val
+        .get("categoryType")
+        .and_then(|c| c.get("name").and_then(Value::as_str).or_else(|| c.as_str()))?;
+    let cat = lookup_mock_category(cat_name).unwrap_or(CategoryType {
+        name: cat_name.to_string(),
+        entry_point: false,
+        skip_comparison: false,
+    });
+    let target_request = val
+        .get("targetRequest")
+        .and_then(|v| serde_json::from_value::<TargetPayload>(v.clone()).ok())
+        .unwrap_or_default();
+    let target_response = val
+        .get("targetResponse")
+        .and_then(|v| serde_json::from_value::<TargetPayload>(v.clone()).ok())
+        .unwrap_or_default();
+
+    Some(SpMocker {
+        id: val.get("id").and_then(Value::as_str).map(str::to_string),
+        category_type: cat,
+        trace_id: val
+            .get("traceId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        replay_id: None,
+        app_id: val.get("appId").and_then(Value::as_str).map(str::to_string),
+        span_id: val
+            .get("spanId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        parent_span_id: val
+            .get("parentSpanId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        segment_id: val
+            .get("segmentId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        span_kind: val
+            .get("spanKind")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        creation_time: val.get("creationTime").and_then(Value::as_i64),
+        operation_name: val
+            .get("operationName")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        record_environment: val
+            .get("recordEnvironment")
+            .and_then(Value::as_i64)
+            .map(|n| n as i32),
+        record_version: val
+            .get("recordVersion")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        target_request,
+        target_response,
+    })
+}
+
+struct ResolvedTelemetryWindow {
+    since: DateTime<Utc>,
+    reported_until: DateTime<Utc>,
+    sql_until: DateTime<Utc>,
+}
+
+fn resolve_telemetry_window(
+    since: Option<&str>,
+    until: Option<&str>,
+) -> std::result::Result<ResolvedTelemetryWindow, String> {
+    let now = Utc::now();
+    let s = match since.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => DateTime::parse_from_rfc3339(raw)
+            .map(|d| d.with_timezone(&Utc))
+            .map_err(|_| "invalid since timestamp".to_string())?,
+        None => now - ChronoDuration::hours(2),
+    };
+    let until_trimmed = until.map(str::trim).filter(|s| !s.is_empty());
+    let u = match until_trimmed {
+        Some(raw) => DateTime::parse_from_rfc3339(raw)
+            .map(|d| d.with_timezone(&Utc))
+            .map_err(|_| "invalid until timestamp".to_string())?,
+        None => now + ChronoDuration::minutes(5),
+    };
+    if s >= u {
+        return Err("since must be < until".to_string());
+    }
+    // Whole-second ISO-8601 strings (`%Y-%m-%dT%H:%M:%SZ`) truncate subseconds of `now`,
+    // and wide heuristic windows (`> 180m`, matching `ReplayLogLookupService.DEFAULT_MAX_SCAN_MINUTES`)
+    // poll async OTLP flushes with a frozen `until`. Keep `reported_until` verbatim for the
+    // response envelope while covering the full final second and `+1m` live margin in SQL.
+    let mut sql_until = if until_trimmed.is_some_and(|raw| !raw.contains('.')) {
+        u + ChronoDuration::seconds(1)
+    } else {
+        u
+    };
+    if (u - s) > ChronoDuration::minutes(180)
+        && (now - u).num_seconds().abs() <= 300
+        && now + ChronoDuration::minutes(1) > sql_until
+    {
+        sql_until = now + ChronoDuration::minutes(1);
+    }
+    Ok(ResolvedTelemetryWindow {
+        since: s,
+        reported_until: u,
+        sql_until,
+    })
+}
+
+fn normalize_telemetry_key(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase().replace(['.', '-'], "_")
+}
+
+fn parse_duck_map_text(raw: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "{}" || trimmed == "NULL" {
+        return out;
+    }
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+        for (k, v) in map {
+            let val_s = match v {
+                Value::String(s) => s,
+                Value::Null => continue,
+                other => other.to_string(),
+            };
+            out.insert(normalize_telemetry_key(&k), val_s);
+        }
+        return out;
+    }
+    // DuckDB MAP<VARCHAR, VARCHAR> cast to VARCHAR uses `{k=v, k2=v2}` or `{'k': 'v'}`.
+    let inner = trimmed
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(trimmed);
+    for pair in split_top_level_commas(inner) {
+        let p = pair.trim();
+        if let Some((k, v)) = p.split_once(": ").or_else(|| p.split_once('=')) {
+            let clean_k = k.trim().trim_matches('\'').trim_matches('"');
+            let clean_v = v.trim().trim_matches('\'').trim_matches('"');
+            if !clean_k.is_empty() {
+                out.insert(normalize_telemetry_key(clean_k), clean_v.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' if !in_double => in_single = !in_single,
+            b'"' if !in_single => in_double = !in_double,
+            b',' if !in_single && !in_double => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
 fn find_service_name_in_kvs(kvs: &[KeyValue]) -> Option<String> {
     for key in [
         "service.name",
@@ -1171,6 +3069,13 @@ fn find_service_name_in_kvs(kvs: &[KeyValue]) -> Option<String> {
         }
     }
     None
+}
+
+fn is_replay_artifact(attrs: &[KeyValue]) -> bool {
+    find_kv_i64(attrs, "sp_record_environment") == Some(2)
+        || ["sp_replay_id", "record_replay_id"]
+            .iter()
+            .any(|key| find_kv_str(attrs, key).is_some_and(|id| !id.trim().is_empty()))
 }
 
 fn find_kv_str(kvs: &[KeyValue], key: &str) -> Option<String> {

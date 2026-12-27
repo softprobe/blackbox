@@ -155,6 +155,7 @@ pub async fn run_replay(
                 target_endpoint,
                 policies: extra_policies,
                 ignore_dependencies: args.ignore_dependencies,
+                mock_settings: Default::default(),
                 allow_private_targets: true,
             },
         )

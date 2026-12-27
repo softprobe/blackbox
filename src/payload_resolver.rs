@@ -377,6 +377,7 @@ pub fn filter_headers_for_replay_entry(
 
 #[derive(Default)]
 struct MergedCanonicalEventSide {
+    target_source: Option<String>,
     body: Option<String>,
     headers_raw: Option<String>,
     body_omitted_reason: Option<String>,
@@ -426,6 +427,9 @@ fn collect_canonical_event_side(
         if acc.body.is_none() {
             if let Some((val, _)) = first_exact_attr_string(&ev_attrs, body_keys) {
                 acc.body = Some(val);
+                acc.target_source = ev_attrs
+                    .get(crate::legacy::otlp_trace_b64_compat::TARGET_SOURCE)
+                    .and_then(exact_string_value);
             }
         }
         if let Some(hk) = headers_key {
@@ -575,6 +579,30 @@ pub fn resolve_span_payloads(span: &Value) -> ResolvedSpanPayloads {
     let http_like = is_span_http_like(span, &attrs, &events);
     let legacy_mocker_ok = is_legacy_mocker_fallback_allowed(span, &attrs);
 
+    // Only a body synthesized from a recording Target has this provenance. A real
+    // Event wins even when it is valid Target-shaped JSON. Never replace a partial
+    // capture with the full contents of a legacy attribute.
+    let event_body = |body: String, state, source: Option<&str>, key: &str| {
+        if legacy_mocker_ok
+            && state == PayloadFieldState::Present
+            && source == Some(key)
+            && attrs.get(key).and_then(Value::as_str) == Some(&body)
+        {
+            if let Some(value) = extract_legacy_target_body(&attrs, key) {
+                return ResolvedPayloadField {
+                    value: Some(value),
+                    state,
+                    source: PayloadSourceKind::LegacyMockerTarget,
+                };
+            }
+        }
+        ResolvedPayloadField {
+            value: Some(body),
+            state,
+            source: PayloadSourceKind::CanonicalEvent,
+        }
+    };
+
     // 1. HTTP Request Body
     let request_body = if global_suppressed {
         if span_policy_suppressed {
@@ -587,11 +615,12 @@ pub fn resolve_span_payloads(span: &Value) -> ResolvedSpanPayloads {
     } else if internal_omitted("__softprobe.omitted.http.request.body") {
         ResolvedPayloadField::omitted("omitted".to_string())
     } else if let Some(body) = req_ev.body {
-        ResolvedPayloadField {
-            value: Some(body),
-            state: PayloadFieldState::from_present_flags(req_ev.truncated, req_ev.redacted),
-            source: PayloadSourceKind::CanonicalEvent,
-        }
+        event_body(
+            body,
+            PayloadFieldState::from_present_flags(req_ev.truncated, req_ev.redacted),
+            req_ev.target_source.as_deref(),
+            "sp_target_request_json",
+        )
     } else if let Some(col_val) = span
         .get("http_request_body")
         .and_then(exact_string_value)
@@ -729,11 +758,12 @@ pub fn resolve_span_payloads(span: &Value) -> ResolvedSpanPayloads {
     } else if internal_omitted("__softprobe.omitted.http.response.body") {
         ResolvedPayloadField::omitted("omitted".to_string())
     } else if let Some(body) = resp_ev.body {
-        ResolvedPayloadField {
-            value: Some(body),
-            state: PayloadFieldState::from_present_flags(resp_ev.truncated, resp_ev.redacted),
-            source: PayloadSourceKind::CanonicalEvent,
-        }
+        event_body(
+            body,
+            PayloadFieldState::from_present_flags(resp_ev.truncated, resp_ev.redacted),
+            resp_ev.target_source.as_deref(),
+            "sp_target_response_json",
+        )
     } else if let Some(col_val) = span
         .get("http_response_body")
         .and_then(exact_string_value)
@@ -1817,6 +1847,32 @@ mod tests {
             Some("application/octet-stream")
         );
         assert!(!resolved.is_http_lossless());
+    }
+
+    #[test]
+    fn only_synthesized_recording_events_resolve_as_targets() {
+        let wire = r#"{"body":"inside"}"#;
+        let mut span = json!({
+            "attributes": {"sp_category_type": "HttpClient", "sp_target_response_json": wire},
+            "events": [{"name":"http.response", "attributes":{"http.response.body": wire}}]
+        });
+        let resolve = |span: &Value| resolve_span_payloads(span).response_body;
+        assert_eq!(resolve(&span).value.as_deref(), Some(wire));
+        let marker = crate::legacy::otlp_trace_b64_compat::TARGET_SOURCE;
+        span["events"][0]["attributes"][marker] = json!("sp_target_response_json");
+        assert_eq!(resolve(&span).value.as_deref(), Some("inside"));
+        assert_eq!(resolve(&span).source, PayloadSourceKind::LegacyMockerTarget);
+        span["ingest_provenance"] = json!("OBSERVATION");
+        assert_eq!(resolve(&span).value.as_deref(), Some(wire));
+        span["ingest_provenance"] = json!("RECORDING");
+        span["events"][0]["attributes"]["http.response.body"] = json!("");
+        assert_eq!(resolve(&span).value.as_deref(), Some(""));
+        span["events"][0]["attributes"]["http.response.body"] = json!(wire);
+        span["events"][0]["attributes"][status_keys::PAYLOAD_REDACTED] = json!(true);
+        assert_eq!(resolve(&span).state, PayloadFieldState::Redacted);
+        assert_eq!(resolve(&span).value.as_deref(), Some(wire));
+        span["events"][0]["attributes"][status_keys::PAYLOAD_OMITTED_REASON] = json!("binary");
+        assert_eq!(resolve(&span).value, None);
     }
 
     #[test]

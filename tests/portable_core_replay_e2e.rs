@@ -122,13 +122,21 @@ async fn orders_handler(
 
     let mock_base_opt = st.mocker_url.read().unwrap().clone();
     if let (Some(rid), Some(mock_base)) = (replay_id, mock_base_opt) {
-        let req_mocker = SpMocker {
+        assert!(rid.len() == 16 && rid.bytes().all(|b| b.is_ascii_hexdigit()));
+        let mut req_mocker = SpMocker {
             category_type: CategoryType {
                 name: "HttpClient".to_string(),
                 entry_point: false,
                 skip_comparison: false,
             },
             replay_id: Some(rid),
+            trace_id: headers["traceparent"]
+                .to_str()
+                .unwrap()
+                .split('-')
+                .nth(1)
+                .unwrap()
+                .to_owned(),
             app_id: Some("orders-api".to_string()),
             operation_name: "POST https://payments.internal/charge".to_string(),
             target_request: softprobe_server::domain::TargetPayload {
@@ -138,6 +146,38 @@ async fn orders_handler(
             },
             ..Default::default()
         };
+        let check_release = headers.contains_key("x-check-release");
+        if check_release {
+            assert_eq!(headers["baggage"], "vendor=kept");
+            for removed in [
+                "sp-ignore-dependencies",
+                "x-sp-exclusion-operations",
+                "x-sp-inclusion-operations",
+            ] {
+                assert!(!headers.contains_key(removed));
+            }
+            req_mocker
+                .target_request
+                .attributes
+                .insert("spCallId".to_owned(), json!("payment-1"));
+            req_mocker
+                .target_request
+                .attributes
+                .insert("spRealCallAware".to_owned(), json!("1"));
+            let probe = zstd_post(
+                &st.http,
+                &mock_base,
+                "/api/storage/record/mockDecision",
+                &json!(req_mocker),
+            )
+            .await;
+            assert_eq!(probe["shouldMock"], false);
+            let preload = zstd_post(&st.http,&mock_base,"/api/storage/record/queryMockers",&json!({
+                "traceId":req_mocker.trace_id,"replayId":req_mocker.replay_id,"appId":req_mocker.app_id,
+                "categoryTypes":["HttpClient"], "spRealCallAware":"1"
+            })).await;
+            assert_eq!(preload, json!([]));
+        }
         let compressed = encode_zstd_json(&req_mocker).expect("encode SpMocker");
         let resp = st
             .http
@@ -150,6 +190,32 @@ async fn orders_handler(
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = resp.bytes().await.expect("mocker bytes");
         let reply = decode_zstd_mocker_response(&bytes).expect("decode SpMocker reply");
+        if check_release {
+            assert_eq!(reply.target_response.attributes["skipMock"], true);
+            let mut report = req_mocker;
+            report.id = Some(
+                reply.target_response.attributes["spRealCallId"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            );
+            report.target_request = Default::default();
+            report.target_response.body = Some(r#"{"chargeStatus":"live-charged"}"#.into());
+            let receipt: Value = st
+                .http
+                .post(format!("{mock_base}/api/storage/replay/realCallResult"))
+                .header("content-type", "application/zstd-json")
+                .body(encode_zstd_json(&report).unwrap())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(receipt["responseStatusType"]["responseCode"], 0);
+        }
         if let Some(body_str) = reply.target_response.body.as_deref() {
             if let Ok(parsed) = serde_json::from_str::<Value>(body_str) {
                 if let Some(s) = parsed.get("chargeStatus").and_then(Value::as_str) {
@@ -174,6 +240,22 @@ async fn orders_handler(
             "issuedAt": "2026-12-11T01:02:03Z",
         })),
     )
+}
+
+async fn zstd_post(client: &reqwest::Client, base: &str, path: &str, request: &Value) -> Value {
+    let bytes = client
+        .post(format!("{base}{path}"))
+        .header("content-type", "application/zstd-json")
+        .body(encode_zstd_json(request).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    serde_json::from_slice(&zstd::decode_all(bytes.as_ref()).unwrap()).unwrap()
 }
 
 async fn start_orders_target_server(
@@ -511,6 +593,54 @@ async fn portable_core_replay_pull_replay_and_mcp_work_without_postgres() {
         serde_json::from_slice(&via_server_out.stdout).expect("via report json");
     assert_eq!(via_report["items"][0]["status"], "passed");
 
+    // Reuse the same native listener for the probe, preload, release and receipt.
+    let mut release = json!(doc);
+    release["request"]["headers"] = json!({
+        "content-type": "application/json", "x-check-release": "true",
+        "baggage":"vendor=kept,sp%2Esession.id=stale",
+        "sp-ignore-dependencies":"true","x-sp-exclusion-operations":"old","x-sp-inclusion-operations":"old"
+    });
+    release["response"]["body"] = json!(release["response"]["body"]
+        .as_str()
+        .unwrap()
+        .replace("mocked-paid", "live-charged"));
+    let release_report: Value = client.post(format!("{ui_base}/v1/replay/execute"))
+        .json(&json!({"cases":[release], "targetEndpoint":target_base, "mockPolicy":{"mockByDefault":false}}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(
+        release_report["items"][0]["status"], "passed",
+        "{release_report}"
+    );
+
+    // Change the application policy after plan creation. The queued plan keeps its snapshot.
+    let plan: Value = client.post(format!("{ui_base}/v1/arex/replay-plans"))
+        .json(&json!({"serviceName":"orders-api","targetEndpoint":target_base, "config":{"caseIds":["checkout-order"]}}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let policy_url = format!("{ui_base}/v1/arex/policies");
+    client.post(&policy_url).json(&json!({"id":"release-payments","serviceName":"orders-api","kind":"mock_rule","payload":{"mockByDefault":false}}))
+        .send().await.unwrap().error_for_status().unwrap();
+    let pinned: Value = client
+        .post(format!(
+            "{ui_base}/v1/arex/replay-plans/{}/execute",
+            plan["id"].as_str().unwrap()
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pinned["items"][0]["status"], "passed", "{pinned}");
+    client
+        .delete(format!("{policy_url}/release-payments"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
     // 5. Verify core replay MCP tools (`search_test_cases`, `run_replay`, `get_compare_diff`)
     // operate seamlessly on `.blackbox/cases/*.yaml` via `/mcp` with zero Postgres.
     let mcp_search: Value = client
@@ -539,6 +669,25 @@ async fn portable_core_replay_pull_replay_and_mcp_work_without_postgres() {
         "mcp search_test_cases missing checkout-order: {mcp_search}"
     );
 
+    // No HTTP or MCP caller may substitute an application policy snapshot.
+    let forged = json!({"rules":{"mockByDefault":false},"skipOperations":[]});
+    let rejected = client
+        .post(format!("{ui_base}/v1/arex/replay-plans"))
+        .json(
+            &json!({"serviceName":"orders-api","targetEndpoint":target_base,
+            "config":{"caseIds":["checkout-order"],"pinnedMockPolicy":forged}}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status().as_u16(), 400);
+    let rejected: Value = client.post(format!("{ui_base}/mcp"))
+        .json(&json!({"jsonrpc":"2.0", "id":103, "method":"tools/call",
+            "params":{"name":"run_replay","arguments":{"service_name":"orders-api",
+                "case_id":"checkout-order", "target_endpoint":target_base, "pinnedMockPolicy":forged}}}))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(rejected["result"]["isError"], true, "{rejected}");
+
     let mcp_replay: Value = client
         .post(format!("{ui_base}/mcp"))
         .json(&json!({
@@ -565,6 +714,11 @@ async fn portable_core_replay_pull_replay_and_mcp_work_without_postgres() {
     let replay_payload: Value = serde_json::from_str(replay_text).expect("parse mcp replay text");
     assert_eq!(replay_payload["summary"]["allPassed"], true);
     let plan_id = replay_payload["plan"]["id"].as_str().unwrap();
+    assert_eq!(
+        replay_payload["plan"]["config"]["pinnedMockPolicy"],
+        plan["config"]["pinnedMockPolicy"]
+    );
+    assert!(replay_payload["plan"]["config"]["pinnedMockPolicy"].is_object());
 
     let mcp_diff: Value = client
         .post(format!("{ui_base}/mcp"))
@@ -700,6 +854,7 @@ async fn portable_replay_strips_hop_by_hop_headers_and_isolates_stream_errors() 
         version: None,
         payload: TestCasePayload {
             entry: EntryCapture {
+                agent: None,
                 method: "GET".to_string(),
                 path: "/broken-stream".to_string(),
                 headers: BTreeMap::new(),
@@ -734,6 +889,7 @@ async fn portable_replay_strips_hop_by_hop_headers_and_isolates_stream_errors() 
         title: "Header filter".to_string(),
         payload: TestCasePayload {
             entry: EntryCapture {
+                agent: None,
                 method: "GET".to_string(),
                 path: "/echo-headers".to_string(),
                 headers: evil_headers,
@@ -775,6 +931,7 @@ async fn portable_replay_strips_hop_by_hop_headers_and_isolates_stream_errors() 
             target_endpoint: target_base,
             policies: Vec::new(),
             ignore_dependencies: true,
+            mock_settings: Default::default(),
             allow_private_targets: true,
         },
     )
@@ -963,6 +1120,7 @@ async fn cloud_portable_replay_enforces_ssrf() {
             target_endpoint: "http://localhost:8080".to_string(),
             policies: Vec::new(),
             ignore_dependencies: true,
+            mock_settings: Default::default(),
             allow_private_targets: false,
         },
     )
