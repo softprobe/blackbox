@@ -36,6 +36,7 @@ Usage: uwright <command>
   init                  Create a starter workspace
   validate              Validate Markdown and configuration
   watch <flow> [--mode strict|heal] [--headed]
+  watch <file.plan.json> [--headed]   Review and run a trusted web plan
   run [flow] [--mode strict|heal|record|off] [--headed]
   lock status           Show lock coverage and drift
   lock diff             Compare locks with Git HEAD
@@ -121,9 +122,19 @@ async function main() {
   }
   const ws = await loadWorkspace();
   if (cmd === 'watch') {
+    const { headed, modeSpecified, mode: modeArg, selected } = parseCliArgs(args);
+    if (selected?.endsWith('.plan.json')) {
+      if (modeSpecified) throw new FlowError('CONFIG_ERROR', 'The --mode option is only for Markdown Watch.');
+      const { watchAgentPlan } = await import('./agent-watch.js');
+      const { url } = await watchAgentPlan({ plan: selected, headed });
+      process.stdout.write(
+        `Watch: ${url}\nReview the generated code before starting. Press Ctrl-C to stop the watch server.\n`,
+      );
+      await openWatch(url);
+      return;
+    }
     const { runE2E } = await import('./e2e-runner.js');
     const { Watch } = await import('./watch.js');
-    const { headed, modeSpecified, mode: modeArg, selected } = parseCliArgs(args);
     const mode = modeSpecified ? modeArg : 'heal';
     if (mode !== 'heal' && mode !== 'strict') throw new FlowError('CONFIG_ERROR', 'Watch mode must be heal or strict');
     applyHeaded(ws.config, headed);

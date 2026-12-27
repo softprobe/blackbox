@@ -1,8 +1,10 @@
 import path from 'node:path';
+import type { AgentWatchOptions } from './agent-watch.js';
 import { type FlowStep, type StartFlow, withCleanup, withLifecycle } from './lifecycle.js';
 import { FlowError } from './model.js';
 import { loadWorkspace, parseDocument, validateDocument } from './workspace.js';
 
+export type { AgentWatchOptions } from './agent-watch.js';
 export type { FlowContext, FlowLifecycle, FlowStep, StartFlow } from './lifecycle.js';
 export { FlowError } from './model.js';
 
@@ -10,6 +12,11 @@ type FlowOptions = {
   root?: string;
   flow: string;
 };
+
+export async function watchAgentPlan(options: AgentWatchOptions) {
+  const watch = await import('./agent-watch.js');
+  return watch.watchAgentPlan(options);
+}
 
 export async function runFlow(options: FlowOptions & { mode: 'heal' | 'strict'; start?: StartFlow }) {
   const root = path.resolve(options.root ?? '.');

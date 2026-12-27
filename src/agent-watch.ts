@@ -1,0 +1,116 @@
+import { randomUUID } from 'node:crypto';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
+import { type AgentPlan, agentSpec, digest, redactor, relative, type SourceFile, validatePlan } from './agent-plan.js';
+import { runPlan } from './agent-run.js';
+import { FlowError, type Workspace } from './model.js';
+import { Watch } from './watch.js';
+import { loadWorkspace } from './workspace.js';
+
+export type AgentWatchOptions = {
+  root?: string;
+  flow?: string;
+  plan?: string;
+  headed?: boolean;
+  onSave?(input: {
+    root: string;
+    flow: string;
+    content: string;
+    items: ReturnType<typeof agentSpec>['items'];
+    log(text: string): void;
+    action(detail: string, id?: string): void;
+  }): string | void | Promise<string | void>;
+};
+
+// Isolate the handler module graph on each run. Querying the entry alone
+// would still leave stale transitive ESM imports in Node's module cache.
+async function execute(ws: Workspace, plan: AgentPlan, watch: Watch) {
+  const revision = '?uwright=' + randomUUID();
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      const result = next(specifier, context);
+      if (!context.parentURL?.endsWith(revision) || !specifier.startsWith('.')) return result;
+      return { ...result, url: result.url + revision };
+    },
+  });
+  try {
+    const result = await runPlan(ws, plan, watch, revision);
+    watch.evidence(result.evidenceFile);
+    if (watch.signal.aborted) watch.done('stopped');
+    else if (!result.passed) watch.fail(new Error(result.error));
+    else watch.done('passed');
+  } finally {
+    hooks.deregister();
+  }
+}
+
+async function load(ws: Workspace, file: string, flow?: string) {
+  const files: SourceFile[] = [];
+  const plan = await validatePlan(ws, file, files);
+  if (plan.driver === 'maestro')
+    throw new FlowError('UNSUPPORTED_RUNTIME', 'Watch requires a web plan. Use uwright agent run for Maestro.');
+  if (flow && plan.flow !== flow) throw new FlowError('INVALID_PLAN', 'The plan belongs to a different flow.');
+  return { plan, files, file };
+}
+
+export async function watchAgentPlan(options: AgentWatchOptions) {
+  const root = path.resolve(options.root ?? '.');
+  const workspace = await loadWorkspace(root);
+  const selected = options.flow ? relative(root, options.flow) : undefined;
+  let reviewed = options.plan ? await load(workspace, options.plan, selected) : undefined;
+  const flow = reviewed?.plan.flow ?? selected;
+  if (!flow) throw new FlowError('FLOW_NOT_FOUND', 'Supply a Markdown flow or a plan to watch.');
+  const spec = agentSpec(workspace, flow);
+  const watch = new Watch(path.join(root, flow), spec.frontmatter.name!, workspace.config.ai);
+  watch.setRedactor(redactor(workspace));
+  const waiting = 'Waiting for a validated plan for this Markdown.';
+  watch.waiting(waiting, spec.items);
+  if (reviewed) watch.review(reviewed.plan, reviewed.files);
+
+  async function loadPlan(file: string) {
+    if (watch.active) throw new FlowError('RUN_ACTIVE', 'Wait for this run to finish before replacing its plan.');
+    if (reviewed) watch.waiting('Validating the plan…');
+    reviewed = undefined;
+    const ws = await loadWorkspace(root);
+    watch.setRedactor(redactor(ws));
+    reviewed = await load(ws, file, flow);
+    watch.review(reviewed.plan, reviewed.files);
+  }
+
+  watch.setPlanSave(async (content) => {
+    reviewed = undefined;
+    const ws = await loadWorkspace(root);
+    watch.setRedactor(redactor(ws));
+    const { items } = agentSpec(ws, flow);
+    watch.waiting(options.onSave ? 'Preparing the plan…' : waiting, items);
+    const file = await options.onSave?.({
+      root,
+      flow,
+      content,
+      items,
+      log: (text) => watch.log(text),
+      action: (detail, id) => watch.action(detail, id),
+    });
+    if (file) await loadPlan(file);
+  });
+
+  watch.setRerun(async () => {
+    if (!reviewed) throw new FlowError('STALE_PLAN', waiting);
+    let ws: Workspace;
+    try {
+      ws = await loadWorkspace(root);
+      watch.setRedactor(redactor(ws));
+      const current = await validatePlan(ws, reviewed.file);
+      if (digest(JSON.stringify(current)) !== digest(JSON.stringify(reviewed.plan)))
+        throw new FlowError('STALE_PLAN', 'The plan changed after review.');
+    } catch (error) {
+      reviewed = undefined;
+      watch.waiting('Plan out of date. Regenerate and review the plan before starting.');
+      watch.log(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    if (options.headed) ws.config.target.headless = false;
+    await execute(ws, reviewed.plan, watch);
+  });
+  return { url: await watch.start(), loadPlan, close: () => watch.close() };
+}

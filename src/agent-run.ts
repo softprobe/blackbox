@@ -10,6 +10,7 @@ import { type AgentPlan, digest, localFile, redactor, relative } from './agent-p
 import { ensureBrowserInstalled } from './browser-install.js';
 import { type FlowLifecycle, withCleanup, withLifecycle } from './lifecycle.js';
 import { FlowError, type Workspace } from './model.js';
+import type { Watch } from './watch.js';
 
 export type ItemResult = AgentPlan['items'][number] & {
   use: string;
@@ -56,7 +57,7 @@ async function browserSession(
   );
 }
 
-export async function runPlan(ws: Workspace, plan: AgentPlan) {
+export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, revision = '') {
   const { root, config } = ws;
   const redact = redactor(ws);
   const { flow, driver } = plan;
@@ -89,13 +90,14 @@ export async function runPlan(ws: Workspace, plan: AgentPlan) {
       if (!process.env[key]) throw new FlowError('MISSING_SECRET', `Missing ${key}`);
     if (driver === 'maestro') await runMaestro(file, runDir, items, doc.frontmatter.timeout_sec * 1000);
     else {
-      const handlers = await import(pathToFileURL(file).href);
+      const handlers = await import(pathToFileURL(file).href + revision);
       for (const { id, use } of items)
         if (typeof handlers[use] !== 'function')
           throw new FlowError('INVALID_BINDING', `${id}: ${use} must be a function`);
       const state = {};
       await browserSession(ws, driver, async (page, session) => {
         const context = page.context();
+        await watch?.attach(page);
         const start =
           handlers.start === undefined
             ? undefined
@@ -105,7 +107,9 @@ export async function runPlan(ws: Workspace, plan: AgentPlan) {
             const { id, line, kind, text, section, index, binding } = item;
             if ((section === 'teardown') !== teardown) continue;
             const step = Object.freeze({ page, flow, source: flow, id, line, kind, text, section, index });
+            if (!teardown || !watch?.signal.aborted) await watch?.boundary(text, id, undefined, kind, section);
             try {
+              watch?.action(item.use + '()', id);
               await hooks?.beforeStep?.(step);
               const evidence = await handlers[item.use](
                 { ...step, state, runDir, baseURL, session },
@@ -113,11 +117,15 @@ export async function runPlan(ws: Workspace, plan: AgentPlan) {
               );
               if (typeof evidence !== 'string' || !evidence.trim())
                 throw new Error(`${id}: missing observation from ${item.use}`);
+              if (!teardown && watch?.signal.aborted) throw new Error('Run stopped');
               item.evidence = evidence;
               item.status = 'passed';
+              watch?.add({ text, status: 'passed', detail: evidence }, id);
+              watch?.log(`${id} · ${evidence}`);
             } catch (error) {
               item.status = 'failed';
               item.error = message(error);
+              watch?.add({ text, status: 'failed', detail: item.error }, id);
               throw error;
             }
           }

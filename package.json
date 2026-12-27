@@ -21,7 +21,7 @@
     "build": "tsc && node scripts/copy-html-templates.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run tests",
-    "verify": "npm run typecheck && npm run check && npm test && npm run build && node tests/package-smoke.mjs && node tests/mcp-smoke.mjs && node tests/agent-native.mjs",
+    "verify": "npm run typecheck && npm run check && npm test && npm run build && node tests/package-smoke.mjs && node tests/mcp-smoke.mjs && node tests/agent-native.mjs && node tests/agent-watch.mjs",
     "format": "biome format --write src tests && node scripts/enforce-function-spacing.mjs",
     "lint": "biome lint src tests",
     "check": "biome check src tests"

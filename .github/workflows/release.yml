@@ -36,5 +36,6 @@ jobs:
       - run: npm run build
       - run: node tests/mcp-smoke.mjs
       - run: node tests/agent-native.mjs
+      - run: node tests/agent-watch.mjs
       - run: node tests/package-smoke.mjs
       - run: npm publish --access public

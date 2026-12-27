@@ -34,6 +34,7 @@ const planSchema = z.strictObject({
   items: z.array(itemSchema).min(1),
 });
 export type AgentPlan = z.infer<typeof planSchema>;
+export type SourceFile = { path: string; content: string };
 
 export function relative(root: string, file: string) {
   const name = path.relative(root, path.resolve(root, file)).split(path.sep).join('/');
@@ -102,7 +103,7 @@ export function digest(content: string) {
 }
 
 // Inspect exports and pin relative imports without executing reviewed code.
-async function inspectModule(root: string, plan: AgentPlan, review = false) {
+async function inspectModule(root: string, plan: AgentPlan, review = false, files?: SourceFile[]) {
   if (plan.driver !== 'maestro' && !/\.m?[jt]s$/.test(plan.module))
     throw new FlowError('INVALID_BINDING', 'Use a JavaScript or TypeScript ES module');
   const visited = new Set<string>();
@@ -117,6 +118,7 @@ async function inspectModule(root: string, plan: AgentPlan, review = false) {
       return;
     }
     if (name.endsWith('.json')) return;
+    if (/\.m?[jt]s$/.test(name)) files?.push({ path: name, content: source });
     const [imports, exports] = parse(/\.m?ts$/.test(name) ? stripTypeScriptTypes(source) : source, name);
     if (!review && name === plan.module) {
       const names = new Set(exports.map((e) => e.n));
@@ -149,7 +151,14 @@ function bindingHash(driver: AgentPlan['driver'], module: string, bindings: unkn
   return digest(JSON.stringify({ driver, module, bindings }));
 }
 
-async function compile(ws: Workspace, driver: AgentPlan['driver'], file: string, module: string, bindings: unknown) {
+async function compile(
+  ws: Workspace,
+  driver: AgentPlan['driver'],
+  file: string,
+  module: string,
+  bindings: unknown,
+  files?: SourceFile[],
+) {
   const spec = agentSpec(ws, file);
   const slots = z.array(bindingSchema).parse(bindings);
   if (spec.items.length !== slots.length)
@@ -166,7 +175,7 @@ async function compile(ws: Workspace, driver: AgentPlan['driver'], file: string,
     dependencies: spec.dependencies,
     items: spec.items.map((item, i) => ({ ...item, binding: slots[i] })),
   });
-  await inspectModule(ws.root, plan);
+  await inspectModule(ws.root, plan, false, files);
   return plan;
 }
 
@@ -197,7 +206,7 @@ async function readPlan(ws: Workspace, file: string) {
   return planSchema.parse(await readJson(ws.root, file));
 }
 
-export async function validatePlan(ws: Workspace, file: string) {
+export async function validatePlan(ws: Workspace, file: string, files?: SourceFile[]) {
   const plan = await readPlan(ws, file);
   const current = await compile(
     ws,
@@ -205,6 +214,7 @@ export async function validatePlan(ws: Workspace, file: string) {
     plan.flow,
     plan.module,
     plan.items.map((i) => i.binding),
+    files,
   );
   if (!isDeepStrictEqual(plan, current))
     throw new FlowError(

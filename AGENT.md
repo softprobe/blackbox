@@ -127,3 +127,28 @@ Use a single sequence of required top-level commands. Each check must include `a
 ## MCP
 
 Run `uwright mcp` from the same trusted root. Use `uwright_agent_drivers`, `uwright_agent_spec`, `uwright_agent_plan`, `uwright_agent_validate`, `uwright_agent_diff`, `uwright_agent_run` and `uwright_agent_evidence`. The plan tool reads files created by the coding agent. Only grant the run tool access to trusted plans. Use `uwright_inspect_screen` for a current accessibility snapshot.
+
+## Review generated code and run a plan in Watch
+
+Open a trusted web plan with `npx uwright watch status.plan.json`. Review **Generated Code** before pressing **Start test**. The tab shows the ordered plan and the contents of the bound module and its local ESM imports, including any request interception or Arex handlers in those files. Opening the viewer validates files without importing test code. The plan and its code stay on a token-protected loopback URL. Keep the URL private. Uwright masks declared secret values in the displayed code and results. Avoid embedding credentials in code, Markdown or bindings. Browser frames and saved traces can still contain sensitive information.
+
+**Live** shows the browser, each item's current observation and the final result. **Pause after step** waits for the next step boundary. Resume to continue the same session. **Run again** creates a fresh session. Start and rerun both revalidate what you reviewed. A stale plan cannot run. Saving Markdown invalidates the plan. Regenerate it with your coding agent, then open the new plan. Native AI Watch remains available through `uwright watch path/to/name.flow.md`. Maestro plans use `uwright agent run`.
+
+A local integration can provide a generated plan when the user saves Markdown.
+
+```js
+import { watchAgentPlan } from 'uwright'
+
+const viewer = await watchAgentPlan({
+  root: process.cwd(),
+  flow: 'uwright/flows/status.flow.md',
+  async onSave({ root, flow, content, items, log, action }) {
+    log('Preparing bindings')
+    action('Checking the first step', items[0].id)
+    return await generateReviewedPlan(root, flow, content)
+  }
+})
+console.log(viewer.url)
+```
+
+Here `generateReviewedPlan` is the integration's own authoring function. Return a workspace-relative path to a new validated plan. Supply `plan` instead of `flow` to open an existing plan, or call `await viewer.loadPlan(path)` when an external authoring process finishes. A replacement must belong to the same flow. Execution always waits for the user to start it. Call `await viewer.close()` to stop the viewer.

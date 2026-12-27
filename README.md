@@ -4,6 +4,8 @@ Uwright makes browser testing easier to write and cheaper to run. Describe a use
 
 With a coding agent, [author and run driver-native plans](AGENT.md) using the agent’s own reasoning. The `uwright agent` commands make no model calls. The standard `uwright run` and `watch` commands below continue to use the built-in AI compiler and locks by default.
 
+Use `npx uwright watch status.plan.json` to [review generated code and run a web plan live](AGENT.md#review-generated-code-and-run-a-plan-in-watch). The generated code stays on your machine.
+
 ## See it in action
 
 ![Edit a Markdown flow in Uwright, then watch it run live against Softprobe Blackbox Explorer](assets/uwright-markdown-live.gif)
