@@ -88,6 +88,9 @@ describe('e2e runtime adapter', () => {
     expect(viewer).toContain('Uwright could not compile the test instructions.');
     expect(viewer).toContain('The requested checks were not completed.');
     expect(viewer).toContain('No schema-valid object');
+    expect(viewer).toContain('rel="icon"');
+    expect(viewer).toContain('data:image/svg+xml,');
+    expect(viewer).toContain(encodeURIComponent('aria-label="Softprobe"'));
   });
   it('does not attribute a model check error to the app', async () => {
     const ws = await workspace();

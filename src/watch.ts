@@ -6,6 +6,7 @@ import { generateText, Output } from 'ai';
 import type { Page } from 'playwright';
 import { z } from 'zod';
 import { modelFor, providerOptionsFor } from './ai-provider.js';
+import { withFavicon } from './favicon.js';
 import { type Config, FlowError } from './model.js';
 
 const commandSchema = z.discriminatedUnion('type', [
@@ -408,6 +409,6 @@ Recent failure: ${JSON.stringify(recent)}`,
   private async html() {
     const title = JSON.stringify(this.title).replace(/</g, '\\u003c');
     const template = await readFile(new URL('./templates/watch.html', import.meta.url), 'utf8');
-    return template.replace('__UWRIGHT_TITLE_JSON__', title);
+    return withFavicon(template.replace('__UWRIGHT_TITLE_JSON__', title));
   }
 }

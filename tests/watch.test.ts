@@ -7,6 +7,33 @@ import { FlowError } from '../src/model.js';
 import { Watch } from '../src/watch.js';
 
 describe('watch', () => {
+  it('uses the Softprobe icon in the tab and brand mark', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'uwright-watch-icon-'));
+    const source = path.join(root, 'flow.md');
+    await writeFile(source, 'Flow');
+    const browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const watch = new Watch(source, 'Icon test', 'gpt-6-luna');
+    try {
+      const url = await watch.start();
+      await page.goto(url);
+      const favicon = await page.locator('link[rel="icon"]').getAttribute('href');
+      const mark = await page.locator('.brand img.mark').getAttribute('src');
+      expect(favicon).toMatch(/^data:image\/svg\+xml,/);
+      expect(mark).toBe(favicon);
+      const svg = decodeURIComponent(favicon!.slice('data:image/svg+xml,'.length));
+      expect(svg).toContain('aria-label="Softprobe"');
+      expect(svg).toContain('M30 13h40c9.326 0 17 7.674 17 17v40');
+      expect(await page.locator('.brand').textContent()).toContain('uwright');
+      expect(svg).toBe((await readFile(new URL('../src/templates/favicon.svg', import.meta.url), 'utf8')).trim());
+    } finally {
+      await page.close();
+      await watch.close();
+      await browser.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30000);
+
   it('groups skill steps and actions under their authored step and shows status colors', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'uwright-watch-group-'));
     const source = path.join(root, 'flow.md');
