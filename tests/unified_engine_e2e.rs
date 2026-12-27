@@ -856,13 +856,20 @@ async fn hosted_injection_routes_identical_session_ids_to_their_authenticated_wo
                 .status(),
             200
         );
-        let mut request = format!("ws://{address}/api/ws/inject/v1")
-            .into_client_request()
-            .unwrap();
-        request
-            .headers_mut()
-            .insert("authorization", format!("Bearer {driver}").parse().unwrap());
-        let (mut socket, _) = connect_async(request).await.unwrap();
+        let driver_request = |token: &str| {
+            let mut request = format!("ws://{address}/api/ws/inject/v1")
+                .into_client_request()
+                .unwrap();
+            request
+                .headers_mut()
+                .insert("authorization", format!("Bearer {token}").parse().unwrap());
+            request
+        };
+        assert!(matches!(
+            connect_async(driver_request(&agent)).await,
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == 403
+        ));
+        let (mut socket, _) = connect_async(driver_request(&driver)).await.unwrap();
         let mut payload: Value = serde_json::from_str(plan).unwrap();
         payload["planDigest"] = json!(hex::encode(Sha256::digest(plan)));
         payload["app"] = json!("store");
@@ -877,6 +884,21 @@ async fn hosted_injection_routes_identical_session_ids_to_their_authenticated_wo
         let response: Value =
             serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(response["type"], "READY", "{response}");
+
+        let (mut duplicate, _) = connect_async(driver_request(&driver)).await.unwrap();
+        duplicate
+            .send(Message::Text(registration.to_string().into()))
+            .await
+            .unwrap();
+        let rejection = tokio::time::timeout(std::time::Duration::from_secs(3), duplicate.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let error: Value = serde_json::from_str(rejection.to_text().unwrap()).unwrap();
+        assert_eq!(error["type"], "ERROR");
+        assert_eq!(error["payload"]["code"], "STALE_OWNER");
+
         let entry = json!({"sessionId":session,"traceId":"1234567890abcdef1234567890abcdef",
             "replayId":"11111111111111111111111111111111","parentSpanId":"aaaaaaaaaaaaaaaa",
             "origin":"http://store","method":"POST","path":"/buy"});

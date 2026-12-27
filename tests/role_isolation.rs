@@ -103,15 +103,8 @@ fn build_test_thelake_config(temp: &TempDir, pg_dsn: &str, lake_schema: &str) ->
     let duck_dir = temp.path().join("ducklake");
     std::fs::create_dir_all(duck_dir.join("data")).expect("create ducklake data dir");
 
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dist_ext = manifest_dir.join("../thelake/dist/ducklake.duckdb_extension");
-    let target_ext =
-        manifest_dir.join("../thelake/target/ducklake-extension/ducklake.duckdb_extension");
-    let ext_path = if dist_ext.exists() {
-        dist_ext
-    } else {
-        target_ext
-    };
+    let ext_path =
+        softprobe_server::cli::up::resolve_ducklake_extension_path().expect("DuckLake extension");
     config.ducklake.metadata_path = pg_dsn.to_string();
     config.ducklake.metadata_schema = lake_schema.to_string();
     config.ducklake.data_path = format!("{}/", duck_dir.join("data").to_string_lossy());

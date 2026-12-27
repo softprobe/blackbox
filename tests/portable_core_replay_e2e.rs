@@ -89,17 +89,7 @@ fn scrubbed_cli_command(bin: &Path, home_dir: &Path) -> Command {
 }
 
 fn resolve_ducklake_extension_for_test() -> PathBuf {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dist = manifest_dir.join("../thelake/dist/ducklake.duckdb_extension");
-    if dist.is_file() {
-        return dist;
-    }
-    let target =
-        manifest_dir.join("../thelake/target/ducklake-extension/ducklake.duckdb_extension");
-    if target.is_file() {
-        return target;
-    }
-    panic!("ducklake.duckdb_extension missing in thelake/dist or thelake/target");
+    softprobe_server::cli::up::resolve_ducklake_extension_path().expect("DuckLake extension")
 }
 
 #[derive(Clone)]

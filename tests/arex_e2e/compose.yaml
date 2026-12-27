@@ -1,0 +1,20 @@
+services:
+  travel-ota:
+    image: docker.io/softprobe/demo-ota:v1.3.1
+    container_name: ${SP_E2E_OTA_CONTAINER:?}
+    network_mode: host
+    environment:
+      TRAVEL_AGENT_PORT: ${SP_OTA_PORT:?}
+      SP_APP_ID: travel-ota
+      OTEL_SERVICE_NAME: travel-ota
+      SP_INGESTION_KEY: ${SP_INGESTION_KEY:?}
+      JAVA_TOOL_OPTIONS: >-
+        -javaagent:/opt/agent/sp-agent.jar
+        -Dsp.app.id=travel-ota
+        -Dsp.api.url=${AGENT_API:?}
+        -Dsp.otel.exporter.otlp.traces.endpoint=${AGENT_API:?}/v1/traces/recording
+        -Dsp.dedup.enabled=${SP_DEDUP_ENABLED:-false}
+        -Dsp.record.http.errors=${SP_RECORD_HTTP_ERRORS:-false}
+        -Dsp.coverage.packages=${SP_COVERAGE_PACKAGES:-}
+    volumes:
+      - ${SP_AGENT_JAR:?}:/opt/agent/sp-agent.jar:ro

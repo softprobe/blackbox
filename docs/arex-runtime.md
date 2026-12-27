@@ -45,10 +45,16 @@ An ordinary observation upload never authorizes a recording.
 ## Verification
 
 Run `make test-arex` from the repository root with a Rust toolchain, Node
-and Docker. This builds the Blackbox bundle and runs the PostgreSQL tests in
-an isolated PostgreSQL 17 container. Docker assigns an available loopback
-port. The script checks readiness and removes its own container on exit.
-These tests have explicit ignore reasons under plain `cargo test`.
+and Docker. The Arex CI workflow builds the PR source and runs the same
+native suite. This includes ordinary Rust tests and all PostgreSQL cases
+that plain `cargo test` leaves out. The script starts an isolated PostgreSQL
+17 container on an available loopback port, checks readiness and removes
+the container on exit.
+
+The hosted injection test registers the same session in two workspaces.
+It verifies that an agent cannot open a driver socket, that a second
+driver cannot claim the same session in one workspace and that each
+original driver still returns its own response.
 
 If the bundle and Explorer are already built, run
 `DUCKLAKE_EXTENSION_PATH="$PWD/dist/image/lib/ducklake.duckdb_extension" scripts/test-arex.sh`
