@@ -85,7 +85,7 @@ export class Watch {
   private redact = (value: string) => value;
   constructor(
     private readonly source: string,
-    private readonly title: string,
+    public title: string,
     private readonly ai: Config['ai'],
   ) {}
   setRedactor(redact: (value: string) => string) {
@@ -179,8 +179,11 @@ export class Watch {
       },
     });
   }
+  private stateEvent() {
+    return `data: ${this.json({ ...this.state, title: this.title })}\n\n`;
+  }
   emit() {
-    const data = `data: ${this.json(this.state)}\n\n`;
+    const data = this.stateEvent();
     for (const res of this.clients) res.write(data);
   }
   plan(items: PlanInput[], ready = true) {
@@ -294,7 +297,7 @@ export class Watch {
     if (req.method === 'GET' && url.pathname === `${base}/events`) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'keep-alive' });
       this.clients.add(res);
-      res.write(`data: ${this.json(this.state)}\n\n`);
+      res.write(this.stateEvent());
       req.on('close', () => this.clients.delete(res));
       if (this.latest) res.write(`event: frame\ndata: ${this.latest.toString('base64')}\n\n`);
       this.connected = true;
@@ -515,8 +518,7 @@ Recent failure: ${JSON.stringify(recent)}`,
     res.end('{}');
   }
   private async html() {
-    const title = JSON.stringify(this.redact(this.title)).replace(/</g, '\\u003c');
     const template = await readFile(new URL('./templates/watch.html', import.meta.url), 'utf8');
-    return withFavicon(template.replace('__UWRIGHT_TITLE_JSON__', title));
+    return withFavicon(template);
   }
 }

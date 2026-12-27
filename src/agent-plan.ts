@@ -11,10 +11,8 @@ import { FlowError, type Workspace } from './model.js';
 import { contextsFor } from './workspace.js';
 
 export const driverSchema = z.enum(['playwright', 'e2e', 'maestro']);
-const bindingSchema = z.union([
-  z.strictObject({ use: z.string().min(1), args: z.json().optional() }),
-  z.strictObject({ commands: z.number().int().positive() }),
-]);
+export const handlerSchema = z.strictObject({ use: z.string().min(1), args: z.json().optional() });
+const bindingSchema = z.union([handlerSchema, z.strictObject({ commands: z.number().int().positive() })]);
 const itemSchema = z.strictObject({
   id: z.string(),
   section: z.enum(['setup', 'steps', 'expected outcome', 'teardown']),
@@ -181,9 +179,16 @@ async function compile(
 
 export async function createPlan(
   ws: Workspace,
-  input: { driver: AgentPlan['driver']; flow: string; module: string; bindings: string; out: string },
+  input: {
+    driver: AgentPlan['driver'];
+    flow: string;
+    module: string;
+    bindings: string | z.infer<typeof handlerSchema>[];
+    out: string;
+  },
 ) {
-  const plan = await compile(ws, input.driver, input.flow, input.module, await readJson(ws.root, input.bindings));
+  const bindings = typeof input.bindings === 'string' ? await readJson(ws.root, input.bindings) : input.bindings;
+  const plan = await compile(ws, input.driver, input.flow, input.module, bindings);
   const out = relative(ws.root, input.out);
   if (!out.endsWith('.plan.json')) throw new FlowError('INVALID_PATH', 'Use a new .plan.json file');
   const dest = path.join(ws.root, out);

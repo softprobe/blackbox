@@ -153,4 +153,35 @@ console.log(viewer.url)
 
 Here `generateReviewedPlan` is the integration's own authoring function. Return a workspace-relative path to a new validated plan. Supply `plan` instead of `flow` to open an existing plan, or call `await viewer.loadPlan(path)` when an external authoring process finishes. A replacement must belong to the same flow. Execution always waits for the user to start it. Call `await viewer.close()` to stop the viewer.
 
-Watch saves the Markdown before calling `onSave`. While the callback runs, Watch shows that it is preparing the plan. If the callback returns no path, Watch waits for `viewer.loadPlan(path)`. If generation or validation fails, Watch keeps the edit and displays the error with declared secret values masked. Correct the problem and save again, or load a replacement plan. **Start test** stays disabled until a plan passes validation.
+Watch saves the Markdown and refreshes the heading from the flow’s `name` before calling `onSave`. While the callback runs, Watch shows that it is preparing the plan. If the callback returns no path, Watch waits for `viewer.loadPlan(path)`. If generation or validation fails, Watch keeps the edit and displays the error with declared secret values masked. Correct the problem and save again, or load a replacement plan. **Start test** stays disabled until a plan passes validation.
+
+### Connect a coding agent to Watch
+
+Use `createAgentPlanner(generate)` when your agent returns code and bindings. Pass it to `onSave` in place of a callback that writes its own plan file.
+
+The optional [Codex CLI example](examples/codex-author.mjs) uses a locally installed, signed-in `codex` executable and Playwright assertions. Install `@playwright/test` in your test project before generating code. Include the target page path, visible control names and any local helper interfaces in `uwright/flows/CONTEXT.md`. The example asks Codex to work from the supplied information without inspecting your project.
+
+**Review the data before saving.** Every save sends the full flow Markdown, ordered items, inherited context documents, project skills and any supplied observations to your configured coding agent. Leave secrets and sensitive application data out of those inputs. Save this as `watch.mjs` in the project root.
+
+```js
+import { createAgentPlanner, watchAgentPlan } from 'uwright'
+import { generate } from 'uwright/examples/codex-author.mjs'
+
+const viewer = await watchAgentPlan({
+  flow: process.argv[2],
+  onSave: createAgentPlanner(generate),
+})
+console.log(viewer.url)
+```
+
+Run `node watch.mjs uwright/flows/status.flow.md` from the project root. Open the printed URL, edit **Markdown**, then choose **Save Markdown**. Review **Generated Code** before pressing **Start test**.
+
+To include approved observations from your application, use `createAgentPlanner(input => generate(input, observations))`. You can also use your own author function in place of the example. The author function receives `{ root, flow, content, items, spec, log, action }`. The `spec` matches `uwright agent spec` and includes the Markdown, frontmatter, applicable context documents, project skills and ordered items. Each item has its own ID, text, section, kind, index and line. Use your coding agent to decide the interactions, assertions, handler names and arguments. Provide project-specific knowledge through the context documents or your own author function. Review what you send to a remote model.
+
+Return an object with these fields.
+
+- `driver` selects `playwright` or `e2e`.
+- `source` is a complete JavaScript ES module with the named handler exports described above. It may import existing helpers relative to the project root.
+- `bindings` contains one `{ id, use, args? }` per item in the exact order of `spec.items`. Copy each ID verbatim. Supply JSON arguments only when needed.
+
+Uwright checks the IDs, exports, dependencies and saved source without importing the driver. Each accepted result creates a fresh pair of files in the project root, `uwright-<uuid>.mjs` and `uwright-<uuid>.plan.json`. Reopen the latter with `npx uwright watch <path>`. Keep secrets in the environment. Treat generated code and all of its imports as executable with your permissions.

@@ -334,8 +334,6 @@
       </div>
     </main>
     <script>
-      const title = __UWRIGHT_TITLE_JSON__;
-      document.querySelector("#title").textContent = title;
       const $ = (s) => document.querySelector(s);
       let paused = false,
         revision = "",
@@ -373,6 +371,7 @@
       });
       events.onmessage = (e) => {
         const s = JSON.parse(e.data);
+        $("#title").textContent = s.title;
         updateReview(s.generated);
         const problem = s.planning === "failed";
         const planning = { failed: "Plan failed", waiting: "Waiting", preparing: "Preparing" }[s.planning];

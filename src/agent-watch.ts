@@ -67,9 +67,16 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
   watch.waiting('waiting', waiting, spec.items);
   if (reviewed) watch.review(reviewed.plan, reviewed.files);
 
-  async function validate(file: string) {
+  const refresh = async () => {
     const ws = await loadWorkspace(root);
     watch.setRedactor(redactor(ws));
+    const { frontmatter, items } = agentSpec(ws, flow);
+    watch.title = frontmatter.name!;
+    return { ws, items };
+  };
+
+  async function validate(file: string) {
+    const { ws } = await refresh();
     reviewed = await load(ws, file, flow);
     watch.review(reviewed.plan, reviewed.files);
   }
@@ -88,9 +95,7 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
 
   watch.setPlanSave(async (content) => {
     reviewed = undefined;
-    const ws = await loadWorkspace(root);
-    watch.setRedactor(redactor(ws));
-    const { items } = agentSpec(ws, flow);
+    const { items } = await refresh();
     if (!options.onSave) return watch.waiting('waiting', waiting, items);
     watch.waiting('preparing', 'Preparing your test plan…', items);
     const file = await options.onSave({
@@ -109,8 +114,7 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
     if (!reviewed) throw new FlowError('STALE_PLAN', waiting);
     let ws: Workspace;
     try {
-      ws = await loadWorkspace(root);
-      watch.setRedactor(redactor(ws));
+      ({ ws } = await refresh());
       const current = await validatePlan(ws, reviewed.file);
       if (digest(JSON.stringify(current)) !== digest(JSON.stringify(reviewed.plan)))
         throw new FlowError('STALE_PLAN', 'The plan changed after review.');

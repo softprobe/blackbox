@@ -189,7 +189,9 @@ it('keeps failed edits and lets the user retry planning without exposing secrets
       const markdown = page.getByRole('tab', { name: 'Markdown' });
       const save = page.getByRole('button', { name: 'Save Markdown' });
       const generated = page.getByRole('tab', { name: 'Generated Code' });
-      const edited = source.replace('Inspect', 'Inspect\n2. Click the button');
+      const edited = source
+        .replace('name: Status', 'name: Updated flow')
+        .replace('Inspect', 'Inspect\n2. Click the button');
       await expect.poll(() => start.isEnabled()).toBe(true);
       await markdown.click();
       await editor.fill(edited);
@@ -202,6 +204,7 @@ it('keeps failed edits and lets the user retry planning without exposing secrets
       const reason = 'Planner rejected <input> [REDACTED:WATCH_SECRET]';
       await expect.poll(() => page.locator('#empty-plan').textContent()).toContain(reason);
       expect(await page.locator('#status').textContent()).toBe('Plan failed');
+      expect(await page.locator('h1').textContent()).toBe('Updated flow');
       expect(await page.locator('#logs').textContent()).toContain(reason);
       expect(await page.locator('body').textContent()).not.toContain(secret);
       expect(await readFile(path.join(root, flow), 'utf8')).toBe(edited);
@@ -223,12 +226,13 @@ it('keeps failed edits and lets the user retry planning without exposing secrets
       await expect.poll(() => page.locator('#code-wait').textContent()).toContain('need 3 bindings');
       expect(await start.isDisabled()).toBe(true);
       await markdown.click();
-      await editor.fill(edited.replace('the button', 'Confirm'));
+      await editor.fill(edited.replace('the button', 'Confirm').replace('Updated flow', 'Confirm settings'));
       await save.click();
       await expect.poll(() => start.isEnabled()).toBe(true);
       await generated.click();
       await expect.poll(() => page.locator('#code-plan').textContent()).toContain('Click Confirm');
       expect(await page.locator('#status').textContent()).toBe('Ready');
+      expect(await page.locator('h1').textContent()).toBe('Confirm settings');
       await start.click();
       await expect.poll(() => page.locator('#status').textContent(), { timeout: 10000 }).toBe('passed');
       expect(await page.locator('#plan .step.passed').count()).toBe(3);
