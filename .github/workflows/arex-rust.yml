@@ -61,3 +61,15 @@ jobs:
         run: ./scripts/test-arex.sh
       - name: Run Arex end-to-end tests against the PR binary
         run: bash scripts/test-arex-e2e.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.15.0'
+      - name: Run all 88 Travel OTA Playwright cases with the published injection driver
+        run: bash scripts/test-arex-injection.sh "${{ runner.temp }}/arex-injection.json"
+      - name: Upload injection test results and redacted receipts
+        uses: actions/upload-artifact@v4
+        with:
+          name: arex-injection
+          path: ${{ runner.temp }}/arex-injection.json
+          if-no-files-found: error
+          retention-days: 7
