@@ -74,6 +74,7 @@
       .badge{display:inline-flex;align-items:center;gap:7px;border-radius:20px;background:#f1f4ef;color:#758176;padding:6px 10px;font-size:11px;font-weight:700;text-transform:capitalize;white-space:nowrap}
       .badge:before{content:"";width:7px;height:7px;background:#aeb9af;border-radius:50%}
       .badge.running:before,.badge.starting:before{background:#6ca07b}
+      .badge.failed{color:#913729;background:#fcf1ef}
       .badge.failed:before{background:#d27b6c}
       .badge.passed:before{background:#4f986a}
       .workspace-body{padding:22px}
@@ -91,6 +92,7 @@
       #generated{color:#36473e;font-size:12px}
       #generated button:focus-visible,#generated :is(select,input,pre):focus-visible{outline:2px solid #579070;outline-offset:1px}
       #code-wait{color:#607265;padding:28px 0}
+      #code-wait.problem,.empty-plan.problem{background:#fcf1ef;color:#913729;padding:13px;border-radius:8px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
       .review-head,.code-tools,.binding-top,.code-modes{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
       .review-head,.code-tools{justify-content:space-between;margin-bottom:14px}
       .code-modes{gap:2px;background:#f1f4f0;border-radius:8px;padding:3px}
@@ -206,7 +208,7 @@
           </div>
           <div class="plan-body">
             <ol id="plan"></ol>
-            <p id="empty-plan" class="empty-plan">Preparing your test plan…</p>
+            <p id="empty-plan" class="empty-plan" role="alert">Preparing your test plan…</p>
           </div>
           <div class="plan-footer">
             <button id="clarify" class="text-button">
@@ -261,7 +263,7 @@
               <div class="context">
                 <div>
                   <h2>Test Markdown</h2>
-                  <p class="muted">
+                  <p class="muted" id="edit-hint">
                     Edit the source of your test. Changes apply on the next run.
                   </p>
                 </div>
@@ -372,17 +374,28 @@
       events.onmessage = (e) => {
         const s = JSON.parse(e.data);
         updateReview(s.generated);
+        const problem = s.planning === "failed";
+        const planning = { failed: "Plan failed", waiting: "Waiting", preparing: "Preparing" }[s.planning];
+        const retry = "Correct the problem and save Markdown again, or load a new plan.";
+        const notice = problem ? s.message + "\n\n" + retry : s.message;
+        $("#empty-plan").classList.toggle("problem", problem);
+        $("#empty-plan").textContent = planning ? notice : "Preparing your test plan…";
+        $("#edit-hint").textContent = problem ? retry : "Edit the source of your test. Changes apply on the next run.";
+        if (s.generated === null) {
+          $("#code-wait").classList.toggle("problem", problem);
+          $("#code-wait").textContent = notice;
+        }
         paused = s.status === "paused";
         const done = ["passed", "failed", "inconclusive", "stopped"].includes(s.status);
         $("#status").textContent =
-          s.status === "starting"
+          planning || (s.status === "starting"
             ? s.ready
               ? "Ready"
               : "Preparing"
-            : s.status;
-        $("#status").className = "badge " + s.status;
+            : s.status);
+        $("#status").className = "badge " + (problem ? "failed" : s.status);
         $("#current").textContent =
-          s.current ||
+          s.current || planning ||
           (s.status === "starting"
             ? "Ready when you are"
             : s.status === "passed"
@@ -394,7 +407,7 @@
                   : s.status === "stopped"
                     ? "Test stopped"
                     : "Preparing your test");
-        $("#message").textContent = s.message;
+        $("#message").textContent = problem ? "" : s.message;
         $("#logs").textContent = s.logs.join("\n");
         $("#start").hidden = s.status !== "starting" || done;
         $("#start").disabled = !s.ready;
@@ -410,7 +423,8 @@
         $("#stop").disabled = s.status === "stopping";
         $("#rerun").hidden = !done;
         $("#screen").classList.toggle("paused", paused);
-        $("#hint").textContent = paused
+        if (planning) $("#hint").textContent = problem ? retry : s.message;
+        else $("#hint").textContent = paused
           ? "Manual control is active. Click the page, then type or scroll."
           : s.status === "starting"
             ? "Review the plan, then start your test."
@@ -721,7 +735,7 @@
         }
         $("#code-review").hidden = true;
         $("#code-wait").hidden = false;
-        $("#code-wait").textContent = "The code will appear when a plan is ready for the saved Markdown.";
+        $("#code-wait").classList.remove("problem");
         $("#code-plan").replaceChildren();
         source.replaceChildren();
         file.replaceChildren();

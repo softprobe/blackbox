@@ -152,3 +152,5 @@ console.log(viewer.url)
 ```
 
 Here `generateReviewedPlan` is the integration's own authoring function. Return a workspace-relative path to a new validated plan. Supply `plan` instead of `flow` to open an existing plan, or call `await viewer.loadPlan(path)` when an external authoring process finishes. A replacement must belong to the same flow. Execution always waits for the user to start it. Call `await viewer.close()` to stop the viewer.
+
+Watch saves the Markdown before calling `onSave`. While the callback runs, Watch shows that it is preparing the plan. If the callback returns no path, Watch waits for `viewer.loadPlan(path)`. If generation or validation fails, Watch keeps the edit and displays the error with declared secret values masked. Correct the problem and save again, or load a replacement plan. **Start test** stays disabled until a plan passes validation.

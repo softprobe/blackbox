@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createPlan } from '../src/agent-plan.js';
 import { watchAgentPlan } from '../src/agent-watch.js';
 import { Watch } from '../src/watch.js';
@@ -90,6 +90,10 @@ it('reviews the actual plan, driver, lifecycle and imports without executing the
       await generated.click();
       expect(await panel.textContent()).not.toContain('Inspect');
       expect(await code.textContent()).toBe('');
+      await expect.poll(() => page.locator('#status').textContent()).toBe('Waiting');
+      expect(await page.locator('#code-wait').textContent()).toContain('Waiting for a validated plan');
+      await expect(watch.loadPlan(first.out)).rejects.toThrow('dependencies changed');
+      await expect.poll(() => page.locator('#code-wait').textContent()).toContain('dependencies changed');
       const updated = await create('current.plan.json');
       await watch.loadPlan(updated.out);
       await expect.poll(() => bindings.first().textContent()).toContain('Read status');
@@ -114,6 +118,127 @@ it('reviews the actual plan, driver, lifecycle and imports without executing the
       await standalone.close();
     }
   } finally {
+    await browser.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+it('keeps failed edits and lets the user retry planning without exposing secrets or starting stale code', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'uwright-save-'));
+  const flow = 'uwright/flows/status.flow.md';
+  const source =
+    '---\nname: Status\nsecrets: [WATCH_SECRET]\n---\n## Steps\n1. Inspect\n## Expected Outcome\n- Ready\n';
+  const secret = 'private-watch-value';
+  const browser = await chromium.launch();
+  vi.stubEnv('WATCH_SECRET', secret);
+  try {
+    const write = (file: string, text: string) => writeFile(path.join(root, file), text);
+    await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
+    await write(flow, source);
+    await write('uwright/config.yaml', 'target: {baseUrl: https://example.test}');
+    await write(
+      'status.mjs',
+      `
+      import assert from 'node:assert/strict'
+      export async function inspect({ page }) {
+        await page.setContent('<button onclick="this.textContent=\\'Ready\\'">Confirm</button>')
+        return page.innerText('button')
+      }
+      export async function confirm({ page }) {
+        await page.getByRole('button', { name: 'Confirm' }).click()
+        return 'Clicked Confirm'
+      }
+      export async function check({ page }) {
+        const status = await page.innerText('button')
+        assert.equal(status, 'Ready')
+        return status
+      }
+    `,
+    );
+    await write('bindings.json', JSON.stringify([{ use: 'inspect' }, { use: 'check' }]));
+    const create = async (out: string) =>
+      createPlan(await loadWorkspace(root), {
+        flow,
+        driver: 'playwright',
+        module: 'status.mjs',
+        bindings: 'bindings.json',
+        out,
+      });
+    const first = await create('first.plan.json');
+    let attempt = 0;
+    const pending = Promise.withResolvers<void>();
+    const watch = await watchAgentPlan({
+      root,
+      plan: first.out,
+      async onSave({ log }) {
+        if (++attempt === 1) {
+          log('Planning with ' + secret);
+          await pending.promise;
+          throw new Error('Planner rejected <input> ' + secret);
+        }
+        if (attempt === 2) return first.out;
+        await write('bindings.json', JSON.stringify([{ use: 'inspect' }, { use: 'confirm' }, { use: 'check' }]));
+        return (await create('updated.plan.json')).out;
+      },
+    });
+    try {
+      const page = await browser.newPage();
+      await page.goto(watch.url);
+      const start = page.getByRole('button', { name: /Start test/ });
+      const editor = page.getByLabel('Flow Markdown');
+      const markdown = page.getByRole('tab', { name: 'Markdown' });
+      const save = page.getByRole('button', { name: 'Save Markdown' });
+      const generated = page.getByRole('tab', { name: 'Generated Code' });
+      const edited = source.replace('Inspect', 'Inspect\n2. Click the button');
+      await expect.poll(() => start.isEnabled()).toBe(true);
+      await markdown.click();
+      await editor.fill(edited);
+      await save.click();
+      await expect.poll(() => page.locator('#logs').textContent()).toContain('Planning with [REDACTED:WATCH_SECRET]');
+      expect(await start.isDisabled()).toBe(true);
+      expect(await page.locator('#status').textContent()).toBe('Preparing');
+      pending.resolve();
+      await expect.poll(() => save.isEnabled()).toBe(true);
+      const reason = 'Planner rejected <input> [REDACTED:WATCH_SECRET]';
+      await expect.poll(() => page.locator('#empty-plan').textContent()).toContain(reason);
+      expect(await page.locator('#status').textContent()).toBe('Plan failed');
+      expect(await page.locator('#logs').textContent()).toContain(reason);
+      expect(await page.locator('body').textContent()).not.toContain(secret);
+      expect(await readFile(path.join(root, flow), 'utf8')).toBe(edited);
+      expect(await editor.inputValue()).toBe(edited);
+      await generated.click();
+      expect(await page.locator('#code-wait').textContent()).toContain(reason);
+      expect(await start.isDisabled()).toBe(true);
+      expect((await fetch(watch.url + 'generated')).status).toBe(404);
+      const launch = await page.request.post(watch.url + 'command', {
+        headers: { origin: new URL(watch.url).origin },
+        data: { type: 'start' },
+      });
+      expect(launch.status()).toBe(409);
+      await page.getByRole('tab', { name: 'Live view' }).click();
+      expect(await page.locator('#current').textContent()).not.toContain('Ready');
+      await markdown.click();
+      await save.click();
+      await generated.click();
+      await expect.poll(() => page.locator('#code-wait').textContent()).toContain('need 3 bindings');
+      expect(await start.isDisabled()).toBe(true);
+      await markdown.click();
+      await editor.fill(edited.replace('the button', 'Confirm'));
+      await save.click();
+      await expect.poll(() => start.isEnabled()).toBe(true);
+      await generated.click();
+      await expect.poll(() => page.locator('#code-plan').textContent()).toContain('Click Confirm');
+      expect(await page.locator('#status').textContent()).toBe('Ready');
+      await start.click();
+      await expect.poll(() => page.locator('#status').textContent(), { timeout: 10000 }).toBe('passed');
+      expect(await page.locator('#plan .step.passed').count()).toBe(3);
+      expect(await page.locator('#plan').textContent()).toContain('Clicked Confirm');
+    } finally {
+      pending.resolve();
+      await watch.close();
+    }
+  } finally {
+    vi.unstubAllEnvs();
     await browser.close();
     await rm(root, { recursive: true, force: true });
   }

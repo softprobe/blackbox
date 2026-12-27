@@ -64,17 +64,26 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
   const watch = new Watch(path.join(root, flow), spec.frontmatter.name!, workspace.config.ai);
   watch.setRedactor(redactor(workspace));
   const waiting = 'Waiting for a validated plan for this Markdown.';
-  watch.waiting(waiting, spec.items);
+  watch.waiting('waiting', waiting, spec.items);
   if (reviewed) watch.review(reviewed.plan, reviewed.files);
 
-  async function loadPlan(file: string) {
-    if (watch.active) throw new FlowError('RUN_ACTIVE', 'Wait for this run to finish before replacing its plan.');
-    if (reviewed) watch.waiting('Validating the plan…');
-    reviewed = undefined;
+  async function validate(file: string) {
     const ws = await loadWorkspace(root);
     watch.setRedactor(redactor(ws));
     reviewed = await load(ws, file, flow);
     watch.review(reviewed.plan, reviewed.files);
+  }
+
+  async function loadPlan(file: string) {
+    if (watch.active) throw new FlowError('RUN_ACTIVE', 'Wait for this run to finish before replacing its plan.');
+    reviewed = undefined;
+    watch.waiting('preparing', 'Validating the plan…');
+    try {
+      await validate(file);
+    } catch (error) {
+      watch.waiting('failed', error instanceof Error ? error.message : String(error));
+      throw error;
+    }
   }
 
   watch.setPlanSave(async (content) => {
@@ -82,8 +91,9 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
     const ws = await loadWorkspace(root);
     watch.setRedactor(redactor(ws));
     const { items } = agentSpec(ws, flow);
-    watch.waiting(options.onSave ? 'Preparing the plan…' : waiting, items);
-    const file = await options.onSave?.({
+    if (!options.onSave) return watch.waiting('waiting', waiting, items);
+    watch.waiting('preparing', 'Preparing your test plan…', items);
+    const file = await options.onSave({
       root,
       flow,
       content,
@@ -91,7 +101,8 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
       log: (text) => watch.log(text),
       action: (detail, id) => watch.action(detail, id),
     });
-    if (file) await loadPlan(file);
+    if (file) await validate(file);
+    else if (!reviewed) watch.waiting('waiting', waiting, items);
   });
 
   watch.setRerun(async () => {
@@ -105,7 +116,7 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
         throw new FlowError('STALE_PLAN', 'The plan changed after review.');
     } catch (error) {
       reviewed = undefined;
-      watch.waiting('Plan out of date. Regenerate and review the plan before starting.');
+      watch.waiting('failed', 'Plan out of date. Regenerate and review the plan before starting.');
       watch.log(error instanceof Error ? error.message : String(error));
       return;
     }

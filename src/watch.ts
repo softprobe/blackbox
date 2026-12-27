@@ -73,6 +73,7 @@ export class Watch {
     logs: string[];
     report?: string;
     generated?: string | null;
+    planning?: 'waiting' | 'preparing' | 'failed';
     evidenceFile?: string;
   } = { status: 'starting', current: '', items: [], plan: [], ready: false, message: '', logs: [] };
   private readonly server = createServer((req, res) => {
@@ -102,7 +103,7 @@ export class Watch {
   private json(value: unknown) {
     return JSON.stringify(value, (_, v) => (typeof v === 'string' ? this.redact(v) : v));
   }
-  waiting(message: string, items: PlanInput[] = []) {
+  waiting(planning: 'waiting' | 'preparing' | 'failed', message: string, items: PlanInput[] = []) {
     this.code = undefined;
     this.startRequested = false;
     this.paused = this.pauseRequested = false;
@@ -115,8 +116,9 @@ export class Watch {
       items: [],
       plan: [],
       ready: false,
-      message,
-      logs: [],
+      planning,
+      message: this.redact(message),
+      logs: planning === 'failed' ? [...this.state.logs, this.redact(message)] : [],
       generated: null,
     };
     this.plan(items, false);
@@ -124,6 +126,7 @@ export class Watch {
   review(plan: AgentPlan, files: SourceFile[]) {
     this.code = this.json({ plan, files });
     this.state.generated = hash(JSON.stringify(plan));
+    this.state.planning = undefined;
     this.state.message = 'Review the generated code, then start the test.';
     this.plan(plan.items.map(({ id, text, section, kind }) => ({ id, text, section, kind })));
   }
@@ -463,13 +466,23 @@ Recent failure: ${JSON.stringify(recent)}`,
           res.end('Remove declared secret values in your local editor before saving.');
           return;
         }
-        if (this.savePlan) this.waiting('Saving Markdown…');
-        await writeFile(this.source, cmd.content);
+        if (this.savePlan) this.waiting('preparing', 'Saving Markdown…');
+        try {
+          await writeFile(this.source, cmd.content);
+        } catch {
+          const message = 'Could not save Markdown. Check file permissions and save again.';
+          if (this.savePlan) this.waiting('failed', message);
+          res.writeHead(500);
+          res.end(message);
+          return;
+        }
         if (this.savePlan) {
           try {
             await this.savePlan(cmd.content);
           } catch (error) {
-            this.waiting(this.redact(error instanceof Error ? error.message : String(error)));
+            // The write succeeded. Return its revision so another save can retry planning.
+            const reason = error instanceof Error ? error.message : String(error);
+            this.waiting('failed', 'Markdown saved. Could not prepare the plan. ' + reason);
           }
         } else {
           this.state.message = 'Markdown saved. Changes apply on the next run.';
