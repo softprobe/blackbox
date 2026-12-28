@@ -56,12 +56,15 @@
       .step-copy{min-width:0}
       .step-label{display:block;font-size:10px;font-weight:750;letter-spacing:.08em;text-transform:uppercase;color:#9aa69c;margin:1px 0 5px}
       .step-text{display:block;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
-      .step-detail{display:block;color:#647568;margin-top:5px;font-size:11px;line-height:1.5}
+      .step-detail{display:block;color:#647568;margin-top:5px;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
+      .step-evidence{margin:0 12px 7px 42px;color:#356d48;font-size:11px}
+      .step-evidence summary{font-weight:650;cursor:pointer}
+      .step-evidence pre{white-space:pre-wrap}
       .passed .step-detail,.passed .step-label{color:#356d48}
       .failed .step-detail,.failed .step-label{color:#a14337}
       .running .step-label{color:#315f84}
       .actions{margin:0 12px 7px 42px;color:#829085;font-size:11px;line-height:1.5}
-      .actions li{padding:3px 0}
+      .actions li{padding:3px 0;overflow-wrap:anywhere}
       .empty-plan{padding:24px 12px;color:#8b978c;font-size:12px;line-height:1.5}
       .plan-footer{border-top:1px solid #edf0eb;padding:14px 20px}
       .text-button{background:none;border:0;color:#47745b;font-size:12px;font-weight:700;padding:4px 0}
@@ -458,6 +461,7 @@
         $("#progress").style.width = percent + "%";
         $(".progress").setAttribute("aria-valuenow", String(percent));
         $("#empty-plan").hidden = roots.length > 0;
+        const expanded = new Set(Array.from($("#plan").querySelectorAll("details[open]"), e => e.dataset.step));
         const renderStep = (item, index) => {
           const li = document.createElement("li");
           const button = document.createElement("button");
@@ -487,11 +491,19 @@
           text.className = "step-text";
           text.textContent = item.text;
           copy.append(label, text);
+          li.append(button);
           if (item.detail) {
-            const detail = document.createElement("span");
-            detail.className = "step-detail";
-            detail.textContent = item.detail;
-            copy.append(detail);
+            let structured;
+            if (item.status === "passed" && (item.detail.startsWith("{") || item.detail.startsWith("["))) {
+              try { structured = JSON.stringify(JSON.parse(item.detail), null, 2); } catch {}
+            }
+            if (structured) {
+              const evidence = element("details", "", "step-evidence");
+              evidence.dataset.step = item.id;
+              evidence.open = expanded.has(item.id);
+              evidence.append(element("summary", "Evidence"), element("pre", structured, "step-detail"));
+              li.append(evidence);
+            } else copy.append(element("span", item.detail, "step-detail"));
           }
           button.append(dot, copy);
           button.onclick = () => {
@@ -503,7 +515,6 @@
               .forEach((el) => el.classList.remove("selected"));
             button.classList.add("selected");
           };
-          li.append(button);
           if (item.actions.length) {
             const list = document.createElement("ul");
             list.className = "actions";

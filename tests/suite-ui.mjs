@@ -26,7 +26,7 @@ const source = `
   import assert from 'node:assert/strict'
   export async function open({ page, baseURL, flow }) {
     await page.goto(baseURL + '/' + flow)
-    return await page.title()
+    return JSON.stringify({title: await page.title(), reference: 'A'.repeat(512)})
   }
   export async function confirm({ page }) {
     const status = await page.getByRole('heading').innerText()
@@ -145,6 +145,10 @@ try {
   await choose(checkout);
   await click('run-case');
   await finish('Case passed');
+  const payload = page.locator('#plan details');
+  await payload.locator('summary').click();
+  await payload.getByText('A'.repeat(512)).waitFor();
+  assert.ok(await page.locator('.plan-body').evaluate(el=>el.scrollWidth <= el.clientWidth));
   await click('run-all');
   await finish('Suite failed');
   assert.deepEqual(visited,[test,checkout,checkout,test,checkout,another].map(f=>'/' + files + f));

@@ -143,7 +143,8 @@ from a coding agent, then reload the case. The built-in compiler and locks
 are available separately. Choose **Run case**, the play button on a folder,
 or **Run all**. Check the listed paths before trusting generated code. A run
 uses saved cases, including cases hidden by search. Inspect each result
-in the sidebar. See [the file layout](SUITES.md).
+in the sidebar. Expand **Evidence** under a completed step to review its
+structured output. See [the file layout](SUITES.md).
 
 ## Review generated code and run a plan in Watch
 
