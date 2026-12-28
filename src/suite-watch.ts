@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
 import type { MaestroOptions } from './agent-maestro.js';
-import { agentSpec, digest, redactor, relative, type SourceFile, validatePlan } from './agent-plan.js';
+import { agentSpec, digest, redactor, relative, reviewedSpec, type SourceFile, validatePlan } from './agent-plan.js';
 import type { WebHost } from './agent-run.js';
 import { verifiedPlans } from './agent-verify.js';
 import { executeReviewed } from './agent-watch.js';
 import { FlowError, type Workspace } from './model.js';
-import { requireOutcomeReview } from './outcome-review.js';
+import { proposeChecks, requireOutcomeReview, reviewOutcomes } from './outcome-review.js';
 import type { OutcomeOptions } from './outcomes.js';
 import {
   createCase,
@@ -15,12 +15,12 @@ import {
   forkCase,
   listCases,
   publishPlan,
-  type SuiteAuthor,
   type SuiteDriver,
   saveCase,
   suiteDrivers,
   suitePlan,
 } from './suite.js';
+import type { WatchAuthor } from './suite-authors.js';
 import { Watch } from './watch.js';
 import { loadWorkspace } from './workspace.js';
 
@@ -32,7 +32,7 @@ export type SuiteWatchOptions = MaestroOptions &
     withWeb?: WebHost;
     driver?: SuiteDriver;
     author?: string;
-    authors?: Record<string, SuiteAuthor>;
+    authors?: Record<string, WatchAuthor>;
   };
 
 const flow = z.string().min(1);
@@ -47,6 +47,8 @@ const commands = z.discriminatedUnion('type', [
   z.object({ type: z.literal('fork'), flow, to: flow, revision }),
   z.object({ type: z.literal('configure'), driver: z.string(), author: z.string(), snapshot }),
   z.object({ type: z.literal('save'), flow, content, revision, snapshot, approval }),
+  z.object({ type: z.literal('propose'), flow, snapshot }),
+  z.object({ type: z.literal('review'), flow, snapshot, approval }),
   z.object({ type: z.literal('generate'), flow, snapshot, approval }),
   z.object({ type: z.literal('run'), flows: z.array(flow).nonempty(), snapshot }),
 ]);
@@ -60,7 +62,7 @@ type Case = ReturnType<typeof listCases>[number] & {
   evidenceFile?: string;
   report?: string;
 };
-type Batch = { flows: string[]; status: 'running' | 'passed' | 'failed' | 'stopped' };
+type Batch = { flows: string[]; status: 'running' | 'passed' | 'failed' | 'inconclusive' | 'stopped' };
 type View = ReturnType<Watch['caseResult']>;
 type Command = z.infer<typeof commands>;
 
@@ -79,8 +81,12 @@ async function inspect(ws: Workspace, id: string, driver: SuiteDriver, options: 
   const file = driver === 'native' ? undefined : suitePlan(ws, id, driver);
   const spec = agentSpec(ws, id);
   const inputs = inputsFor(ws, driver, spec);
+  let proof: 'pending' | 'approved' | 'stale' | undefined;
+  const plain = !spec.items.some((item) => item.assertion);
   try {
-    if (driver === 'native' && spec.items.some((item) => item.assertion))
+    const saved = await reviewOutcomes(ws, id);
+    if (saved.proof) proof = saved.staleProof ? 'stale' : saved.required ? 'pending' : 'approved';
+    if (driver === 'native' && (!plain || proof))
       throw new Error('Use Playwright or e2e for independent outcome checks.');
     if (driver === 'native') await requireOutcomeReview(ws, id);
     const plan = file ? await validatePlan(ws, file, files) : undefined;
@@ -90,13 +96,13 @@ async function inspect(ws: Workspace, id: string, driver: SuiteDriver, options: 
     const host = driver === 'maestro' ? 'withMaestro' : 'withWeb';
     const error =
       plan?.injection && !options[host] ? 'A paired injection plan requires a ' + host + ' host.' : undefined;
-    return { file, inputs, plan, files, hash, error };
+    return { file, inputs, plan, files, hash, error, proof, plain };
   } catch (error) {
     const reason =
       (error as NodeJS.ErrnoException).code === 'ENOENT'
         ? 'Missing plan or source. Generate or import a plan for this driver.'
         : describe(error);
-    return { file, inputs, plan: undefined, files: [], hash: undefined, error: reason };
+    return { file, inputs, plan: undefined, files: [], hash: undefined, error: reason, proof, plain };
   }
 }
 
@@ -108,7 +114,7 @@ function summarize(item: Case, result: View) {
 }
 
 export class SuiteSession {
-  private readonly authors: Map<string, SuiteAuthor>;
+  private readonly authors: Map<string, WatchAuthor>;
   private reviewed = new Map<string, Review>();
   private readonly history = new Map<string, { inputs: string; hash?: string; error?: string; result?: View }>();
   private readonly verified = new Set<string>();
@@ -148,6 +154,13 @@ export class SuiteSession {
       author: this.author,
       drivers: suiteDrivers,
       authors: [...this.authors.keys()].map((id) => ({ id, label: id })),
+      canPropose:
+        this.selected &&
+        this.reviewed.get(this.selected)?.plain &&
+        this.driver !== 'native' &&
+        this.driver !== 'maestro' &&
+        !!this.authors.get(this.author)?.propose,
+      proof: this.selected && this.reviewed.get(this.selected)?.proof,
       canGenerate: this.driver !== 'native' && this.authors.has(this.author),
       run: this.batch,
     };
@@ -273,7 +286,31 @@ export class SuiteSession {
       selected = cmd.flow;
     } else {
       if (selected !== cmd.flow) throw new Error('The selected case changed.');
-      if (cmd.type === 'save') {
+      if (cmd.type === 'review' || cmd.type === 'propose') {
+        const spec = agentSpec(ws, cmd.flow);
+        const selected = this.reviewed.get(cmd.flow);
+        if (inputsFor(ws, this.driver, spec) !== selected?.inputs)
+          throw new Error('The case or context changed. Reopen the case before reviewing.');
+        if (cmd.type === 'propose') {
+          const propose = this.authors.get(this.author)?.propose;
+          if (!propose || !this.state.canPropose)
+            throw new Error('Choose a web driver and an author that supports proposals.');
+          const redact = redactor(ws);
+          if (
+            [spec.source, ...spec.contexts.map((c) => c.source), ...spec.skills.map((c) => c.source)].some(
+              (text) => redact(text) !== text,
+            )
+          )
+            throw new Error('Remove declared secret values before proposing checks.');
+          const proof = await propose(spec);
+          const current = await loadWorkspace(ws.root);
+          if (inputsFor(current, this.driver, agentSpec(current, cmd.flow)) !== selected.inputs)
+            throw new Error('The case or context changed during proposal. Reopen the case.');
+          await proposeChecks(current, cmd.flow, proof);
+          await this.refresh(current, cmd.flow);
+        }
+        await this.watch.outcomes.review(ws, cmd.flow, cmd.type === 'review' ? cmd.approval : undefined);
+      } else if (cmd.type === 'save') {
         const current = agentSpec(ws, cmd.flow).source;
         if (digest(current) !== cmd.revision)
           throw new Error('File changed since it was opened. Reload before saving.');
@@ -322,12 +359,13 @@ export class SuiteSession {
       approval,
     });
     await confirm?.();
-    this.watch.waiting('preparing', 'Generating a plan…', spec.items);
-    const input: Parameters<SuiteAuthor>[0] = {
+    const { items } = await reviewedSpec(ws, id);
+    this.watch.waiting('preparing', 'Generating a plan…', items);
+    const input: Parameters<WatchAuthor>[0] = {
       root: ws.root,
       flow: id,
       content: spec.source,
-      items: spec.items,
+      items,
       driver: this.driver,
       contract: driverContract(this.driver),
       action: (detail, item) => this.watch.action(detail, item),
@@ -391,7 +429,8 @@ export class SuiteSession {
           );
         }
       } catch (error) {
-        this.watch.fail(error);
+        if (bound.proof) this.watch.inconclusive(describe(error));
+        else this.watch.fail(error);
       }
       if (this.watch.signal.aborted) this.watch.done('stopped');
       const result = this.watch.caseResult();
@@ -400,9 +439,11 @@ export class SuiteSession {
     }
     batch.status = this.watch.signal.aborted
       ? 'stopped'
-      : queue.every((c) => c.status === 'passed')
-        ? 'passed'
-        : 'failed';
+      : queue.some((c) => c.status === 'failed')
+        ? 'failed'
+        : queue.every((c) => c.status === 'passed')
+          ? 'passed'
+          : 'inconclusive';
     return {};
   }
 }

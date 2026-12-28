@@ -131,3 +131,41 @@ it('stops rejected provider attempts immediately and never falls back to Codex',
   );
   expect((await readdir(root)).sort()).toEqual(['bin', 'uwright']);
 });
+
+it('proposes exact browser evidence without executing code or approving checks', async () => {
+  const { agentSpec } = await import('../src/agent-plan.js');
+  const spec = agentSpec(await loadWorkspace(root), flow);
+  const reply = JSON.stringify({
+    problem: '',
+    checks: [{ outcome: 1, afterStep: 1, visible: 'Payment complete', selector: 'h1' }],
+  });
+  for (const name of ['codex', 'claude']) {
+    await install(
+      name,
+      [
+        "const assert=require('node:assert/strict');",
+        "const text=require('node:fs').readFileSync(0,'utf8');",
+        'assert.match(text,/Never claim success or approval/);',
+        'assert.match(text,/payment status/);',
+        'assert(!process.env.PRIVATE_DATA);',
+        'const result=' + reply + ';',
+        "console.log(JSON.stringify(process.argv.includes('exec') ? result : {type:'result', structured_output:result}));",
+      ].join('\n'),
+    );
+  }
+  for (const client of Object.values(clients)) {
+    const proof = await client.propose!(spec);
+    expect(proof.checks).toEqual([
+      {
+        id: 'visible-1',
+        outcomes: [1],
+        afterStep: 1,
+        description: expect.stringContaining('Payment complete'),
+        assertion: { visible: 'Payment complete', selector: 'h1' },
+      },
+    ]);
+  }
+  await install('codex', "console.log(JSON.stringify({checks:[],problem:'Needs payment records'}))");
+  await expect(clients.Codex!.propose!(spec)).rejects.toThrow('Needs payment records');
+  expect((await readdir(root)).sort()).toEqual(['bin', 'uwright']);
+});

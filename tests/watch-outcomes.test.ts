@@ -167,3 +167,109 @@ it('keeps a named verifier failure readable alongside its exact source', async (
     'Expected one receipt. Observed no transactions.',
   );
 }, 45000);
+
+it('reviews plain-language checks, retains findings and distinguishes missing evidence from a mismatch', async () => {
+  const root = await workspace();
+  const plain =
+    '---\nname: Confirm a payment\n---\n## Setup\n- I have a pending order.\n## Steps\n1. Pay by card.\n## Expected Outcome\n- I see an approval.\n- The order records one payment.\n';
+  await writeFile(path.join(root, flow), plain);
+  const verifierHash = 'a'.repeat(64);
+  let available = true;
+  let calls = 0;
+  const author = Object.assign(
+    createSuiteAuthor(({ spec }) => {
+      calls++;
+      return {
+        driver: 'playwright',
+        source: 'export async function act({page}){await page.setContent("<h1>Approved</h1>");return "OK"}',
+        bindings: spec.items.map(({ id }) => ({ id, use: 'act' })),
+      };
+    }),
+    {
+      propose: () => ({
+        verifierHash,
+        checks: [
+          {
+            id: 'heading',
+            outcomes: [1],
+            description: 'Read the confirmation heading.',
+            assertion: { visible: 'Approved', selector: 'h1' },
+          },
+          {
+            id: 'payment',
+            outcomes: [2],
+            description: 'Count the matching transactions.',
+            assertion: { check: 'ledger', args: { count: 1 } },
+          },
+        ],
+      }),
+    },
+  );
+  const session = await watchSuite({
+    root,
+    driver: 'playwright',
+    authors: { example: author },
+    verifierHash,
+    checks: {
+      ledger: () =>
+        available
+          ? { observed: 'One successful payment.', findings: ['The confirmation omits a reference.'] }
+          : { inconclusive: 'Missing ledger snapshot.' },
+    },
+  });
+  onTestFinished(() => session.close());
+  const browser = await chromium.launch();
+  onTestFinished(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6500);
+  const byId = (id: string) => page.locator('#' + id);
+  const click = (id: string) => byId(id).click();
+  await page.goto(session.url);
+  await byId('source:not([readonly])').waitFor();
+  expect(await byId('source').inputValue()).toBe(plain);
+  await click('propose');
+  await byId('outcome-review').waitFor();
+  expect(await byId('outcome-criteria').innerText()).toContain('Count the matching transactions.');
+  await click('outcome-edit');
+  expect(await byId('generate').isDisabled()).toBe(true);
+  expect((await reviewOutcomes(await loadWorkspace(root), flow)).required).toBe(true);
+  await click('checks');
+  await click('outcome-approve');
+  await byId('generate:enabled').waitFor();
+  expect(calls).toBe(0);
+  await click('generate');
+  await byId('run-case:enabled').waitFor();
+  expect(await byId('plan').innerText()).toContain('I see an approval.');
+  const how = byId('plan').locator('details.proof').first();
+  await how.locator('summary').click();
+  expect(await how.innerText()).toContain('Read the confirmation heading.');
+  const run = async (status: string) => {
+    await click('run-case');
+    await click('dialog-action');
+    await byId('suite-progress')
+      .filter({ hasText: 'Case ' + status })
+      .waitFor({ timeout: 26000 });
+  };
+  await run('passed');
+  expect(await byId('findings').innerText()).toContain('omits a reference');
+  expect(await byId('plan').locator('.step.passed .finding').count()).toBe(1);
+  available = false;
+  await run('inconclusive');
+  expect(await byId('outcome-failure').textContent()).toContain('Missing ledger snapshot.');
+  expect(await byId('findings').isVisible()).toBe(false);
+  expect(await byId('plan').locator('.step.inconclusive').count()).toBe(1);
+  await click('edit');
+  const changed = plain.replace('pending order', 'cancelled order');
+  await byId('source').fill(changed);
+  await click('save');
+  await byId('status').filter({ hasText: 'Checks outdated' }).waitFor();
+  expect(await readFile(path.join(root, flow), 'utf8')).toBe(changed);
+  await click('checks');
+  await byId('outcome-review').waitFor();
+  expect(await byId('outcome-approve').isHidden()).toBe(true);
+  const diff = await byId('outcome-criteria').innerText();
+  expect(diff).toContain('pending order');
+  expect(diff).toContain('cancelled order');
+  await click('outcome-edit');
+  expect(calls).toBe(1);
+}, 60000);

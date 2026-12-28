@@ -48,7 +48,8 @@
   .case[data-dirty] b:after{content:" •";color:#a66913}
   #suite-progress{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;background:#e5efe6;color:#285b47;border-radius:8px;padding:10px 14px;margin:0 0 16px;font-size:13px}
   #suite-progress[data-status="failed"]{background:#faeae6;color:#973a2e}
-  #suite-progress[data-status="stopped"]{background:#fbf2df;color:#80522c}
+  .case[data-status="inconclusive"] .case-icon{border-color:#b97916;background:#fff5df;color:#84500b}
+  #suite-progress[data-status="inconclusive"],#suite-progress[data-status="stopped"]{background:#fbf2df;color:#80522c}
   #suite-progress progress{flex:1 1 15%;height:6px;accent-color:var(--green)}
   #suite-progress button{color:inherit;background:none;padding:3px 0;border:0;font:inherit;text-decoration:underline;cursor:pointer;margin-left:auto}
   .suite .editor-actions{flex-wrap:wrap}
@@ -276,6 +277,12 @@
       driver.value = state.driver;
       author.value = state.author;
     };
+    $("#checks").onclick = () => command({type:"review", flow:state.selected, snapshot:state.snapshot});
+    $("#propose").onclick = async () => {
+      $("#propose").textContent = "Proposing checks…";
+      try { await command({type:"propose", flow:state.selected, snapshot:state.snapshot}); }
+      finally { $("#propose").textContent = "Propose checks"; }
+    };
     $("#generate").onclick = async () => {
       const flow = state.selected;
       const ok = await command({type:"generate", flow, snapshot:state.snapshot});
@@ -413,7 +420,12 @@
       const dirty = drafts.has(state.selected);
       $("#case-new").disabled = $("#first-case").disabled = $("#dialog-action").disabled = busy;
       $("#fork").disabled = busy || dirty;
-      $("#generate").disabled = busy || dirty || !state.canGenerate;
+      $("#generate").disabled = busy || dirty || !state.canGenerate || ["pending", "stale"].includes(state.proof);
+      $("#checks").hidden = !state.proof;
+      $("#checks").disabled = busy || dirty;
+      $("#checks").textContent = state.proof === "approved" ? "View checks" : "Review checks";
+      $("#propose").hidden = !state.canPropose || state.running;
+      $("#propose").disabled = busy || dirty;
       $("#run-all").disabled = busy || !state.cases.length;
       $("#run-case").disabled = busy || dirty || !!currentCase?.problem;
       driver.disabled = busy;
@@ -453,9 +465,9 @@
       const detail = ["passed","failed","inconclusive","stopped","skipped"]
         .filter(status=>count(status)).map(status=>count(status)+" "+status).join(" · ");
       progress.append(element("span",detail));
-      const first = run.flows.find(f=>statuses.get(f)==="failed");
+      const first = run.flows.find(f=>statuses.get(f)==="failed") || run.flows.find(f=>statuses.get(f)==="inconclusive");
       if (first && first !== state.selected) {
-        const view = element("button",count("failed") === 1 ? "View failure" : "View first failure");
+        const view = element("button",!count("failed") ? "View incomplete case" : count("failed") === 1 ? "View failure" : "View first failure");
         view.disabled = state.busy;
         view.onclick = async () => {
           revealFailure = first;
@@ -488,6 +500,13 @@
         $("#case-problem").textContent = !state.running && currentCase.problem ?
           currentCase.problem + (currentCase.files?.length ? "" : state.canGenerate ? " Select Generate to prepare a new plan." :
             (currentCase.plan ? " Review or add a plan at " + currentCase.plan + ", then select this case again." : "")) : "";
+        if (!state.running && state.proof === "pending") {
+          $("#case-problem").textContent = "Review the proposed checks before generating or running this case.";
+          $("#status").textContent = "Needs review";
+        } else if (!state.running && state.proof === "stale") {
+          $("#case-problem").textContent = "The Markdown changed. Propose new checks for this draft before generating.";
+          $("#status").textContent = "Checks outdated";
+        }
         $("#edit-hint").textContent = native ? "Uwright uses the built-in compiler and locks when you run this case." :
           "Saving updates the file. Review the implementation before running.";
       } else $("#case-problem").textContent = "";

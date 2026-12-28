@@ -95,7 +95,6 @@ try {
   await create('first-case', 'payments/complete');
   await page.locator('#source').fill(body('Check the payment status'));
   await click('save');
-  await click('outcome-approve');
   await caseRow(test).getByText('Check the payment status').waitFor();
   await create('fork', checkout);
   assert.equal(await read(checkout), await read(test));
@@ -132,12 +131,13 @@ try {
   assert.deepEqual(calls,[['first','playwright']]);
   await choose(test);
   await click('generate');
+  await click('outcome-approve');
   await page.locator('#run-case:enabled').waitFor();
   await create('case-new',another);
   await page.locator('#source').fill(body('Search available flights'));
   await click('save');
-  await click('outcome-approve');
   await click('generate');
+  await click('outcome-approve');
   await page.locator('#run-case:enabled').waitFor();
   // Keep the failure outside the visible part of the list, collapsed and filtered out.
   await mkdir(path.join(root,files,'archive'));

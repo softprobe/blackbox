@@ -1,10 +1,20 @@
 import path from 'node:path';
 import type { SaveInput } from './agent-author.js';
 import type { MaestroOptions } from './agent-maestro.js';
-import { type AgentPlan, agentSpec, digest, redactor, relative, type SourceFile, validatePlan } from './agent-plan.js';
+import {
+  type AgentPlan,
+  agentSpec,
+  digest,
+  redactor,
+  relative,
+  reviewedSpec,
+  type SourceFile,
+  validatePlan,
+} from './agent-plan.js';
 import { runFresh, type WebHost } from './agent-run.js';
 import { verifiedPlans } from './agent-verify.js';
 import { FlowError, type Workspace } from './model.js';
+import { reviewOutcomes } from './outcome-review.js';
 import type { OutcomeOptions } from './outcomes.js';
 import { Watch } from './watch.js';
 import { loadWorkspace } from './workspace.js';
@@ -35,6 +45,7 @@ export async function executeReviewed(
   const result = await runFresh(ws, plan, watch, options);
   watch.evidence(result.evidenceFile);
   if (watch.signal.aborted) watch.done('stopped');
+  else if (result.inconclusive) watch.inconclusive(result.error || 'Insufficient evidence.');
   else if (!result.passed) watch.fail(new Error(result.error));
   else watch.done('passed');
 }
@@ -63,6 +74,7 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
   const waiting = 'Waiting for a validated plan for this Markdown.';
   watch.waiting('waiting', waiting, spec.items);
   if (reviewed) watch.review(reviewed.plan, reviewed.files);
+  else if ((await reviewOutcomes(workspace, flow)).proof) watch.showChecks();
 
   const refresh = async () => {
     const ws = await loadWorkspace(root);
@@ -95,14 +107,24 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
 
   watch.setPlanSave(async (content) => {
     reviewed = undefined;
-    const { items } = await refresh();
-    if (!options.onSave) return watch.waiting('waiting', waiting, items);
+    const { ws, items } = await refresh();
+    const review = await reviewOutcomes(ws, flow);
+    if (review.proof && (review.required || review.staleProof)) {
+      watch.waiting('waiting', review.reason ?? 'Review the checks before generating.', items);
+      watch.showChecks();
+      return;
+    }
+    if (!options.onSave) {
+      watch.waiting('waiting', waiting, items);
+      if (review.proof) watch.showChecks();
+      return;
+    }
     watch.waiting('preparing', 'Preparing your test plan…', items);
     const input: SaveInput = {
       root,
       flow,
       content,
-      items,
+      items: review.proof ? (await reviewedSpec(ws, flow)).items : items,
       log: (text) => watch.log(text),
       action: (detail, id) => watch.action(detail, id),
     };

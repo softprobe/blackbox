@@ -15,6 +15,9 @@ uwright/
       success.flow.md
     search/
       success.flow.md
+  reviews/
+    checkout/
+      retry.json
   plans/
     checkout/
       retry/
@@ -40,40 +43,54 @@ Use [a captured Blackbox session](SESSION.md) to propose a new case from approve
 
 ## Review changes to success criteria
 
-Write an observable result for each expected outcome. For a browser case,
-put the independent check at the end of the same Markdown list item.
+Write the scenario in ordinary Markdown. Describe the starting conditions,
+the actions and what a person should observe.
 
 ```md
+## Setup
+- I have a pending order.
+
+## Steps
+1. Pay by card.
+
 ## Expected Outcome
-- The payment confirmation is visible. `{"selector":"#receipt","visible":"Payment confirmed"}`
+- I see a payment confirmation.
+- The order records exactly one successful payment.
 ```
 
-Keep the visible label and selector specific to your application. Uwright
-compares the actual result with the Markdown check. A handler returning
-“passed” cannot satisfy this check on a different screen. In **Live view**,
-inspect the failed check and compare **Expected** with **Observed**.
-An outcome without an independent check is labeled as such. Approving its
-wording does not turn it into an independent assertion.
+**Save Markdown** stores the draft. Ask your coding agent to propose how
+to check each outcome. For example, inspect the confirmation heading
+and compare the original order's payment records before and after
+checkout. The agent can [propose checks](AGENT.md) through the CLI or SDK.
+With Codex or Claude Code connected, choose **Propose checks** to draft
+visible label checks for Playwright or e2e. For custom hosts, attach a
+`propose(spec)` callback to your suite author. Return the same check
+proposal accepted by `proposeChecks`. Select the case again after an
+external change.
 
-Editing steps alone leaves the success criteria intact. If an edit changes
-the wording, order, number or checks of the expected outcomes, **Save
-Markdown** opens a comparison of the saved and proposed criteria. **Keep
-editing** preserves your draft. **Discard edits** reloads the saved file.
-**Approve and save** accepts the exact changes shown. A concurrent edit or
-a different selection requires a fresh review. In suite mode save and
-generation are separate. In a single-case viewer with an author attached,
-approval can also start generation and configured verification.
+In **Test plan**, choose **Review checks**. Look for uncovered outcomes,
+changed conditions and removed checks. Expand the checks to inspect the
+actual values and observation points. **Approve checks** applies to the
+revision shown. A changed proposal or Markdown requires fresh review.
+Approval does not run code. Review the driver and injection code separately
+before starting a run.
 
-Before generating from previously unreviewed prose, explicitly review the
-outcomes. Keep the approval under `uwright/reviews/` with the case and
-review its diff with any changed Markdown. A generated implementation or
-repair has no authority to approve the change. Review the implementation
-separately and run it again to obtain fresh evidence.
+Keep the approved record under `uwright/reviews/` with the case. Protect
+review changes through your repository's review policy. Editing a case
+with an approved mapping saves a draft and leaves the old checks intact.
+Ask the agent for new checks before generating a new plan.
 
-A prose-only run can produce a candidate for review. Automatic repairs
-and the **Verified** badge require independent assertions for every outcome.
-For Maestro, review the native assertions and injection policy before retrying
-a failed generation or a failed run.
+In **Live view**, review the expected and observed results. A failed
+check means the observation contradicted the requirement. An inconclusive
+check means evidence was missing. Both prevent a verified pass. Findings
+describe additional observations outside the approved requirements.
+Review a finding before deciding whether to add a requirement.
+
+A case with driver assertions alone requires manual review before
+generation and cannot receive the **Verified** badge or automatic repairs.
+Use Playwright or e2e for independent web checks. The native compiler and
+Maestro cannot run browser observations. Existing inline assertions remain
+readable for migration. Avoid combining them with a separate check proposal.
 
 ### Review an external edit
 

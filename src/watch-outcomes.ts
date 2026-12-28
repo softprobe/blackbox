@@ -19,8 +19,9 @@ type Review = {
   before: string[];
   after: string[];
   reason?: string;
-  action: Request['action'];
-  approval: string;
+  action: Request['action'] | 'review';
+  proposal?: Awaited<ReturnType<typeof reviewOutcomes>>;
+  approval?: string;
 };
 
 export class ReviewRequired extends Error {
@@ -33,6 +34,31 @@ export class ReviewRequired extends Error {
 // the previous token, including when the draft or current file has changed.
 export class WatchOutcomes {
   private pending?: { id: string; key: string };
+
+  async review(ws: Workspace, flow: string, approval?: string) {
+    const pending = this.pending;
+    this.pending = undefined;
+    const proposal = await reviewOutcomes(ws, flow);
+    if (!proposal.proof) throw new Error('No check proposal. Ask your coding agent to propose checks first.');
+    const key = digest(JSON.stringify(['review', flow, proposal]));
+    const canApprove = proposal.required && !proposal.staleProof;
+    if (approval !== undefined) {
+      if (!canApprove || !pending || pending.id !== approval || pending.key !== key)
+        throw new Error('The proposal changed or expired. Review the latest checks before continuing.');
+      await approveOutcomes(ws, flow, proposal.revision);
+      return;
+    }
+    if (canApprove) this.pending = { id: randomUUID(), key };
+    throw new ReviewRequired({
+      flow,
+      action: 'review',
+      proposal,
+      before: proposal.before ?? [],
+      after: proposal.outcomes,
+      reason: proposal.reason,
+      approval: this.pending?.id,
+    });
+  }
 
   async check({ flow, current, content, action, approval, ws }: Request) {
     const pending = this.pending;
@@ -49,6 +75,14 @@ export class WatchOutcomes {
     const checks = validateOutcomes(after);
     const changed = JSON.stringify(before) !== JSON.stringify(after);
     const saved = ws && (await reviewOutcomes(ws, flow));
+    // Saving a draft never accepts an independent proposal. Its review has a separate command.
+    if (saved?.proof) {
+      if (approval !== undefined) throw new Error('Review the proposed checks separately.');
+      if (action === 'generate' && (saved.required || saved.staleProof))
+        throw new Error('Review the checks for this version before generating.');
+      return;
+    }
+    if (action === 'save' && ws && !approval && !saved?.before && !checks.some(Boolean)) return;
     const required = changed || saved?.changed || (action !== 'save' && saved?.required);
     const key = digest(JSON.stringify([flow, current, content, action, saved?.before]));
     if (approval !== undefined) {

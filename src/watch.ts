@@ -13,6 +13,7 @@ import { ReviewRequired, WatchOutcomes } from './watch-outcomes.js';
 import { loadWorkspace } from './workspace.js';
 
 const commandSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('review'), approval: z.string().optional() }),
   z.object({ type: z.literal('pause') }),
   z.object({ type: z.literal('resume') }),
   z.object({ type: z.literal('stop') }),
@@ -34,7 +35,12 @@ const commandSchema = z.discriminatedUnion('type', [
     approval: z.string().optional(),
   }),
 ]);
-type Item = { text: string; status: 'running' | 'passed' | 'failed'; detail?: string; outcome?: OutcomeResult };
+type Item = {
+  text: string;
+  status: 'running' | 'passed' | 'failed' | 'inconclusive';
+  detail?: string;
+  outcome?: OutcomeResult;
+};
 type StepKind = 'step' | 'action' | 'check' | 'skill';
 type PlannedItem = {
   id: string;
@@ -42,7 +48,10 @@ type PlannedItem = {
   text: string;
   section: string;
   kind: StepKind;
-  status: 'pending' | 'running' | 'passed' | 'failed' | 'skipped';
+  status: 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'inconclusive';
+  proof?: AgentPlan['items'][number]['proof'];
+  assertion?: AgentPlan['items'][number]['assertion'];
+  requirements?: string[];
   actions: string[];
   detail?: string;
   outcome?: OutcomeResult;
@@ -91,6 +100,7 @@ export class Watch {
     evidenceFile?: string;
     priorRevision?: boolean;
     driverOnly?: boolean;
+    checks?: boolean;
   } = { status: 'starting', current: '', items: [], plan: [], ready: false, message: '', logs: [] };
   private readonly server = createServer((req, res) => {
     void this.handle(req, res).catch(() => {
@@ -161,6 +171,10 @@ export class Watch {
     };
     this.plan(items, false);
   }
+  showChecks() {
+    this.state.checks = true;
+    this.emit();
+  }
   review(plan: AgentPlan, files: SourceFile[], verified = false) {
     this.code = this.json({ plan, files });
     this.state.generated = hash(JSON.stringify(plan));
@@ -171,7 +185,16 @@ export class Watch {
     this.state.message = this.state.verified
       ? 'Every item passed verification. Review the code before starting a new run.'
       : 'Review the generated code, then start the test.';
-    this.plan(plan.items.map(({ id, text, section, kind }) => ({ id, text, section, kind })));
+    this.state.checks = !!plan.reviewRevision;
+    this.plan(
+      plan.items.map(({ id, text, section, kind, proof, assertion }) => ({
+        id,
+        text,
+        section,
+        kind,
+        ...(proof ? { proof, assertion, requirements: proof.outcomes.map((n) => plan.outcomes![n - 1]!) } : {}),
+      })),
+    );
   }
   evidence(file: string) {
     this.state.evidenceFile = file;
@@ -277,7 +300,7 @@ export class Watch {
     this.state.items.push(item);
     const planned = this.state.plan.find((entry) => entry.id === id);
     if (planned && item.status !== 'running') {
-      planned.status = item.status;
+      planned.status = item.outcome?.status === 'inconclusive' ? 'inconclusive' : item.status;
       planned.detail = item.detail;
       planned.outcome = item.outcome;
     }
@@ -299,6 +322,11 @@ export class Watch {
     this.state.message = outcome ? `${outcome.summary} ${outcome.guidance}` : message;
     this.log(message);
     this.done(this.signal.aborted ? 'stopped' : outcome?.verdict === 'inconclusive' ? 'inconclusive' : 'failed');
+  }
+  inconclusive(reason: string) {
+    this.state.message = this.redact(reason);
+    this.log(reason);
+    this.done('inconclusive');
   }
   done(status: 'passed' | 'failed' | 'inconclusive' | 'stopped', report?: string) {
     this.state.status = status;
@@ -472,7 +500,20 @@ export class Watch {
         return;
       }
     }
-    if (cmd.type === 'pause') {
+    if (cmd.type === 'review') {
+      if (!this.scope || this.active || this.saving) return this.reject(res, new Error('Review is unavailable.'));
+      this.saving = true;
+      try {
+        const ws = await loadWorkspace(this.scope.root);
+        await this.outcomes.review(ws, this.scope.flow, cmd.approval);
+        this.waiting('waiting', 'Checks approved. Load a matching plan or save again to generate.');
+        this.showChecks();
+      } catch (error) {
+        return this.reject(res, error);
+      } finally {
+        this.saving = false;
+      }
+    } else if (cmd.type === 'pause') {
       this.pauseRequested = true;
       this.state.status = 'pause requested';
       this.emit();
@@ -517,6 +558,7 @@ export class Watch {
       this.state = {
         status: this.savePlan ? 'running' : 'starting',
         generated: this.state.generated,
+        checks: this.state.checks,
         driver: this.state.driver,
         driverOnly: this.state.driverOnly,
         current: '',
