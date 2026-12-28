@@ -165,10 +165,10 @@ export class Watch {
     this.code = this.json({ plan, files });
     this.state.generated = hash(JSON.stringify(plan));
     this.state.planning = undefined;
-    this.state.verified = verified;
     this.state.driver = plan.driver;
     this.state.driverOnly = plan.items.some((item) => item.kind === 'check' && !item.assertion);
-    this.state.message = verified
+    this.state.verified = verified && !this.state.driverOnly;
+    this.state.message = this.state.verified
       ? 'Every item passed verification. Review the code before starting a new run.'
       : 'Review the generated code, then start the test.';
     this.plan(plan.items.map(({ id, text, section, kind }) => ({ id, text, section, kind })));

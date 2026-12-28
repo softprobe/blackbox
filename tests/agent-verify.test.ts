@@ -13,7 +13,7 @@ import { approveFixture } from './approved-fixture.js';
 
 const flow = 'uwright/flows/garden.flow.md';
 const content =
-  '---\nname: Garden\nsecrets: [GARDEN_SECRET]\n---\n## Steps\n1. Water the garden.\n## Expected Outcome\n- The soil is wet.\n';
+  '---\nname: Garden\nsecrets: [GARDEN_SECRET]\n---\n## Steps\n1. Water the garden.\n## Expected Outcome\n- The soil is wet. \x60{"selector":"output","visible":"Wet"}\x60\n';
 const source = `
 import assert from 'node:assert/strict'
 export async function water({ page }, name) {
@@ -141,7 +141,12 @@ it('bounds calls, checks tool scope and refuses evidence for stale or incomplete
       return {
         passed: true,
         planHash: digest(JSON.stringify(plan)),
-        items: plan.items.map(({ id }) => ({ id, status: 'passed', evidence: 'Observed' })),
+        items: plan.items.map(({ id, assertion }) => ({
+          id,
+          status: 'passed',
+          evidence: 'Observed',
+          ...(assertion ? { outcome: { status: 'passed', expected: assertion, observed: 'Wet' } } : {}),
+        })),
       };
     },
   };

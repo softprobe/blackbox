@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createAgentPlanner, type SaveInput } from '../src/agent-author.js';
 import { agentSpec, digest, validatePlan } from '../src/agent-plan.js';
 import { runPlan } from '../src/agent-run.js';
-import { createVerifiedPlanner } from '../src/agent-verify.js';
+import { createVerifiedPlanner, verifiedPlans } from '../src/agent-verify.js';
 import { loadChecks } from '../src/outcome-host.js';
 import { approveOutcomes, reviewOutcomes } from '../src/outcome-review.js';
 import { validateOutcomes } from '../src/outcomes.js';
@@ -252,3 +252,72 @@ it('keeps skipped outcomes separate from a failed setup', async () => {
   const record = JSON.parse(await readFile(file(run.results[0]!.evidenceFile!), 'utf8'));
   expect(record.items.every((item: { status: string }) => item.status === 'skipped')).toBe(true);
 }, 30000);
+
+it.each([
+  'failed-action',
+  'unreviewed',
+  'missing',
+  'invented',
+])('never promotes a prose-only %s result or invites a changed handler body', async (mode) => {
+  const saved = await input('Payment is Approved.');
+  const ws = await loadWorkspace(root);
+  await approveOutcomes(ws, flow, (await reviewOutcomes(ws, flow)).revision);
+  const author = vi.fn();
+  const verify = vi.fn();
+  const planner = createVerifiedPlanner({ tools: { screen: 'Inspect' }, observe: () => ['Declined'], author, verify });
+  const unchangedBindings = draft(saved.items, '').bindings;
+  author.mockImplementation(({ spec, observations, previous }) => {
+    if (!observations.length) return { requests: [{ kind: 'screen', input: '' }] };
+    const proposal = draft(spec.items, '<h1>Declined</h1>');
+    expect(proposal.bindings).toEqual(unchangedBindings);
+    if (mode === 'failed-action' && !previous) {
+      proposal.source =
+        'export async function pay(){throw Error("selector changed")}\nexport async function accept({page}){if(await page.innerText("h1")!=="Approved")throw Error("wrong result");return "Approved"}\nexport function release(){return "released"}';
+    }
+    return proposal;
+  });
+  verify.mockImplementation(async ({ plan, planFile }) => {
+    const result = await runPlan(ws, plan, undefined, '', { planFile });
+    if (mode === 'missing') delete result.items[1].outcome;
+    if (mode === 'invented')
+      result.items[1].outcome = { status: 'passed', expected: { visible: 'Declined' }, observed: 'Declined' };
+    return result;
+  });
+  if (mode === 'failed-action')
+    await expect(planner(saved)).rejects.toThrow(
+      /Automatic repair requires independent outcome checks.*selector changed/,
+    );
+  else if (mode === 'invented') await expect(planner(saved)).rejects.toMatchObject({ code: 'INVALID_EVIDENCE' });
+  else {
+    const file = await planner(saved);
+    expect(file).toMatch(/\.plan\.json$/);
+    expect(saved.log).toHaveBeenCalledWith(expect.stringMatching(/passed without independent checks/));
+  }
+  expect(author).toHaveBeenCalledTimes(2);
+  expect(verify).toHaveBeenCalledOnce();
+  expect(verifiedPlans.has(saved)).toBe(false);
+}, 30000);
+
+it('rejects a positive label verdict that contradicts its own observed value', async () => {
+  const saved = await input(guard);
+  const planner = createVerifiedPlanner({
+    tools: { screen: 'Inspect' },
+    observe: () => ['Declined'],
+    author: ({ spec, observations }) =>
+      observations.length ? draft(spec.items, '<h1>Declined</h1>') : { requests: [{ kind: 'screen', input: '' }] },
+    async verify({ plan }) {
+      return {
+        planHash: digest(JSON.stringify(plan)),
+        passed: true,
+        items: plan.items.map(({ id, assertion }) => ({
+          id,
+          status: 'passed',
+          evidence: 'success',
+          ...(assertion ? { outcome: { status: 'passed', expected: assertion, observed: 'Declined' } } : {}),
+        })),
+      };
+    },
+  });
+  await expect(planner(saved)).rejects.toMatchObject({ code: 'INVALID_EVIDENCE' });
+  expect(verifiedPlans.has(saved)).toBe(false);
+});

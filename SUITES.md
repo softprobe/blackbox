@@ -70,6 +70,11 @@ review its diff with any changed Markdown. A generated implementation or
 repair has no authority to approve the change. Review the implementation
 separately and run it again to obtain fresh evidence.
 
+A prose-only run can produce a candidate for review. Automatic repairs
+and the **Verified** badge require independent assertions for every outcome.
+For Maestro, review the native assertions and injection policy before retrying
+a failed generation or a failed run.
+
 ### Review an external edit
 
 From the project root, inspect what changed. Compare `before` and `outcomes`

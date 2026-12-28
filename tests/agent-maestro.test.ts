@@ -72,7 +72,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-it('verifies and repairs native YAML, reviews the actual injection, then replays through the same host', async () => {
+it('requires manual correction after a native failure, then reviews and replays the same Maestro pair', async () => {
   const runs = new Set<string>();
   let closed = 0;
   const browser = await chromium.launch();
@@ -99,16 +99,14 @@ it('verifies and repairs native YAML, reviews the actual injection, then replays
       closed++;
     }
   };
+  let label = 'Old';
   const onSave = createVerifiedPlanner({
     tools: { controls: 'Read the controls' },
     observe: () => ['Start'],
     author: ({ spec, observations, previous }) => {
       if (!observations.length) return { requests: [{ kind: 'controls', input: '' }] };
-      if (previous) {
-        expect(previous.result.items[0]?.error).toContain('Old control absent');
-        expect(previous.draft).toMatchObject({ injection });
-      }
-      return draft(spec.items, previous ? 'Start' : 'Old');
+      expect(previous).toBeUndefined();
+      return draft(spec.items, label);
     },
     verify: ({ planFile }) => runMaestroPlan({ root, planFile, device, withMaestro }),
   });
@@ -117,7 +115,16 @@ it('verifies and repairs native YAML, reviews the actual injection, then replays
     await page.goto(watch.url);
     await page.getByRole('tab', { name: 'Markdown' }).click();
     await page.getByRole('button', { name: 'Save Markdown' }).click();
-    await expect.poll(() => page.locator('#status').textContent(), { timeout: 10000 }).toBe('Verified');
+    await expect.poll(() => page.locator('#status').textContent(), { timeout: 10000 }).toBe('Plan failed');
+    expect(await page.locator('#empty-plan').textContent()).toContain(
+      'Automatic repair requires independent outcome checks',
+    );
+    expect(await page.locator('#empty-plan').textContent()).toContain('Old control absent');
+    expect(runs.size).toBe(1);
+    label = 'Start';
+    await page.getByRole('button', { name: 'Save Markdown' }).click();
+    await expect.poll(() => page.locator('#status').textContent(), { timeout: 10000 }).toBe('Ready');
+    expect(await page.locator('#outcome-note').isVisible()).toBe(true);
     await page.getByRole('tab', { name: 'Generated Code' }).click();
     await expect.poll(() => page.locator('#code-plan').textContent()).toContain('2 commands');
     await page.getByRole('button', { name: 'Arex injection TS' }).click();
@@ -203,22 +210,19 @@ it('cannot swallow missing, optional, incorrect or skipped native evidence or a 
   }
 }, 15000);
 
-it('corrects invalid counts and host policy before any device use', async () => {
+it('requires manual review of invalid counts and rejected host policy before any device use', async () => {
   const verify = vi.fn(async ({ planFile }: { planFile: string }) =>
     runMaestroPlan({ root, planFile, device, withMaestro: async (_, run) => run() }),
   );
+  let inputKind = 'counts';
   const planner = createVerifiedPlanner({
     tools: { controls: 'Read permitted controls' },
     observe: () => ['Start'],
-    author({ spec, observations, attempt, validation }) {
+    author({ spec, observations, attempt }) {
+      expect(attempt).toBe(1);
       if (!observations.length) return { requests: [{ kind: 'controls', input: '' }] };
-      const plan = draft(spec.items, attempt === 2 ? 'Unsafe' : 'Start');
-      if (attempt === 1) plan.bindings[0]!.commands = 1;
-      if (attempt === 2) expect(validation?.error).toContain('native assertion');
-      if (attempt === 3) {
-        expect(validation?.error).toBe('Use observed controls');
-        expect(validation?.draft).toMatchObject({ injection });
-      }
+      const plan = draft(spec.items, inputKind === 'policy' ? 'Unsafe' : 'Start');
+      if (inputKind === 'counts') plan.bindings[0]!.commands = 1;
       return plan;
     },
     validateDraft({ header, commands, injection: policy }) {
@@ -228,7 +232,13 @@ it('corrects invalid counts and host policy before any device use', async () => 
     },
     verify,
   });
-  const file = await planner({ root, flow, content, items: [], log: vi.fn(), action: vi.fn() });
+  const run = () => planner({ root, flow, content, items: [], log: vi.fn(), action: vi.fn() });
+  await expect(run()).rejects.toThrow(/native assertion.*Review the Maestro draft/);
+  inputKind = 'policy';
+  await expect(run()).rejects.toThrow(/Use observed controls.*Review the Maestro draft/);
+  expect(verify).not.toHaveBeenCalled();
+  inputKind = 'corrected';
+  const file = await run();
   expect(file).toMatch(/\.plan\.json$/);
   expect(verify).toHaveBeenCalledTimes(1);
 });

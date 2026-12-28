@@ -41,6 +41,7 @@ type Turn = {
   attempt: number;
   remainingObservations: number;
   previous?: { draft: Draft; result: Result };
+  /** @deprecated Rejected drafts require a manual review before regeneration. */
   validation?: { draft: Draft; error: string };
 };
 type Reply = Draft | { requests: Request[] };
@@ -57,6 +58,22 @@ export type VerifiedPlannerOptions = {
 // Only the save that produced this exact verified plan can set the Watch badge.
 export const verifiedPlans = new WeakMap<SaveInput, string>();
 
+function consistentOutcome(item: Result['items'][number], planned: AgentPlan['items'][number]) {
+  const { outcome } = item;
+  const { assertion } = planned;
+  if (!assertion) return !outcome || (outcome.status === 'unreviewed' && outcome.expected === null);
+  if (item.status === 'skipped') return !outcome;
+  if (item.status === 'failed') return true;
+  if (
+    outcome?.status !== 'passed' ||
+    outcome.error ||
+    !outcome.observed?.trim() ||
+    !isDeepStrictEqual(outcome.expected, assertion)
+  )
+    return false;
+  return !('visible' in assertion) || outcome.observed === assertion.visible.replace(/\s+/g, ' ').trim();
+}
+
 function checkResult(value: unknown, plan: AgentPlan, hash: string) {
   const parsed = resultSchema.safeParse(value);
   if (!parsed.success || parsed.data.planHash !== hash)
@@ -67,12 +84,7 @@ function checkResult(value: unknown, plan: AgentPlan, hash: string) {
     result.items.some(
       (item, i) =>
         item.id !== plan.items[i]?.id ||
-        (item.status === 'passed' &&
-          !!plan.items[i]?.assertion &&
-          (item.outcome?.status !== 'passed' ||
-            item.outcome.error ||
-            !item.outcome.observed?.trim() ||
-            !isDeepStrictEqual(item.outcome.expected, plan.items[i]?.assertion))) ||
+        !consistentOutcome(item, plan.items[i]!) ||
         (item.status === 'passed' && (!item.evidence?.trim() || item.error)) ||
         (result.passed && item.status !== 'passed'),
     ) ||
@@ -94,10 +106,12 @@ export function createVerifiedPlanner(options: VerifiedPlannerOptions) {
     throw new FlowError('CONFIG_ERROR', 'Provide observation tools and positive integer budgets.');
 
   return async (input: SaveInput) => {
+    verifiedPlans.delete(input);
     const { ws, spec, redact } = await prepare(input);
+    // Eligibility belongs to the saved goals. A driver verdict cannot opt in.
+    const independent = spec.items.every((item) => item.kind !== 'check' || item.assertion !== undefined);
     const observations: Turn['observations'] = [];
     let previous: Turn['previous'];
-    let validation: Turn['validation'];
     const progress = (message: string, id?: string) => {
       input.log(message);
       input.action(message, id);
@@ -107,16 +121,14 @@ export function createVerifiedPlanner(options: VerifiedPlannerOptions) {
     for (let attempt = 1; ; ) {
       const remainingObservations = maxObservations - observations.length;
       progress(
-        validation
-          ? 'Correcting the Maestro draft…'
-          : previous
-            ? 'Repairing the driver from run evidence…'
-            : observations.length
-              ? 'Writing the driver from observations…'
-              : 'Exploring the application…',
+        previous
+          ? 'Repairing the driver from run evidence…'
+          : observations.length
+            ? 'Writing the driver from observations…'
+            : 'Exploring the application…',
       );
       const reply = await author(
-        structuredClone({ spec, tools, observations, previous, validation, attempt, remainingObservations }),
+        structuredClone({ spec, tools, observations, previous, attempt, remainingObservations }),
       );
       const batch = queries.safeParse(reply);
       if (batch.success) {
@@ -136,48 +148,32 @@ export function createVerifiedPlanner(options: VerifiedPlannerOptions) {
         throw new FlowError('MISSING_OBSERVATION', 'Inspect the application before generating a plan.');
       if (reply && typeof reply === 'object' && 'requests' in reply)
         throw new FlowError('INVALID_TOOL', 'Expected a nonempty list of observation requests.');
-      let candidate: Awaited<ReturnType<typeof saveDraft>>;
-      let pair: Awaited<ReturnType<typeof implementationSnapshot>>;
-      try {
-        if (
-          previous &&
-          (reply.driver !== previous.draft.driver ||
-            spec.items.some(
-              (item, i) => item.kind === 'check' && !isDeepStrictEqual(previous!.draft.bindings[i], reply.bindings[i]),
-            ))
-        )
-          throw new FlowError(
-            'CHECK_FAILED',
-            'Repair cannot replace an expected outcome binding. Request a new review.',
-          );
-        candidate = await saveDraft(ws, spec, reply);
-        pair = await implementationSnapshot(ws.root, candidate.plan, candidate.planFile);
-        if (candidate.plan.driver === 'maestro' && options.validateDraft) {
-          const { source, injection } = pair;
-          const { header, commands } = validateMaestro(source, candidate.plan.items);
-          try {
-            await options.validateDraft({ source, injection, header, commands });
-          } catch (error) {
-            throw new FlowError('INVALID_BINDING', error instanceof Error ? error.message : String(error));
-          }
-        }
-      } catch (error) {
-        if (
-          reply?.driver !== 'maestro' ||
-          !(error instanceof FlowError) ||
-          error.code !== 'INVALID_BINDING' ||
-          attempt >= maxAttempts
-        )
+      if (
+        previous &&
+        (reply.driver !== previous.draft.driver ||
+          spec.items.some(
+            (item, i) => item.kind === 'check' && !isDeepStrictEqual(previous!.draft.bindings[i], reply.bindings[i]),
+          ))
+      )
+        throw new FlowError('CHECK_FAILED', 'Repair cannot replace an expected outcome binding. Request a new review.');
+      const candidate = await saveDraft(ws, spec, reply).catch((error) => {
+        if (reply.driver !== 'maestro' || !(error instanceof FlowError) || error.code !== 'INVALID_BINDING')
           throw error;
-        validation = {
-          draft: clean(reply),
-          error: redact(error.message).replaceAll(ws.root, '<workspace>').slice(0, 1000),
-        };
-        progress(`Attempt ${attempt} rejected before execution. ${validation.error}`);
-        attempt++;
-        continue;
+        throw new FlowError('INVALID_BINDING', error.message + ' Review the Maestro draft before generating again.');
+      });
+      const pair = await implementationSnapshot(ws.root, candidate.plan, candidate.planFile);
+      if (candidate.plan.driver === 'maestro' && options.validateDraft) {
+        const { source, injection } = pair;
+        const { header, commands } = validateMaestro(source, candidate.plan.items);
+        try {
+          await options.validateDraft({ source, injection, header, commands });
+        } catch (error) {
+          const reason = redact(error instanceof Error ? error.message : String(error))
+            .replaceAll(ws.root, '<workspace>')
+            .slice(0, 1000);
+          throw new FlowError('INVALID_BINDING', reason + ' Review the Maestro draft before generating again.');
+        }
       }
-      validation = undefined;
       const { planFile, plan, draft } = candidate;
       input.log(`Attempt ${attempt} plan: ${planFile}`);
       const hash = digest(JSON.stringify(plan));
@@ -189,6 +185,12 @@ export function createVerifiedPlanner(options: VerifiedPlannerOptions) {
       const current = await validatePlan(await loadWorkspace(ws.root), planFile);
       if (digest(JSON.stringify(current)) !== hash)
         throw new FlowError('STALE_PLAN', 'The plan changed during verification.');
+      if (result.passed && !independent) {
+        progress(
+          'Driver assertions passed without independent checks. Review the generated assertions before running.',
+        );
+        return planFile;
+      }
       if (result.passed) {
         progress(`Verified ${plan.items.length} of ${plan.items.length} items on attempt ${attempt}.`);
         verifiedPlans.set(input, hash);
@@ -199,6 +201,12 @@ export function createVerifiedPlanner(options: VerifiedPlannerOptions) {
       const message = redact(failed?.error || result.error || 'The verification run failed.');
       if (result.items.some((item, i) => item.status === 'failed' && plan.items[i]?.kind === 'check'))
         throw new FlowError('CHECK_FAILED', 'Expected outcome failed. ' + message);
+      if (!independent)
+        throw new FlowError(
+          'OUTCOME_REVIEW_REQUIRED',
+          'Automatic repair requires independent outcome checks. Review the generated assertions and retry manually. ' +
+            message,
+        );
       if (result.repairable === false || !failed || attempt >= maxAttempts)
         throw new FlowError('VERIFICATION_FAILED', `Verification failed on attempt ${attempt}. ${message}`);
       progress(`Attempt ${attempt} failed. ${message}`, failed.id);
