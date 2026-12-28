@@ -134,6 +134,13 @@ try {
   await click('save');
   await click('generate');
   await page.locator('#run-case:enabled').waitFor();
+  // Keep the failure outside the visible part of the list, collapsed and filtered out.
+  await mkdir(path.join(root,files,'archive'));
+  await Promise.all(Array.from({length:15},(_,i)=>set('archive/' + i + '.flow.md',body('Archived test'))));
+  await choose(another);
+  await page.locator('#total').filter({hasText:'18'}).waitFor();
+  await page.locator('.folder summary').filter({hasText:'payments'}).click();
+  await caseRow(test).waitFor({state:'hidden'});
   await page.locator('#case-filter').fill('Retry');
   assert.equal(await page.locator('.case').count(),1);
   await page.getByRole('button',{name:'Run folder payments'}).click();
@@ -144,11 +151,23 @@ try {
   assert.doesNotMatch(trust,/search\/available/);
   assert.deepEqual(visited,[]);
   await finish('Folder failed');
-  await page.locator('#case-filter').clear();
+  assert.equal(await caseRow(test).count(),0);
+  await page.getByRole('button',{name:'View failure'}).click();
+  await caseRow(test).waitFor();
+  await page.waitForFunction(()=>document.querySelector('.case[aria-current=true]')?.dataset.status==='failed');
+  assert.equal(await page.locator('#case-filter').inputValue(),'');
+  assert.ok(await caseRow(test).evaluate(el=>{
+    const area=el.closest('#case-list').getBoundingClientRect();
+    const row=el.getBoundingClientRect();
+    return row.top>=area.top && row.bottom<=area.bottom+1;
+  }));
+
   assert.equal(await caseRow(test).getAttribute('data-status'),'failed');
   assert.equal(await caseRow(checkout).getAttribute('data-status'),'passed');
   assert.equal(await caseRow(another).getAttribute('data-status'),'idle');
+  await rm(path.join(root,files,'archive'),{recursive:true});
   await choose(checkout);
+  await page.locator('#total').filter({hasText:'3'}).waitFor();
   await click('run-case');
   await finish('Case passed');
   const payload = page.locator('#plan details');
@@ -168,27 +187,6 @@ try {
   await click('case-toggle');
   await choose(another);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),360);
-  // Keep the failure outside the visible part of the list, collapsed and filtered out.
-  await page.setViewportSize({width:1280,height:720});
-  await mkdir(path.join(root,files,'archive'));
-  await Promise.all(Array.from({length:15},(_,i)=>set('archive/' + i + '.flow.md',body('Archived test'))));
-  await choose(another);
-  await page.locator('#total').filter({hasText:'18'}).waitFor();
-  await page.locator('.folder summary').filter({hasText:'payments'}).click();
-  await caseRow(test).waitFor({state:'hidden'});
-  await page.locator('#case-filter').fill('Search available');
-  assert.equal(await caseRow(test).count(),0);
-  await page.getByRole('button',{name:'View failure'}).click();
-  await caseRow(test).waitFor();
-  await page.waitForFunction(()=>document.querySelector('.case[aria-current=true]')?.dataset.status==='failed');
-  assert.equal(await page.locator('#case-filter').inputValue(),'');
-  assert.ok(await caseRow(test).evaluate(el=>{
-    const area=el.closest('#case-list').getBoundingClientRect();
-    const row=el.getBoundingClientRect();
-    return row.top>=area.top && row.bottom<=area.bottom+1;
-  }));
-  await choose(another);
-  await page.setViewportSize({width:360,height:780});
   await click('edit');
   await page.locator('#source').fill(body('Draft kept locally'));
   await set(another,body('Concurrent update'));
