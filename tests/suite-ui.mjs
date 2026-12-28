@@ -184,8 +184,13 @@ try {
   await page.getByRole('button',{name:'View failure'}).click();
   await page.locator('#status').filter({hasText:'failed'}).waitFor();
   await page.locator('#report').filter({hasText:'evidence.json'}).waitFor();
+  await page.locator('.screen-empty').filter({hasText:'Run finished'}).waitFor();
   await click('case-toggle');
   await choose(another);
+  await click('live-tab');
+  await page.locator('#status').filter({hasText:'passed'}).waitFor();
+  await page.locator('.screen-empty').filter({hasText:'Run finished'}).waitFor();
+  assert.doesNotMatch(await page.locator('.screen-empty').innerText(),/Waiting for/);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),360);
   await click('edit');
   await page.locator('#source').fill(body('Draft kept locally'));

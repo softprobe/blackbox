@@ -254,8 +254,8 @@
               </div>
               <div class="screen" id="screen">
                 <div class="screen-empty">
-                  <strong>Waiting for the application</strong>The live browser
-                  will appear here.
+                  <div id="live-waiting"><strong>Waiting for the application</strong>The live browser will appear here.</div>
+                  <div id="live-finished" hidden><strong>Run finished</strong>Review step evidence and logs, or run again to watch live.</div>
                 </div>
                 <img
                   id="video"
@@ -406,6 +406,8 @@
         }
         paused = s.status === "paused";
         const done = ["passed", "failed", "inconclusive", "stopped"].includes(s.status);
+        $("#live-waiting").hidden = done;
+        $("#live-finished").hidden = !done;
         $("#status").textContent =
           planning || (s.status === "starting"
             ? s.ready
