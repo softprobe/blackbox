@@ -194,3 +194,33 @@ it('checks the selected context and target before sharing a spec or publishing a
   const plan = (await state()).suite.cases[0]!.plan!;
   await expect(readFile(path.join(root, plan))).rejects.toMatchObject({ code: 'ENOENT' });
 });
+
+it.each([
+  'edited',
+  'removed',
+  'added',
+])('clears the completed suite summary when a member is %s externally', async (change) => {
+  const author = createSuiteAuthor(({ spec }) => ({
+    driver: 'playwright',
+    source:
+      'export async function read({page}) { await page.setContent("<h1>Paid</h1>"); return page.innerText("h1") }',
+    bindings: spec.items.map(({ id }) => ({ id, use: 'read' })),
+  }));
+  const { session, root, state, send } = await open({ driver: 'playwright', authors: { A: author, B: author } });
+  for (const flow of [first, second]) {
+    await session.createCase(flow, markdown);
+    await send('generate', { flow });
+  }
+  await send('run', { flows: [first, second] });
+  await expect.poll(async () => (await state()).suite.run?.status, { timeout: 30000 }).toBe('passed');
+  await send('configure', { driver: 'playwright', author: 'B' });
+  expect((await state()).suite.run?.status).toBe('passed');
+
+  if (change === 'added') await writeFile(path.join(root, 'uwright/flows/new.flow.md'), markdown);
+  else if (change === 'removed') await rm(path.join(root, first));
+  else await writeFile(path.join(root, first), markdown + '\n');
+  await send('select', { flow: second });
+  const { suite } = await state();
+  expect(suite.run).toBeUndefined();
+  expect(suite.cases.find((c) => c.flow === second)?.status).toBe('passed');
+}, 60000);

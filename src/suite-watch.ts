@@ -187,6 +187,14 @@ export class SuiteSession {
       rows.push(row);
       reviews.set(entry.flow, review);
     }
+    for (const { flow } of this.cases) {
+      if (!reviews.has(flow)) for (const driver of suiteDrivers) this.history.delete(driver.id + '/' + flow);
+    }
+    if (
+      this.batch &&
+      (rows.length !== this.cases.length || this.batch.flows.some((flow) => !this.history.has(this.key(flow))))
+    )
+      this.batch = undefined;
     this.ws = ws;
     this.watch.setRedactor(redactor(ws));
     this.cases = rows;
