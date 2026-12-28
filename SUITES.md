@@ -52,7 +52,7 @@ Without `--out`, the plan command creates the appropriate suite path and refuses
 
 ## Authors and execution hosts
 
-Use `watchSuite({ authors: { ... } })` from the SDK to identify the available authors by name. Use explicit `--author` selections in the CLI to opt into coding-agent integrations. An author can also operate externally through CLI or MCP. Keep the credentials and test environment with the host.
+Use `watchSuite({ authors: { ... } })` from the SDK to identify the available authors by name. Use explicit `--author` selections in the CLI to opt into [Codex and Claude Code](AUTHORS.md). An author can also operate externally through CLI or MCP. Keep the credentials and test environment with the host.
 
 ```ts
 import { createSuiteAuthor, watchSuite } from 'uwright'
