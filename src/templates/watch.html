@@ -42,6 +42,7 @@
       .count{font-size:11px;font-weight:700;color:#6a7b6e;background:#f2f5f0;border-radius:20px;padding:5px 9px;white-space:nowrap}
       .progress{height:4px;border-radius:4px;background:#edf1eb;margin-top:19px;overflow:hidden}
       .progress span{display:block;height:100%;width:0;background:#5c9a73;transition:width .3s}
+      .progress span.failed{background:#b34330}
       .plan-body{padding:10px 12px 16px;max-height:calc(100vh - 290px);min-height:250px;overflow:auto}
       ol,ul{list-style:none;margin:0;padding:0}
       #plan ol{margin-left:20px;border-left:1px solid #e6ebe4;padding-left:10px}
@@ -150,6 +151,7 @@
       #report{font-size:11px;max-width:65%;color:#617265;overflow-wrap:anywhere}
       @media(max-width:850px){.shell{padding:26px 20px 40px}
       .layout{grid-template-columns:1fr}
+      .progress span.failed{background:#b34330}
       .plan-body{max-height:400px;min-height:0}
       .heading{align-items:flex-start;flex-direction:column}
       .screen{min-height:240px}}
@@ -411,6 +413,17 @@
           dialog.showModal();
         });
       }
+      function stepText(item) {
+        if (item.kind !== "check") return item.text;
+        const suffix = item.text.match(/\s*\x60\s*(\{.*\})\s*\x60\s*$/s);
+        if (!suffix) return item.text;
+        try {
+          const assertion = JSON.parse(suffix[1]);
+          if (assertion.check || assertion.visible)
+            return item.text.slice(0, suffix.index).trim() || assertion.visible || assertion.check;
+        } catch {}
+        return item.text;
+      }
       function renderOutcomeFailure(steps) {
         const panel = $("#outcome-failure");
         panel.replaceChildren();
@@ -418,16 +431,20 @@
         if (index < 0) return;
         const item = steps[index];
         const { expected, observed, error } = item.outcome;
+        const requirement = stepText(item);
         const wanted = expected?.visible !== undefined ?
-          expected.visible + (expected.selector ? " in " + expected.selector : "") :
-          expected?.check ? expected.check + (expected.args === undefined ? "" : " " + JSON.stringify(expected.args)) : item.text;
+          expected.visible + (expected.selector ? " in " + expected.selector : "") : requirement;
+        // Some host errors contain both labels. Only split an explicit pair.
+        const reported = error?.match(/^Expected\b.+?[.\n]\s*Observed\b:?\s+(.+)$/is)?.[1];
+        const observation = observed || reported || error;
         const field = (title, value) => {
           const row = element("div", "");
           row.append(element("b", title), document.createTextNode(value));
           return row;
         };
-        panel.append(element("strong", "Step " + (index+1) + " failed · " + item.text),
-          field("Expected", wanted), field("Observed", observed || error || "No observation returned"));
+        const detail = !observed && !reported && /^Expected\b/i.test(error || "");
+        panel.append(element("strong", "Step " + (index+1) + " failed · " + (expected?.check || requirement)),
+          field("Expected", wanted), field(detail ? "Details" : "Observed", observation || "No observation returned"));
       }
       const send = (payload) => {
         const task = queue.then(async () => {
@@ -554,6 +571,7 @@
           : 0;
         $("#count").textContent = complete + " / " + roots.length + " complete";
         $("#progress").style.width = percent + "%";
+        $("#progress").classList.toggle("failed", s.status === "failed" || s.plan.some(item => item.status === "failed"));
         $(".progress").setAttribute("aria-valuenow", String(percent));
         $("#empty-plan").hidden = roots.length > 0;
         const expanded = new Set(Array.from($("#plan").querySelectorAll("details[open]"), e => e.dataset.step));
@@ -584,7 +602,7 @@
             item.status;
           const text = document.createElement("span");
           text.className = "step-text";
-          text.textContent = item.text;
+          text.textContent = stepText(item);
           copy.append(label, text);
           if (item.outcome?.status === "unreviewed")
             copy.append(element("span", "No independent check", "step-detail"));

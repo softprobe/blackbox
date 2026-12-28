@@ -52,6 +52,9 @@ it('shows the observed screen when a handler waves through a failed outcome, and
   const panel = byId('outcome-failure');
   await panel.waitFor();
   expect(await panel.textContent()).toMatch(/Step 2 failed.*ExpectedApproved in h1ObservedDeclined/);
+  expect(await panel.textContent()).not.toContain('"selector"');
+  expect(await byId('plan').locator('.step.failed .step-text').textContent()).toBe('Receipt visible.');
+  expect(await byId('progress').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(179, 67, 48)');
   const file = (await byId('report').innerText()).split('Evidence · ')[1]!;
   const result = JSON.parse(await readFile(path.join(root, file), 'utf8'));
   expect(result.passed).toBe(false);
@@ -123,3 +126,44 @@ it('requires a one-use approval for the exact saved draft before invoking a sing
   expect(calls).toEqual([edited]);
   expect(await readFile(path.join(root, flow), 'utf8')).toBe(edited);
 });
+
+it('keeps a named verifier failure readable alongside its exact source', async () => {
+  const root = await workspace();
+  const check = '`{"check":"ledger","args":{"amount":35}}`';
+  await writeFile(
+    path.join(root, flow),
+    source.replace('Receipt visible. `{"visible":"Approved","selector":"h1"}`', 'One $35 receipt. ' + check),
+  );
+  const session = await watchSuite({
+    root,
+    driver: 'playwright',
+    authors: {
+      test: createSuiteAuthor(({ spec }) => ({
+        driver: 'playwright',
+        source: 'export function action(){return "passed"}',
+        bindings: spec.items.map(({ id }) => ({ id, use: 'action' })),
+      })),
+    },
+    checks: {
+      ledger() {
+        throw new Error('Expected one receipt. Observed no transactions.');
+      },
+    },
+  });
+  onTestFinished(() => session.close());
+  const browser = await chromium.launch();
+  onTestFinished(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(session.url);
+  await page.locator('#source:not([readonly])').waitFor();
+  expect(await page.locator('#source').inputValue()).toContain(check);
+  for (const id of ['generate', 'run-case', 'dialog-action']) await page.locator('#' + id).click();
+  await page.locator('#suite-progress').filter({ hasText: 'Case failed' }).waitFor();
+  expect(await page.locator('#outcome-failure').textContent()).toBe(
+    'Step 2 failed · ledgerExpectedOne $35 receipt.Observedno transactions.',
+  );
+  expect(await page.locator('#plan .step.failed .step-text').textContent()).toBe('One $35 receipt.');
+  expect(await page.locator('#plan .step.failed .step-detail').textContent()).toContain(
+    'Expected one receipt. Observed no transactions.',
+  );
+}, 45000);
