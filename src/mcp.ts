@@ -109,6 +109,15 @@ export async function startMcp(hostArgs: string[] = []) {
     ({ flow }) => agent('spec', flow),
   );
   server.registerTool(
+    'uwright_agent_propose',
+    {
+      description:
+        'Propose independent checks from a proof JSON file. A reviewer must approve the revision separately.',
+      inputSchema: { flow: file, proof: file },
+    },
+    ({ flow, proof }) => agent('propose', flow, '--proof', proof),
+  );
+  server.registerTool(
     'uwright_agent_plan',
     {
       description:

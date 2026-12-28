@@ -110,6 +110,22 @@ try {
   assert.equal(first.items[1].evidence, 'Inspection ready');
   assert.deepEqual(await agent('evidence', {evidenceFile: first.evidenceFile}), first);
 
+  const proposed = 'uwright/flows/heading.flow.md';
+  await writeFile(path.join(dir, proposed), '---\nname: Heading\n---\n## Steps\n1. Open the app.\n## Expected Outcome\n- Inspection ready.');
+  await writeFile(path.join(dir, 'proposal.json'), JSON.stringify({
+    checks: [{id:'heading', outcomes:[1], description:'Read the visible heading.', assertion:{selector:'h1', visible:'Inspection ready'}}],
+  }));
+  const review = await agent('propose', {flow:proposed, proof:'proposal.json'});
+  assert.equal(review.required,true);
+  assert.equal(names.some(name=>name.includes('approve')),false);
+  execFileSync(process.execPath,[cli,'review',proposed,'--approve',review.revision],{cwd:dir});
+  const spec=await agent('spec',{flow:proposed});
+  assert.equal(spec.reviewRevision,review.revision);
+  await agent('plan',{...input,flow:proposed});
+  const [proven] = (await agent('suite',{scope:proposed,driver:'playwright'})).results;
+  assert.ok(proven.passed);
+  assert.equal((await agent('evidence',{evidenceFile:proven.evidenceFile})).items[1].outcome.observed,'Inspection ready');
+
   const independent='uwright/flows/independent.flow.md';
   await writeFile(path.join(dir,independent),'---\nname: Independent\n---\n## Steps\n1. Open the app.\n## Expected Outcome\n- Read the heading. \x60{"check":"caption"}\x60');
   await agent('plan',{...input,flow:independent});

@@ -8,8 +8,8 @@ import { z } from 'zod';
 import { validateMaestro } from './agent-maestro.js';
 import { newE2EPlan } from './e2e-lock.js';
 import { FlowError, type Workspace } from './model.js';
-import { pinOutcomes, requireOutcomeReview } from './outcome-review.js';
-import { assertionSchema, parseAssertion } from './outcomes.js';
+import { pinOutcomes, requireOutcomeReview, reviewFile, reviewOutcomes } from './outcome-review.js';
+import { assertionSchema, parseAssertion, proofItem } from './outcomes.js';
 import { contextsFor } from './workspace.js';
 
 export const driverSchema = z.enum(['playwright', 'e2e', 'maestro']);
@@ -24,10 +24,14 @@ const itemSchema = z.strictObject({
   text: z.string().min(1),
   kind: z.enum(['check', 'action']),
   assertion: assertionSchema.optional(),
+  proof: proofItem.optional(),
   binding: bindingSchema,
 });
 const planSchema = z.strictObject({
   version: z.literal(1),
+  reviewRevision: z.string().optional(),
+  outcomes: z.array(z.string()).optional(),
+  verifierHash: z.string().optional(),
   driver: driverSchema,
   flow: z.string(),
   module: z.string(),
@@ -77,7 +81,9 @@ export function agentSpec(ws: Workspace, file: string) {
   if (!doc) throw new FlowError('FLOW_NOT_FOUND', flow);
   const contexts = contextsFor(ws, doc);
   const describe = (d: typeof doc) => ({ path: relative(ws.root, d.path), source: d.source });
-  const items = (['setup', 'steps', 'expected outcome', 'teardown'] as const).flatMap((section) =>
+  const items: Omit<AgentPlan['items'][number], 'binding'>[] = (
+    ['setup', 'steps', 'expected outcome', 'teardown'] as const
+  ).flatMap((section) =>
     (doc.sections[section] ?? []).map(
       ({ line, text }, i) =>
         ({
@@ -100,6 +106,32 @@ export function agentSpec(ws: Workspace, file: string) {
     items,
     dependencies: newE2EPlan({ ...ws, contexts }, doc).dependencies,
   };
+}
+
+// Resolve proof before generating bindings. A separate review can expand one
+// Markdown sentence to many verification items, or cover several in one.
+export async function reviewedSpec(ws: Workspace, file: string) {
+  const spec = agentSpec(ws, file);
+  const review = await reviewOutcomes(ws, spec.flow);
+  const proof = review.proof;
+  if (!proof) return { ...spec, reviewRevision: undefined, outcomes: undefined, verifierHash: undefined };
+  if (review.required) throw new FlowError('OUTCOME_REVIEW_REQUIRED', review.reason!);
+  const original = spec.items.filter((i) => i.kind === 'check');
+  const checks = proof.checks.map(({ assertion, ...check }, i) => ({
+    ...original[(check.outcomes[0] ?? 1) - 1]!,
+    id: spec.flow + '#' + check.id,
+    index: i + 1,
+    text: check.description,
+    assertion,
+    proof: check,
+  }));
+  spec.items.splice(spec.items.indexOf(original[0]!), original.length, ...checks);
+  const source = reviewFile(ws, spec.flow);
+  const record = await readFile(await localFile(ws.root, source));
+  if (JSON.parse(record.toString()).revision !== review.revision)
+    throw new FlowError('STALE_PLAN', 'Review changed during planning.');
+  spec.dependencies.push({ source, hash: digest(record) });
+  return { ...spec, reviewRevision: review.revision, outcomes: review.outcomes, verifierHash: proof.verifierHash };
 }
 
 export function digest(content: string | Buffer) {
@@ -198,7 +230,7 @@ async function compile(
   injection?: string,
   files?: SourceFile[],
 ) {
-  const spec = agentSpec(ws, file);
+  const spec = await reviewedSpec(ws, file);
   if (driver === 'maestro' && spec.items.some((item) => item.assertion))
     throw new FlowError('INVALID_BINDING', 'Use Playwright or e2e for independent web outcome checks.');
   const slots = z.array(bindingSchema).parse(bindings);
@@ -210,6 +242,13 @@ async function compile(
   const policy = injection === undefined ? undefined : relative(ws.root, injection);
   const plan = planSchema.parse({
     version: 1,
+    ...(spec.reviewRevision
+      ? {
+          reviewRevision: spec.reviewRevision,
+          outcomes: spec.outcomes,
+          ...(spec.verifierHash ? { verifierHash: spec.verifierHash } : {}),
+        }
+      : {}),
     driver,
     flow: spec.flow,
     module: relative(ws.root, module),
@@ -284,8 +323,14 @@ export async function diffPlan(ws: Workspace, file: string, previous?: string) {
   const before = previous ? await readPlan(ws, previous) : selected;
   const after = previous ? selected : await current();
   async function current() {
-    const spec = agentSpec(ws, selected.flow);
-    const latest = { ...selected, dependencies: spec.dependencies };
+    const spec = await reviewedSpec(ws, selected.flow);
+    const latest = {
+      ...selected,
+      reviewRevision: spec.reviewRevision,
+      verifierHash: spec.verifierHash,
+      outcomes: spec.outcomes,
+      dependencies: spec.dependencies,
+    };
     await inspectModule(ws.root, latest, true);
     latest.bindingHash = bindingHash(
       selected.driver,
@@ -299,7 +344,16 @@ export async function diffPlan(ws: Workspace, file: string, previous?: string) {
   const compare = (key: string, a: unknown, b: unknown) => {
     if (!isDeepStrictEqual(a, b)) changes.push({ key, before: a ?? null, after: b ?? null });
   };
-  for (const key of ['flow', 'driver', 'module', 'injection', 'bindingHash'] as const)
+  for (const key of [
+    'flow',
+    'driver',
+    'module',
+    'injection',
+    'bindingHash',
+    'reviewRevision',
+    'outcomes',
+    'verifierHash',
+  ] as const)
     compare(key, before[key], after[key]);
   for (const name of new Set([...before.dependencies, ...after.dependencies].map((d) => d.source)))
     compare(

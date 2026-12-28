@@ -22,14 +22,18 @@ export async function checkHost(root: string, flags: Flags) {
 export async function loadChecks(root: string, flags: Flags): Promise<OutcomeOptions> {
   const host = await checkHost(root, flags);
   if (!host) return {};
-  const { checks, observe } = await import(pathToFileURL(host.path).href + '?revision=' + host.hash);
+  const { checks, observe, afterStep } = await import(pathToFileURL(host.path).href + '?revision=' + host.hash);
   if (
     !checks ||
     typeof checks !== 'object' ||
     Array.isArray(checks) ||
     Object.values(checks).some((check) => typeof check !== 'function') ||
-    (observe !== undefined && typeof observe !== 'function')
+    (observe !== undefined && typeof observe !== 'function') ||
+    (afterStep !== undefined && typeof afterStep !== 'function')
   )
-    throw new FlowError('CONFIG_ERROR', 'Export a checks object of named functions and an optional observe callback.');
-  return { checks: Object.freeze({ ...checks }), observe };
+    throw new FlowError(
+      'CONFIG_ERROR',
+      'Export a checks object of named functions and optional observe and afterStep callbacks.',
+    );
+  return { checks: Object.freeze({ ...checks }), observe, afterStep, verifierHash: host.hash };
 }

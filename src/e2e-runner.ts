@@ -126,8 +126,11 @@ export async function runE2E(
   progress?: RunProgress,
   start?: StartFlow,
 ): Promise<Report> {
-  await requireOutcomeReview(ws, flow.path);
-  if (validateOutcomes((flow.sections['expected outcome'] ?? []).map((item) => item.text)).some(Boolean))
+  const review = await requireOutcomeReview(ws, flow.path);
+  if (
+    review.proof ||
+    validateOutcomes((flow.sections['expected outcome'] ?? []).map((item) => item.text)).some(Boolean)
+  )
     throw new FlowError('UNSUPPORTED_RUNTIME', 'Use Playwright or e2e for independent web outcome checks.');
   const failureOutcomes = new WeakMap<Error, RunOutcome>();
 

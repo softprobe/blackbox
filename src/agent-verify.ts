@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { type Draft, prepare, type SaveInput, saveDraft } from './agent-author.js';
 import { type MaestroSource, validateMaestro } from './agent-maestro.js';
-import { type AgentPlan, type agentSpec, digest, implementationSnapshot, validatePlan } from './agent-plan.js';
+import { type AgentPlan, digest, implementationSnapshot, type reviewedSpec, validatePlan } from './agent-plan.js';
 import { FlowError } from './model.js';
 import { assertionSchema } from './outcomes.js';
 import { loadWorkspace } from './workspace.js';
@@ -15,6 +15,7 @@ const resultSchema = z.object({
   error: z.string().optional(),
   diagnostics: z.string().optional(),
   repairable: z.boolean().optional(),
+  inconclusive: z.boolean().optional(),
   items: z.array(
     z.object({
       id: z.string(),
@@ -22,7 +23,7 @@ const resultSchema = z.object({
       evidence: z.string().optional(),
       outcome: z
         .object({
-          status: z.enum(['passed', 'failed', 'unreviewed']),
+          status: z.enum(['passed', 'failed', 'unreviewed', 'inconclusive']),
           expected: assertionSchema.nullable(),
           observed: z.string().optional(),
           error: z.string().optional(),
@@ -35,7 +36,7 @@ const resultSchema = z.object({
 type Result = z.infer<typeof resultSchema>;
 type Request = z.infer<typeof request>;
 type Turn = {
-  spec: ReturnType<typeof agentSpec>;
+  spec: Awaited<ReturnType<typeof reviewedSpec>>;
   tools: Record<string, string>;
   observations: (Request & { result: z.infer<ReturnType<typeof z.json>> })[];
   attempt: number;
@@ -88,7 +89,7 @@ function checkResult(value: unknown, plan: AgentPlan, hash: string) {
         (item.status === 'passed' && (!item.evidence?.trim() || item.error)) ||
         (result.passed && item.status !== 'passed'),
     ) ||
-    (result.passed && result.error)
+    (result.passed && (result.error || result.inconclusive))
   )
     throw new FlowError('INVALID_EVIDENCE', 'Expected ordered evidence for every item in the current plan.');
   return result;
@@ -151,11 +152,15 @@ export function createVerifiedPlanner(options: VerifiedPlannerOptions) {
       if (
         previous &&
         (reply.driver !== previous.draft.driver ||
+          reply.injection !== previous.draft.injection ||
           spec.items.some(
             (item, i) => item.kind === 'check' && !isDeepStrictEqual(previous!.draft.bindings[i], reply.bindings[i]),
           ))
       )
-        throw new FlowError('CHECK_FAILED', 'Repair cannot replace an expected outcome binding. Request a new review.');
+        throw new FlowError(
+          'CHECK_FAILED',
+          'Repair cannot replace an expected outcome binding or injection policy. Request a new review.',
+        );
       const candidate = await saveDraft(ws, spec, reply).catch((error) => {
         if (reply.driver !== 'maestro' || !(error instanceof FlowError) || error.code !== 'INVALID_BINDING')
           throw error;

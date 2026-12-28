@@ -120,6 +120,8 @@ export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, rev
     baseURL,
     planHash: digest(JSON.stringify(plan)),
     passed: false,
+    inconclusive: undefined as boolean | undefined,
+    reviewRevision: plan.reviewRevision,
     evidenceFile,
     traceFile: undefined as string | undefined,
     error: undefined as string | undefined,
@@ -129,6 +131,13 @@ export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, rev
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
   const doc = ws.flows.find((d) => d.path === path.resolve(root, flow))!;
   try {
+    if (plan.verifierHash && options.verifierHash !== plan.verifierHash) {
+      result.inconclusive = true;
+      throw new FlowError(
+        'STALE_PLAN',
+        'Missing or changed trusted outcome verifier. Supply the reviewed --checks module.',
+      );
+    }
     for (const key of doc.frontmatter.secrets)
       if (!process.env[key]) throw new FlowError('MISSING_SECRET', `Missing ${key}`);
     if (driver === 'maestro')
@@ -191,6 +200,19 @@ export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, rev
               if (typeof evidence !== 'string' || !evidence.trim())
                 throw new Error(`${id}: missing observation from ${item.use}`);
               if (!teardown && signal.aborted) throw new Error('Run stopped');
+              if (section === 'steps') {
+                if (plan.verifierHash) await options.afterStep?.({ ...observation, observations, step });
+                for (const checkpoint of items) {
+                  if (checkpoint.assertion && checkpoint.proof?.afterStep === index) {
+                    // Record transient evidence before a retry or later navigation replaces it.
+                    checkpoint.outcome = await assess(
+                      checkpoint.assertion,
+                      { ...observation, observations, id: checkpoint.id },
+                      options.checks,
+                    );
+                  }
+                }
+              }
               item.evidence = evidence;
               item.status = 'passed';
               if (!item.assertion) watch?.add({ text, status: 'passed', detail: evidence, outcome: item.outcome }, id);
@@ -214,9 +236,11 @@ export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, rev
             if (!assertion || item.status === 'skipped') continue;
             const stage = 'visible' in assertion ? 'visible' : 'host';
             if (stage !== phase) continue;
-            const outcome = await assess(assertion, { ...observation, observations, id }, options.checks);
+            const outcome: OutcomeResult = item.proof?.afterStep
+              ? (item.outcome ?? { status: 'inconclusive', expected: assertion, error: 'Missing checkpoint evidence.' })
+              : await assess(assertion, { ...observation, observations, id }, options.checks);
             item.outcome = outcome;
-            if (outcome.status === 'failed' || item.status !== 'passed') {
+            if (outcome.status !== 'passed' || item.status !== 'passed') {
               item.status = 'failed';
               item.error = [item.error, outcome.error].filter(Boolean).join('. ') || 'Missing driver evidence';
               failures.push(id + ': ' + item.error);
@@ -264,6 +288,7 @@ export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, rev
     result.passed = true;
   } catch (e) {
     result.error = message(e);
+    if (plan.reviewRevision && !items.some((item) => item.outcome?.status === 'failed')) result.inconclusive = true;
   }
   const clean = JSON.stringify(result, (_, value) => (typeof value === 'string' ? redact(value) : value), 2);
   await writeFile(path.join(root, evidenceFile), clean + '\n', { flag: 'wx' });

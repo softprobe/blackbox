@@ -1,9 +1,10 @@
 import { access } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { agentSpec, createPlan, diffPlan, driverSchema, readJson, redactor, validatePlan } from './agent-plan.js';
+import { createPlan, diffPlan, driverSchema, readJson, redactor, reviewedSpec, validatePlan } from './agent-plan.js';
 import { FlowError, type Workspace } from './model.js';
 import { hostFlags, loadChecks } from './outcome-host.js';
+import { proposeChecks } from './outcome-review.js';
 import { driverContract, runSuite, suitePlan } from './suite.js';
 import { ensureParent } from './suite-files.js';
 import { loadWorkspace } from './workspace.js';
@@ -11,6 +12,7 @@ import { loadWorkspace } from './workspace.js';
 export const agentHelp = `uwright agent <command>
   drivers
   spec <flow>
+  propose <flow> --proof <proof.json>
   plan <flow> --driver playwright|e2e|maestro --module <file> [--injection <file.injection.ts>] --bindings <json> [--out <new.plan.json>]
   suite [case-or-folder] --driver playwright|e2e|maestro [--checks trusted.mjs] [--checks-hash sha256]
   validate <plan...>
@@ -38,19 +40,21 @@ async function agentCommand(ws: Workspace, args: string[]) {
     args: rest,
     allowPositionals: true,
     options:
-      command === 'plan'
-        ? {
-            driver: { type: 'string' },
-            module: { type: 'string' },
-            injection: { type: 'string' },
-            bindings: { type: 'string' },
-            out: { type: 'string' },
-          }
-        : command === 'suite'
-          ? { driver: { type: 'string' }, ...hostFlags }
-          : command === 'run'
-            ? hostFlags
-            : {},
+      command === 'propose'
+        ? { proof: { type: 'string' } }
+        : command === 'plan'
+          ? {
+              driver: { type: 'string' },
+              module: { type: 'string' },
+              injection: { type: 'string' },
+              bindings: { type: 'string' },
+              out: { type: 'string' },
+            }
+          : command === 'suite'
+            ? { driver: { type: 'string' }, ...hostFlags }
+            : command === 'run'
+              ? hostFlags
+              : {},
   });
   const [file, previous] = positionals;
   if (command === 'suite' && positionals.length <= 1) {
@@ -75,7 +79,9 @@ async function agentCommand(ws: Workspace, args: string[]) {
   }
   if (command === 'diff' && positionals.length <= 2) return diffPlan(ws, file, previous);
   if (positionals.length !== 1) throw new FlowError('CONFIG_ERROR', agentHelp);
-  if (command === 'spec') return agentSpec(ws, file);
+  if (command === 'spec') return reviewedSpec(ws, file);
+  if (command === 'propose' && typeof values.proof === 'string')
+    return proposeChecks(ws, file, await readJson(ws.root, values.proof));
   if (command === 'evidence' && path.basename(file) === 'evidence.json') {
     const result = await readJson(ws.root, file);
     if (!Array.isArray(result?.items) || typeof result.passed !== 'boolean' || !result.planHash)

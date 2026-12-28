@@ -45,7 +45,7 @@ export async function heading({ page }, { expected }) {
 }
 ```
 
-Write `bindings.json` in the order returned by `spec`. Include one binding for every Setup, Steps, Expected Outcome and Teardown item. Keep all assertions in executable code. Reuse functions across flows, passing scenario-specific data through JSON arguments.
+Write `bindings.json` in the order returned by `spec`. Include one binding for every Setup, Steps, Expected Outcome and Teardown item. Implement the required observations in executable code. Keep the independent checks separate from the driver. Reuse functions across flows, passing scenario-specific data through JSON arguments.
 
 ```json
 [
@@ -288,21 +288,42 @@ In **Generated Code**, inspect **Maestro YAML** and **Arex injection TS** indepe
 
 ## Review expected outcomes
 
-Keep the business expectation in Markdown. An author can change navigation or selectors but must never replace the requested result with whatever happened during exploration. For Playwright and e2e, end each outcome with a JSON object in inline code. Uwright reads it directly from the saved Markdown and checks the final rendered label before teardown. Trusted host checks run after the driver lifecycle and teardown, before the browser closes.
+Write the intended behavior in plain Markdown. The person reviewing the test should be able to understand it without reading assertions. The coding agent can inspect the application and permitted traces to propose how to verify it. Observations during exploration cannot redefine success.
 
 ~~~md
 ## Expected Outcome
-- The receipt shows a confirmed payment. `{"selector":"#receipt","visible":"Payment confirmed"}`
-- Exactly one payment was persisted. `{"check":"payments","args":{"count":1}}`
+- The receipt shows a confirmed payment.
+- Exactly one payment was recorded.
 ~~~
 
-Use an exact visible label with an optional CSS selector, or a named check provided by the test owner. A failing or missing check fails the run even if every driver handler returns a success message. The fixed expectation is part of the reviewed plan. Evidence retains both the driver's observation and the independent result. A business failure stops automatic repair. An outcome without a machine check is marked unreviewed by the independent runner. Existing prose-only plans still run. Review prose before generating a new plan. Maestro and the built-in compiler cannot execute these web checks.
+Keep the proof separate. For example, an author could prepare a local `proof.json` proposal.
 
-Use Watch to review a change before saving. For an external edit run `uwright review uwright/flows/checkout.flow.md`, inspect the previous and proposed expectations, then repeat that command with `--approve <revision>` if they express the intended behavior. Commit the matching review under `uwright/reviews/`. Only the reviewer should approve. Never have a generator run approval commands or edit review files. Protect changes to expectations, reviews, verifiers and the project runner in code review. Workspace code runs with your privileges.
+~~~json
+{
+  "checks": [
+    {"id":"receipt","outcomes":[1],"description":"Look for the confirmation on the receipt.","assertion":{"selector":"#receipt","visible":"Payment confirmed"}},
+    {"id":"charge","outcomes":[2],"description":"Read successful payments for this booking.","assertion":{"check":"payments","args":{"count":1}}}
+  ],
+  "verifierHash":"REPLACE_WITH_REVIEWED_MODULE_SHA256"
+}
+~~~
+
+Each stable ID identifies a check within the case. Map each check to its one-based outcome numbers. Every outcome needs coverage. Several checks can support the same outcome, and one check can support multiple outcomes. Use an empty list for a required technical policy. Use `afterStep` with a one-based step number to observe a transient state, for example the absence of a payment before a retry. Otherwise exact visible labels are read before teardown and host checks run after lifecycle verification and cleanup.
+
+~~~sh
+npx uwright agent propose uwright/flows/checkout.flow.md --proof proof.json
+npx uwright review uwright/flows/checkout.flow.md
+~~~
+
+An agent can propose through `uwright_agent_propose` over MCP or `proposeChecks(ws, flow, proof)` in the SDK. No MCP tool approves a proposal. Only the reviewer should approve in Watch or run `uwright review uwright/flows/checkout.flow.md --approve REVISION` after inspecting the source, proposed checks, fault, observation scope and verifier. Store the reviewed result in version control under `uwright/reviews/`. Protect this directory and the checks in CI and code review. Content hashes detect edits but cannot authenticate an approver. Native workspace code runs with your privileges.
+
+Run `uwright agent spec <flow>` again after approval. Write one binding per returned item, including one for each proof check, in the supplied order. The approved revision covers the Markdown source, mapped checks and trusted module hash. After any scenario or verifier revision, propose and review again before regenerating. Arbitrary assertion edits in a driver cannot replace the approved checks. An independent mismatch ends automatic repair. Preserve the separate injection module during repairs.
+
+Legacy inline assertions remain supported. Do not mix inline checks with a review mapping. Prose without a mapping can be explored after manual review and provides driver evidence only. It cannot earn independent verification or enable automatic repair. Use Playwright or e2e for reviewed web assertions. Maestro and the built-in compiler cannot execute them.
 
 ### Trusted check modules
 
-Pass `--checks checks.mjs` to Watch, agent run, agent suite or the MCP server at startup. Optionally pin the module with `--checks-hash <sha256>`. This digest covers the module file. Review imports separately. A module exports a checks object. Each check throws on mismatch and returns a nonempty observation on success. Use the optional observe callback for per-run listeners before driver navigation. The SDK accepts these same callbacks on the host options. Never take callbacks or verifier module paths from generated code.
+Pass `--checks checks.mjs` to Watch, agent run, agent suite or the MCP server at startup. For named checks in a proposal, set `verifierHash` to the reviewed module’s SHA-256 digest. Omit it for visible-only checks. Pin the module with `--checks-hash <sha256>`. This digest covers the module file. Review imports separately. A module exports a checks object. Each check throws on mismatch and returns a nonempty observation on success. Use the optional observe callback for per-run listeners before driver navigation. For a test that needs both a checkpoint and a final observation, export an async `afterStep({page, runDir, step, observations})` callback. Uwright awaits it after every successful numbered step. Record the pre-retry value in the object returned by `observe` and compare it in the final trusted check. The SDK accepts these same callbacks and their `verifierHash` on the host options. A host can return `{observed, findings: ["…"]}` to flag non-blocking concerns or `{inconclusive: "Missing delivery receipt"}` to report incomplete evidence. Missing proof blocks a verified pass and yields a nonzero run or suite exit. Never take callbacks or verifier module paths from generated code.
 
 ~~~js
 import assert from 'node:assert/strict'
@@ -324,4 +345,4 @@ export const checks = {
 }
 ~~~
 
-A named check receives the Playwright page and context, root, baseURL, flow, item id, runDir, signal, the Markdown args and the observation object. Validate business state against a trusted source. A driver string or a screenshot alone cannot verify a payment. Independent checks protect against mistaken implementations, not malicious code executed inside the same process.
+A named check receives the Playwright page and context, root, baseURL, flow, item id, runDir, signal, the reviewed args and the observation object. Validate business state against a trusted source. A driver string or a screenshot alone cannot verify a payment. Independent checks protect against mistaken implementations, not malicious code executed inside the same process.

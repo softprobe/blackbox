@@ -417,8 +417,11 @@ Page: ${await this.driver.observe()}`,
     }
   }
   async run(doc: Document) {
-    await requireOutcomeReview(this.ws, doc.path);
-    if (validateOutcomes((doc.sections['expected outcome'] ?? []).map((item) => item.text)).some(Boolean))
+    const review = await requireOutcomeReview(this.ws, doc.path);
+    if (
+      review.proof ||
+      validateOutcomes((doc.sections['expected outcome'] ?? []).map((item) => item.text)).some(Boolean)
+    )
       throw new FlowError('UNSUPPORTED_RUNTIME', 'Use Playwright or e2e for independent web outcome checks.');
     await this.runLog.start();
     await this.runLog.write(`Flow: ${doc.frontmatter.name ?? path.basename(doc.path)}\nMode: ${this.mode}\n`);

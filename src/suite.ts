@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createAgentPlanner, type Draft, type SaveInput } from './agent-author.js';
 import type { MaestroOptions } from './agent-maestro.js';
-import { type AgentPlan, type agentSpec, digest, driverSchema, redactor, validatePlan } from './agent-plan.js';
+import { type AgentPlan, digest, driverSchema, redactor, type reviewedSpec, validatePlan } from './agent-plan.js';
 import type { WebHost } from './agent-run.js';
 import { createVerifiedPlanner, type VerifiedPlannerOptions } from './agent-verify.js';
 import { FlowError } from './model.js';
@@ -69,7 +69,7 @@ function requireDriver(driver: Driver, draft: Draft) {
 }
 
 export function createSuiteAuthor(
-  generate: (input: Target & { spec: ReturnType<typeof agentSpec> }) => Draft | Promise<Draft>,
+  generate: (input: Target & { spec: Awaited<ReturnType<typeof reviewedSpec>> }) => Draft | Promise<Draft>,
 ): SuiteAuthor {
   return (input) =>
     createAgentPlanner(async ({ spec }) =>
@@ -113,7 +113,15 @@ export async function runSuite(options: RunSuiteOptions) {
   driverSchema.parse(driver);
   const cases = selectCases(ws, options.scope);
   const { runFresh } = await import('./agent-run.js');
-  const results: { flow: string; passed: boolean; error?: string; evidenceFile?: string; planHash?: string }[] = [];
+  const results: {
+    flow: string;
+    passed: boolean;
+    error?: string;
+    evidenceFile?: string;
+    planHash?: string;
+    inconclusive?: boolean;
+    findings?: string[];
+  }[] = [];
   const redact = redactor(ws);
   // Pin the selection before the first handler runs. Recheck each case just
   // before launch, including files which a previous case could have changed.
@@ -143,15 +151,23 @@ export async function runSuite(options: RunSuiteOptions) {
         throw new FlowError('STALE_PLAN', planFile + ' changed during the suite.');
       if (options.headed) current.config.target.headless = false;
       const run = await runFresh(current, plan, undefined, { ...options, planFile });
+      const findings = run.items.flatMap((item) => item.outcome?.findings ?? []);
       results.push({
         flow,
+        inconclusive: run.inconclusive,
+        ...(findings.length ? { findings } : {}),
         passed: run.passed,
         error: run.error,
         evidenceFile: run.evidenceFile,
         planHash: run.planHash,
       });
     } catch (error) {
-      results.push({ flow, passed: false, error: redact(error instanceof Error ? error.message : String(error)) });
+      results.push({
+        flow,
+        passed: false,
+        inconclusive: true,
+        error: redact(error instanceof Error ? error.message : String(error)),
+      });
     }
   }
   return { passed: results.every((result) => result.passed), results };

@@ -1,7 +1,14 @@
 import type { Page } from 'playwright';
 import { z } from 'zod';
-import type { FlowContext } from './lifecycle.js';
+import type { FlowContext, FlowStep } from './lifecycle.js';
 import { FlowError } from './model.js';
+
+export const proofItem = z.strictObject({
+  id: z.string().regex(/^[a-zA-Z0-9_-]+$/),
+  outcomes: z.array(z.int().positive()),
+  description: z.string().trim().min(1),
+  afterStep: z.int().positive().optional(),
+});
 
 const text = z.string().trim().min(1);
 export const assertionSchema = z.union([
@@ -32,17 +39,29 @@ export function validateOutcomes(outcomes: string[]) {
 }
 
 export type OutcomeResult = {
-  status: 'passed' | 'failed' | 'unreviewed';
+  status: 'passed' | 'failed' | 'unreviewed' | 'inconclusive';
+  findings?: string[];
   expected: Assertion | null;
   observed?: string;
   error?: string;
 };
 
 type Observation = FlowContext & { page: Page; runDir: string; source: string; signal: AbortSignal };
-type Evidence = string | Promise<string>;
+const observationSchema = z.union([
+  text,
+  z.strictObject({ observed: text, findings: z.array(text).optional() }),
+  z.strictObject({ inconclusive: text }),
+]);
+type CheckObservation = z.infer<typeof observationSchema>;
+type Evidence = CheckObservation | Promise<CheckObservation>;
 export type OutcomeInput = Observation & { id: string; args: unknown; observations: unknown };
 export type OutcomeChecks = Record<string, (input: OutcomeInput) => Evidence>;
-export type OutcomeOptions = { checks?: OutcomeChecks; observe?: (input: Observation) => unknown };
+export type OutcomeOptions = {
+  verifierHash?: string;
+  checks?: OutcomeChecks;
+  observe?: (input: Observation) => unknown;
+  afterStep?: (input: Observation & { step: FlowStep; observations: unknown }) => void | Promise<void>;
+};
 
 function normalize(value: string) {
   return value.replace(/\s+/g, ' ').trim();
@@ -88,13 +107,19 @@ export async function assess(
     } else {
       const check = checks && Object.hasOwn(checks, expected.check) ? checks[expected.check] : undefined;
       if (typeof check !== 'function')
-        throw new Error(
-          'Missing trusted outcome check ' + expected.check + '. Supply --checks or register checks with the host.',
-        );
-      const evidence = await check({ ...input, args: structuredClone(expected.args) });
-      if (typeof evidence !== 'string' || !evidence.trim())
-        throw new Error(expected.check + ' did not return an observation.');
-      observed = evidence;
+        return {
+          status: 'inconclusive',
+          expected,
+          error:
+            'Missing trusted outcome check ' + expected.check + '. Supply --checks or register checks with the host.',
+        };
+      const evidence = observationSchema.safeParse(await check({ ...input, args: structuredClone(expected.args) }));
+      if (!evidence.success)
+        return { status: 'inconclusive', expected, error: expected.check + ' did not return an observation.' };
+      const value = evidence.data;
+      if (typeof value === 'string') observed = value;
+      else if ('inconclusive' in value) return { status: 'inconclusive', expected, error: value.inconclusive };
+      else return { expected, status: 'passed', ...value };
     }
     return { expected, status: 'passed', observed };
   } catch (error) {

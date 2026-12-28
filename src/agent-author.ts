@@ -2,7 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import { agentSpec, commandSchema, createPlan, digest, handlerSchema, redactor, validatePlan } from './agent-plan.js';
+import {
+  commandSchema,
+  createPlan,
+  digest,
+  handlerSchema,
+  redactor,
+  reviewedSpec,
+  validatePlan,
+} from './agent-plan.js';
 import type { AgentWatchOptions } from './agent-watch.js';
 import { FlowError, type Workspace } from './model.js';
 import { requireOutcomeReview } from './outcome-review.js';
@@ -24,11 +32,13 @@ const draftSchema = z.discriminatedUnion('driver', [
 ]);
 export type SaveInput = Parameters<NonNullable<AgentWatchOptions['onSave']>>[0];
 export type Draft = z.infer<typeof draftSchema>;
-export type AgentGenerator = (input: SaveInput & { spec: ReturnType<typeof agentSpec> }) => Draft | Promise<Draft>;
+export type AgentGenerator = (
+  input: SaveInput & { spec: Awaited<ReturnType<typeof reviewedSpec>> },
+) => Draft | Promise<Draft>;
 
 export async function prepare({ root, flow, content }: SaveInput) {
   const ws = await loadWorkspace(root);
-  const spec = agentSpec(ws, flow);
+  const spec = await reviewedSpec(ws, flow);
   if (spec.source !== content) throw new FlowError('STALE_PLAN', 'Markdown changed before generation. Save again.');
   const redact = redactor(ws);
   if ([...spec.contexts, ...spec.skills].some(({ source }) => source !== redact(source)) || content !== redact(content))
@@ -38,7 +48,7 @@ export async function prepare({ root, flow, content }: SaveInput) {
   return { ws, spec, redact };
 }
 
-export async function saveDraft(ws: Workspace, spec: ReturnType<typeof agentSpec>, value: Draft) {
+export async function saveDraft(ws: Workspace, spec: Awaited<ReturnType<typeof reviewedSpec>>, value: Draft) {
   const { root } = ws;
   const { flow } = spec;
   const redact = redactor(ws);
@@ -81,6 +91,8 @@ export async function saveDraft(ws: Workspace, spec: ReturnType<typeof agentSpec
     created = true;
     // The source or context may have changed while the agent was working.
     const plan = await validatePlan(await loadWorkspace(root), out);
+    if (plan.reviewRevision !== spec.reviewRevision)
+      throw new FlowError('STALE_PLAN', 'The approved checks changed during generation.');
     if (driver === 'maestro' || policy) {
       const hash = (file: string) => plan.dependencies.find(({ source }) => source === file)?.hash;
       if (
