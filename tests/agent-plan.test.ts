@@ -174,3 +174,10 @@ it.each([
   await expect(input.assertFresh()).rejects.toMatchObject({ code: 'STALE_PLAN' });
   await expect(implementationSnapshot(root, plan, out)).rejects.toMatchObject({ code: 'STALE_PLAN' });
 });
+
+it('reserves the injection module for the host even behind a local import', async () => {
+  await write('helper.mjs', "import './policy.injection.ts'");
+  await write('policy.injection.ts', 'export const status = 503');
+  const ws = await loadWorkspace(root);
+  await expect(createPlan(ws, { ...options, injection: 'policy.injection.ts' })).rejects.toThrow('Only the host');
+});

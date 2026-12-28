@@ -91,7 +91,10 @@ it('keeps reviewed code across author switches and refuses stale or missing impl
       return {
         driver,
         source: 'export function action(){return "test"}',
-        injection: driver === 'e2e' ? 'export const policy = "decline"' : undefined,
+        injection:
+          driver === 'e2e'
+            ? "import type { Response } from './types.ts'; import { reply } from './reply.ts'; export const policy: Response = reply"
+            : undefined,
         bindings: spec.items.map(({ id }) => ({ id, use: 'action', args: {} })),
       };
     });
@@ -108,6 +111,7 @@ it('keeps reviewed code across author switches and refuses stale or missing impl
   await send('configure', { driver: 'playwright', author: 'next' });
   expect(await reviewed()).toEqual(data);
   await send('generate', { flow: first, snapshot: before }, 409);
+  await writeFile(path.join(root, 'reply.ts'), 'export const reply = 503');
   await send('configure', { driver: 'e2e', author: 'next' });
   expect((await fetch(url + 'generated')).status).toBe(404);
   await send('generate', { flow: first });
@@ -115,6 +119,12 @@ it('keeps reviewed code across author switches and refuses stale or missing impl
   expect(paired.plan.driver).toBe('e2e');
   expect(paired.files.map((f: { path: string }) => f.path)).toContain(paired.plan.injection);
   expect((await state()).suite.cases[0]?.problem).toContain('withWeb');
+  expect(paired.files).toContainEqual({ path: 'reply.ts', content: 'export const reply = 503' });
+  expect(paired.plan.dependencies).toContainEqual({ source: 'reply.ts', hash: expect.any(String) });
+  await writeFile(path.join(root, 'reply.ts'), 'export const reply = 502');
+  await session.refresh();
+  expect((await state()).suite.cases[0]?.problem).toContain('dependencies changed');
+  expect((await fetch(url + 'generated')).status).toBe(404);
   await send('configure', { driver: 'playwright', author: 'first' });
   expect(await reviewed()).toEqual(data);
   await writeFile(path.resolve(root, data.plan.module), 'export function action(){return "unreviewed"}');

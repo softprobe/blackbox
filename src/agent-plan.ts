@@ -110,6 +110,20 @@ async function inspectModule(root: string, plan: AgentPlan, review = false, file
     throw new FlowError('INVALID_BINDING', 'Use a separate .injection.ts file.');
   const visited = new Set<string>();
   await init;
+  function syntax(name: string, source: string) {
+    try {
+      const parsed = parse(/\.m?ts$/.test(name) ? stripTypeScriptTypes(source) : source, name);
+      if (name === plan.injection && !review && !parsed[1].length) throw new Error();
+      return parsed;
+    } catch (error) {
+      if (name !== plan.injection) throw error;
+      if (review) return [[], []] as const;
+      throw new FlowError(
+        'INVALID_BINDING',
+        'Supply a TypeScript injection module with exports matching the project API.',
+      );
+    }
+  }
   async function inspect(name: string) {
     if (visited.has(name)) return;
     visited.add(name);
@@ -122,24 +136,9 @@ async function inspectModule(root: string, plan: AgentPlan, review = false, file
       }
       return;
     }
-    if (name === plan.injection) {
-      if (!review) {
-        try {
-          const [, exports] = parse(stripTypeScriptTypes(source), name);
-          if (!exports.length) throw new Error();
-        } catch {
-          throw new FlowError(
-            'INVALID_BINDING',
-            'Supply a TypeScript injection module with exports matching the project API.',
-          );
-        }
-        files?.push({ path: name, content: source });
-      }
-      return;
-    }
     if (name.endsWith('.json')) return;
     if (/\.m?[jt]s$/.test(name)) files?.push({ path: name, content: source });
-    const [imports, exports] = parse(/\.m?ts$/.test(name) ? stripTypeScriptTypes(source) : source, name);
+    const [imports, exports] = syntax(name, source);
     if (!review && name === plan.module) {
       const names = new Set(exports.map((e) => e.n));
       if (plan.injection && names.has('start'))
