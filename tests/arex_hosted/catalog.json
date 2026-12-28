@@ -1,0 +1,165 @@
+{
+  "tenant": "isolated",
+  "app": "travel-ota",
+  "build": "classic",
+  "entryService": "travel-ota",
+  "operations": [
+    {
+      "operation": "search",
+      "entry": "/api/flights/search",
+      "service": "airline",
+      "path": "/airshopping",
+      "client": "resttemplate",
+      "fields": [
+        "IATA_AirShoppingRQ.Request.FlightCriteria.OriginDestCriteria.OriginDepCriteria.IATA_LocationCode",
+        "IATA_AirShoppingRQ.Request.FlightCriteria.OriginDestCriteria.DestArrivalCriteria.IATA_LocationCode",
+        "IATA_AirShoppingRQ.Request.FlightCriteria.OriginDestCriteria.OriginDepCriteria.Date"
+      ]
+    },
+    {
+      "operation": "price",
+      "entry": "/api/flights/book",
+      "service": "airline",
+      "path": "/offerprice",
+      "client": "apache4",
+      "fields": [
+        "IATA_OfferPriceRQ.Request.PricedOffer.OfferRefID",
+        "IATA_OfferPriceRQ.Request.PricedOffer.OfferItemRefID"
+      ]
+    },
+    {
+      "operation": "create",
+      "entry": "/api/flights/book",
+      "service": "airline",
+      "path": "/ordercreate",
+      "client": "okhttp",
+      "fields": [
+        "IATA_OrderCreateRQ.Request.CreateOrder.AcceptSelectedQuotedOfferList.SelectedPricedOffer.OfferRefID",
+        "IATA_OrderCreateRQ.Request.CreateOrder.AcceptSelectedQuotedOfferList.SelectedPricedOffer.SelectedOfferItem.0.OfferItemRefID"
+      ]
+    },
+    {
+      "operation": "booked",
+      "entry": "/api/flights/book",
+      "service": "notification",
+      "path": "/v1/notifications/confirmation",
+      "client": "resttemplate",
+      "fields": [
+        "eventType",
+        "bookingId",
+        "confirmationNumber"
+      ]
+    },
+    {
+      "operation": "authorize",
+      "entry": "/api/flights/payandissue",
+      "service": "payment",
+      "path": "/v1/payments/authorize",
+      "client": "resttemplate",
+      "fields": [
+        "bookingId",
+        "paymentMethod",
+        "amount",
+        "currency",
+        "cardLast4"
+      ]
+    },
+    {
+      "operation": "issue",
+      "entry": "/api/flights/payandissue",
+      "service": "airline",
+      "path": "/orderchange",
+      "client": "feign",
+      "fields": [
+        "_ndcChangeType",
+        "IATA_OrderChangeRQ.Request.OrderChange.Order.OrderID",
+        "IATA_OrderChangeRQ.Request.OrderChange.PaymentFunctions.0.PaymentMethod",
+        "IATA_OrderChangeRQ.Request.OrderChange.PaymentFunctions.0.Amount",
+        "IATA_OrderChangeRQ.Request.OrderChange.PaymentFunctions.0.Currency"
+      ]
+    },
+    {
+      "operation": "ticketed",
+      "entry": "/api/flights/payandissue",
+      "service": "notification",
+      "path": "/v1/notifications/confirmation",
+      "client": "resttemplate",
+      "fields": [
+        "eventType",
+        "bookingId",
+        "confirmationNumber"
+      ]
+    },
+    {
+      "operation": "retrieve",
+      "entry": "/api/flights/orders/query",
+      "service": "airline",
+      "path": "/orderretrieve",
+      "client": "webclient",
+      "fields": [
+        "IATA_OrderRetrieveRQ.Request.OrderValidationFilterCriteria.BookingRefID"
+      ]
+    },
+    {
+      "operation": "refund",
+      "entry": "/api/flights/refund/process",
+      "service": "airline",
+      "path": "/ordercancel",
+      "client": "ning",
+      "fields": [
+        "IATA_OrderCancelRQ.Request.Order.OrderID",
+        "IATA_OrderCancelRQ.Request.Order.BookingRefID"
+      ]
+    },
+    {
+      "operation": "reshop",
+      "entry": "/api/flights/change",
+      "service": "airline",
+      "path": "/airshopping",
+      "client": "jdk",
+      "fields": [
+        "IATA_AirShoppingRQ.Request.FlightCriteria.OriginDestCriteria.OriginDepCriteria.IATA_LocationCode",
+        "IATA_AirShoppingRQ.Request.FlightCriteria.OriginDestCriteria.DestArrivalCriteria.IATA_LocationCode",
+        "IATA_AirShoppingRQ.Request.FlightCriteria.OriginDestCriteria.OriginDepCriteria.Date"
+      ]
+    },
+    {
+      "operation": "change",
+      "entry": "/api/flights/change",
+      "service": "airline",
+      "path": "/orderchange",
+      "client": "apache3",
+      "fields": [
+        "_ndcChangeType",
+        "IATA_OrderChangeRQ.Request.OrderChange.OriginalBookingID",
+        "IATA_OrderChangeRQ.Request.OrderChange.SelectedOffer.OfferRefID",
+        "IATA_OrderChangeRQ.Request.OrderChange.SelectedOffer.OfferItemRefID"
+      ]
+    },
+    {
+      "operation": "services",
+      "entry": "/api/flights/baggage/purchase",
+      "service": "airline",
+      "path": "/servicelist",
+      "client": "okhttp",
+      "fields": [
+        "IATA_ServiceListRQ.Request.Order.OrderID"
+      ]
+    },
+    {
+      "operation": "baggage",
+      "entry": "/api/flights/baggage/purchase",
+      "service": "airline",
+      "path": "/orderchange",
+      "client": "apache4async",
+      "fields": [
+        "_ndcChangeType",
+        "IATA_OrderChangeRQ.Request.OrderChange.bookingId",
+        "IATA_OrderChangeRQ.Request.OrderChange.AdditionalBags",
+        "IATA_OrderChangeRQ.Request.OrderChange.BaggageType",
+        "IATA_OrderChangeRQ.Request.OrderChange.equipmentType"
+      ]
+    }
+  ],
+  "samples": {}
+}
