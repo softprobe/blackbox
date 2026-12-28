@@ -64,13 +64,16 @@ function describe(error: unknown) {
   return error instanceof Error ? error.message : 'Unexpected suite error.';
 }
 
+function inputsFor(ws: Workspace, driver: SuiteDriver, spec: ReturnType<typeof agentSpec>) {
+  return digest(JSON.stringify([ws.config, spec.dependencies, driver]));
+}
+
 // A review covers the exact native files and the settings the runner will read.
 // Changing the author alone does not change either of these.
 async function inspect(ws: Workspace, id: string, driver: SuiteDriver, options: SuiteWatchOptions) {
   const files: SourceFile[] = [];
   const file = driver === 'native' ? undefined : suitePlan(ws, id, driver);
-  const spec = agentSpec(ws, id);
-  const inputs = digest(JSON.stringify([ws.config, spec.dependencies, driver]));
+  const inputs = inputsFor(ws, driver, agentSpec(ws, id));
   try {
     const plan = file ? await validatePlan(ws, file, files) : undefined;
     if (plan && (plan.flow !== id || plan.driver !== driver))
@@ -269,9 +272,13 @@ export class SuiteSession {
   private async generate(ws: Workspace, id: string) {
     const author = this.authors.get(this.author);
     if (!author || this.driver === 'native') throw new Error('Select a driver and a registered coding agent.');
-    const spec = agentSpec(ws, id);
-    if (digest(spec.source) !== this.cases.find((c) => c.flow === id)!.revision)
-      throw new Error('Markdown changed on disk. Reopen this case before generation.');
+    const checkInputs = (current: Workspace) => {
+      const spec = agentSpec(current, id);
+      if (inputsFor(current, this.driver, spec) !== this.reviewed.get(id)?.inputs)
+        throw new Error('The case, context or target changed. Reopen this case before generation.');
+      return spec;
+    };
+    const spec = checkInputs(ws);
     this.watch.waiting('preparing', 'Generating a plan…', spec.items);
     const input: Parameters<SuiteAuthor>[0] = {
       root: ws.root,
@@ -285,6 +292,7 @@ export class SuiteSession {
     };
     try {
       const file = await author(input);
+      checkInputs(await loadWorkspace(ws.root));
       const hash = verifiedPlans.get(input);
       await publishPlan(ws, id, this.driver, file, hash);
       if (hash) this.verified.add(hash);

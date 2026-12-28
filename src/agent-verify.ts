@@ -121,12 +121,11 @@ export function createVerifiedPlanner(options: VerifiedPlannerOptions) {
       if (reply && typeof reply === 'object' && 'requests' in reply)
         throw new FlowError('INVALID_TOOL', 'Expected a nonempty list of observation requests.');
       let candidate: Awaited<ReturnType<typeof saveDraft>>;
-      let pair: Awaited<ReturnType<typeof implementationSnapshot>> | undefined;
+      let pair: Awaited<ReturnType<typeof implementationSnapshot>>;
       try {
         candidate = await saveDraft(ws, spec, reply);
-        if (candidate.plan.driver === 'maestro' || candidate.plan.injection)
-          pair = await implementationSnapshot(ws.root, candidate.plan, candidate.planFile);
-        if (pair && candidate.plan.driver === 'maestro' && options.validateDraft) {
+        pair = await implementationSnapshot(ws.root, candidate.plan, candidate.planFile);
+        if (candidate.plan.driver === 'maestro' && options.validateDraft) {
           const { source, injection } = pair;
           const { header, commands } = validateMaestro(source, candidate.plan.items);
           try {
@@ -156,9 +155,9 @@ export function createVerifiedPlanner(options: VerifiedPlannerOptions) {
       input.log(`Attempt ${attempt} plan: ${planFile}`);
       const hash = digest(JSON.stringify(plan));
       progress(`Verifying attempt ${attempt} of ${maxAttempts}…`);
-      await pair?.assertFresh();
+      await pair.assertFresh();
       const raw = await verify({ root: ws.root, planFile, plan: structuredClone(plan), attempt });
-      await pair?.assertFresh();
+      await pair.assertFresh();
       const result = checkResult(raw, plan, hash);
       const current = await validatePlan(await loadWorkspace(ws.root), planFile);
       if (digest(JSON.stringify(current)) !== hash)

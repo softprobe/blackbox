@@ -98,7 +98,7 @@ export function agentSpec(ws: Workspace, file: string) {
   };
 }
 
-export function digest(content: string) {
+export function digest(content: string | Buffer) {
   return createHash('sha256').update(content).digest('hex');
 }
 
@@ -305,33 +305,37 @@ export async function diffPlan(ws: Workspace, file: string, previous?: string) {
   return { flow: selected.flow, changes };
 }
 
-// Snapshot both inputs and their identity. Replacing and then restoring bytes
-// during a run must not count as verification of an untouched pair.
+// Pin local imports, context and binary assets as well as the executable pair.
+// File identities detect edits even when a handler restores the original bytes.
 export async function implementationSnapshot(root: string, plan: AgentPlan, planFile?: string) {
-  const paths = [plan.module, ...(plan.injection ? [plan.injection] : []), ...(planFile ? [planFile] : [])];
+  const hashes = new Map(plan.dependencies.map(({ source, hash }) => [source, hash]));
+  const paths = new Set([plan.module, ...hashes.keys()]);
+  if (plan.injection) paths.add(plan.injection);
+  if (planFile) paths.add(planFile);
   async function snapshot() {
     return Promise.all(
-      paths.map(async (name) => {
+      Array.from(paths, async (name) => {
         const file = await localFile(root, name);
         const info = await stat(file, { bigint: true });
-        const text = await readFile(file, 'utf8');
+        const bytes = await readFile(file);
         if (
           name === planFile
-            ? !isDeepStrictEqual(JSON.parse(text), plan)
-            : !plan.dependencies.some((entry) => entry.source === name && entry.hash === digest(text))
+            ? !isDeepStrictEqual(JSON.parse(bytes.toString()), plan)
+            : hashes.get(name) !== digest(bytes)
         )
-          throw new FlowError('STALE_PLAN', name + ' changed after validation.');
-        return { text, ino: info.ino, ctime: info.ctimeNs };
+          throw new FlowError('STALE_PLAN', name + ': plan or dependencies changed after validation.');
+        const text = name === plan.module || name === plan.injection ? bytes.toString() : undefined;
+        return { name, text, ino: info.ino, ctime: info.ctimeNs };
       }),
     );
   }
   const initial = await snapshot();
   return {
-    source: initial[0]!.text,
-    injection: plan.injection ? initial[1]!.text : undefined,
+    source: initial[0]!.text!,
+    injection: plan.injection ? initial.find((file) => file.name === plan.injection)!.text : undefined,
     async assertFresh() {
       if (!isDeepStrictEqual(initial, await snapshot()))
-        throw new FlowError('STALE_PLAN', 'Maestro plan or source changed during execution.');
+        throw new FlowError('STALE_PLAN', 'Plan or source changed during execution.');
     },
   };
 }

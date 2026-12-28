@@ -185,6 +185,15 @@ it('bounds calls, checks tool scope and refuses evidence for stale or incomplete
     run({
       verify: async (r) => {
         await write(flow, content.replace('wet', 'dry'));
+        await write(flow, content);
+        return basic.verify(r);
+      },
+    }),
+  ).rejects.toThrow('changed during execution');
+  await expect(
+    run({
+      verify: async (r) => {
+        await write(flow, content.replace('wet', 'dry'));
         return basic.verify(r);
       },
     }),

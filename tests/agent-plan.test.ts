@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { agentSpec, createPlan, diffPlan, validatePlan } from '../src/agent-plan.js';
+import { agentSpec, createPlan, diffPlan, implementationSnapshot, validatePlan } from '../src/agent-plan.js';
 import { loadWorkspace } from '../src/workspace.js';
 
 const flow = 'uwright/flows/status.flow.md';
@@ -155,4 +155,22 @@ it('pins package dependencies and rejects untrackable imports', async () => {
     await write(moduleFile, source + '; export function run(){}');
     await expect(validatePlan(ws, out)).rejects.toMatchObject({ code: 'INVALID_BINDING' });
   }
+});
+
+it.each([
+  'helper.mjs',
+  flow,
+  'uwright/flows/CONTEXT.md',
+  'uwright/flows/assets/data.txt',
+])('rejects changes to %s between validation, execution and verification', async (name) => {
+  const asset = 'uwright/flows/assets/fixture.bin';
+  await writeFile(path.join(root, asset), Buffer.from([0xff, 0x01]));
+  const ws = await loadWorkspace(root);
+  await createPlan(ws, options);
+  const plan = await validatePlan(ws, out);
+  const input = await implementationSnapshot(root, plan, out);
+  await input.assertFresh();
+  await write(name, 'different');
+  await expect(input.assertFresh()).rejects.toMatchObject({ code: 'STALE_PLAN' });
+  await expect(implementationSnapshot(root, plan, out)).rejects.toMatchObject({ code: 'STALE_PLAN' });
 });

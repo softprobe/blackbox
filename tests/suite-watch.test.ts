@@ -163,3 +163,34 @@ it('continues after a failure, retains per-case evidence and stops the queue on 
   await send('select', { flow: first });
   expect((await state()).suite.cases.map((c) => c.status)).toEqual(['stopped', 'skipped']);
 }, 60000);
+
+it('checks the selected context and target before sharing a spec or publishing a new plan', async () => {
+  let calls = 0;
+  const make = createSuiteAuthor(({ spec }) => ({
+    driver: 'playwright',
+    source: 'export function run(){ return "ready" }',
+    bindings: spec.items.map(({ id }) => ({ id, use: 'run' })),
+  }));
+  const { root, send, session, state } = await open({
+    driver: 'playwright',
+    authors: {
+      trusted: async (input) => {
+        calls++;
+        await writeFile(path.join(input.root, 'uwright/flows/CONTEXT.md'), 'Edited during generation.');
+        return make(input);
+      },
+    },
+  });
+  await session.createCase(first, markdown);
+  await writeFile(path.join(root, 'uwright/flows/CONTEXT.md'), 'New instructions.');
+  expect(await send('generate', { flow: first }, 409)).toContain('changed');
+  await session.refresh();
+  await writeFile(path.join(root, 'uwright/config.yaml'), 'target: {baseUrl: https://other.example}');
+  expect(await send('generate', { flow: first }, 409)).toContain('changed');
+  expect(calls).toBe(0);
+  await session.refresh();
+  expect(await send('generate', { flow: first }, 409)).toContain('changed');
+  expect(calls).toBe(1);
+  const plan = (await state()).suite.cases[0]!.plan!;
+  await expect(readFile(path.join(root, plan))).rejects.toMatchObject({ code: 'ENOENT' });
+});
