@@ -12,6 +12,7 @@
     "dist",
     "AGENT.md",
     "SUITES.md",
+    "SESSION.md",
     "AUTHORS.md",
     "examples/codex-author.mjs",
     "!dist/telemetry.js",

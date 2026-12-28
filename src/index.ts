@@ -6,6 +6,7 @@ import { FlowError } from './model.js';
 import { loadWorkspace, parseDocument, validateDocument } from './workspace.js';
 
 export type { WebHost } from './agent-run.js';
+export { forkSession, type SessionForkOptions } from './session-fork.js';
 export {
   createSuiteAuthor,
   createVerifiedSuiteAuthor,

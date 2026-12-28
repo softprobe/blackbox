@@ -36,6 +36,8 @@ uwright/
 - The built-in AI compiler uses its own locks. It needs no coding agent. Generated plans use Playwright handler modules, e2e session modules or Maestro YAML. An optional paired `.injection.ts` belongs to the trusted host. Editing the Markdown, either source, or a pinned dependency invalidates that implementation. Selecting a different author only affects future generation.
 - Store reports, traces and screenshots in the private artifacts directory. Each execution gets fresh evidence. Never commit credentials or raw session payloads.
 
+Use [a captured Blackbox session](SESSION.md) to propose a new case from approved evidence. Review the Markdown before adding it to the suite.
+
 ## Review and run
 
 Choose the driver. Review Generated Code and the exact file paths before running. Select a case, a folder or the entire suite. Every selected case must satisfy the same target. A missing plan, unsupported target, stale source or failed check prevents a passing suite. Fix the code or choose a compatible target. Keep every requested assertion.
