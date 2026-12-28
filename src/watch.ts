@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { AgentPlan, SourceFile } from './agent-plan.js';
 import { withFavicon } from './favicon.js';
 import { type Config, FlowError } from './model.js';
+import type { SuiteSession } from './suite-watch.js';
 
 const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('pause') }),
@@ -62,6 +63,7 @@ export class Watch {
   private code?: string;
   private savePlan?: (content: string) => Promise<void>;
   private running?: Promise<void>;
+  private suite?: SuiteSession;
   private saving = false;
   private state: {
     status: string;
@@ -90,8 +92,29 @@ export class Watch {
     public title: string,
     private readonly ai: Config['ai'],
   ) {}
+  setSuite(suite: SuiteSession) {
+    this.suite = suite;
+  }
+  caseResult() {
+    return structuredClone(this.state);
+  }
+  restoreCase(result: ReturnType<Watch['caseResult']>) {
+    this.state = structuredClone(result);
+    this.emit();
+  }
+  beginCase() {
+    this.startRequested = true;
+    this.state.status = 'running';
+    delete this.state.planning;
+    this.state.message = '';
+    this.emit();
+  }
+  resetSignal() {
+    this.controller = new AbortController();
+  }
   setRedactor(redact: (value: string) => string) {
-    this.redact = redact;
+    // Native execution supplies the active case's secrets. A suite already covers every case.
+    if (!this.suite?.running) this.redact = redact;
   }
   setRerun(rerun: () => Promise<void>) {
     this.rerun = rerun;
@@ -111,7 +134,7 @@ export class Watch {
     this.paused = this.pauseRequested = false;
     this.page = undefined;
     this.latest = undefined;
-    this.controller = new AbortController();
+    if (!this.suite?.running) this.resetSignal();
     this.state = {
       status: 'starting',
       current: '',
@@ -158,11 +181,12 @@ export class Watch {
     this.resumed?.();
     this.started?.();
     await this.running;
+    await this.suite?.pending?.catch(() => {});
     for (const client of this.clients) client.end();
     await new Promise<void>((resolve, reject) => this.server.close((error) => (error ? reject(error) : resolve())));
   }
   async waitForViewer() {
-    if (!this.connected)
+    if (!this.connected && !this.suite)
       await new Promise<void>((resolve) => {
         this.viewerConnected = resolve;
       });
@@ -188,7 +212,7 @@ export class Watch {
     for (const res of this.clients) if (!res.writableNeedDrain) res.write(event);
   }
   private stateEvent() {
-    return `data: ${this.json({ ...this.state, title: this.title })}\n\n`;
+    return `data: ${this.json({ ...this.state, title: this.title, suite: this.suite?.state })}\n\n`;
   }
   emit() {
     const data = this.stateEvent();
@@ -202,6 +226,7 @@ export class Watch {
       actions: [],
     }));
     this.state.ready = ready;
+    if (ready) delete this.state.planning;
     this.emit();
   }
   async boundary(text: string, id?: string, parentId?: string, kind: StepKind = 'step', section = 'steps') {
@@ -312,6 +337,16 @@ export class Watch {
       this.viewerConnected?.();
       return;
     }
+    if (
+      this.suite &&
+      req.method === 'GET' &&
+      url.searchParams.has('flow') &&
+      url.searchParams.get('flow') !== this.suite.state.selected
+    ) {
+      res.writeHead(409);
+      res.end('Selected case changed.');
+      return;
+    }
     if (req.method === 'GET' && url.pathname === `${base}/generated`) {
       if (!this.code) {
         res.writeHead(404);
@@ -323,6 +358,12 @@ export class Watch {
       return;
     }
     if (req.method === 'GET' && url.pathname === `${base}/source`) {
+      if (this.suite) {
+        const source = this.suite.source();
+        res.writeHead(source ? 200 : 404, { 'Content-Type': 'application/json' });
+        res.end(this.json(source ?? {}));
+        return;
+      }
       const content = await readFile(this.source, 'utf8');
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ content: this.savePlan ? this.redact(content) : content, revision: hash(content) }));
@@ -349,6 +390,7 @@ export class Watch {
       res.end();
       return;
     }
+    req.setEncoding('utf8');
     let body = '';
     for await (const part of req) {
       body += String(part);
@@ -358,7 +400,36 @@ export class Watch {
         return;
       }
     }
-    const parsed = commandSchema.safeParse(JSON.parse(body));
+    let payload: { type?: string } | null;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      res.writeHead(400);
+      res.end('Expected a JSON command.');
+      return;
+    }
+    if (this.suite) {
+      if (!['pause', 'resume', 'stop', 'click', 'key', 'text', 'scroll'].includes(payload?.type ?? '')) {
+        try {
+          const result = await this.suite.command(payload);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(this.json(result));
+        } catch (error) {
+          res.writeHead(409, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end(this.redact(error instanceof Error ? error.message : 'Suite command failed.'));
+        }
+        return;
+      }
+      if (
+        !this.suite.running ||
+        (payload?.type !== 'stop' && (!this.active || this.signal.aborted || this.state.driver === 'maestro'))
+      ) {
+        res.writeHead(409);
+        res.end('This command is unavailable in the current suite state.');
+        return;
+      }
+    }
+    const parsed = commandSchema.safeParse(payload);
     if (!parsed.success) {
       res.writeHead(400);
       res.end();
@@ -530,6 +601,8 @@ Recent failure: ${JSON.stringify(recent)}`,
   }
   private async html() {
     const template = await readFile(new URL('./templates/watch.html', import.meta.url), 'utf8');
-    return withFavicon(template);
+    if (!this.suite) return withFavicon(template);
+    const suite = await readFile(new URL('./templates/suite.html', import.meta.url), 'utf8');
+    return withFavicon(template.replace('<!-- suite -->', () => suite));
   }
 }

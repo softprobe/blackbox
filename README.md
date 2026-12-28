@@ -6,6 +6,27 @@ With a coding agent, [author and run driver-native plans](AGENT.md) using the ag
 
 Use `npx uwright watch status.plan.json` to [review generated code and run a web plan live](AGENT.md#review-generated-code-and-run-a-plan-in-watch). This viewer serves the code locally. With a trusted observer and an isolated runner, you can [let your coding agent explore the app, run candidates and repair broken interactions on save](AGENT.md#explore-and-verify-on-save).
 
+## Manage a suite
+
+In a trusted workspace, run `npx uwright watch` without a file. The [suite layout](SUITES.md) uses one `.flow.md` file per case. Folders under `uwright/flows/` group related tests. Open a case, create one in a subfolder or fork an existing case. Save Markdown before running. Saving a suite case writes the file without starting a test or calling a coding agent.
+
+Choose a case, folder or the whole suite. Watch runs cases one at a time, tracks each outcome and continues after failures. Stop ends the current run and skips remaining cases. Selecting a finished case restores its results and logs for this session. Keep the private Watch URL local.
+
+The built-in compiler uses your existing locks and AI settings. Choose Playwright, e2e or Maestro to inspect a saved plan and its generated files. Only run code you trust, including every module in a batch. Changing the coding agent affects the next generation request. It leaves existing implementations intact. Generation requires an explicitly configured author. A missing or changed plan blocks that case until reviewed again. Paired Arex files require an injection host. The [suite SDK](SUITES.md) accepts trusted authors and hosts.
+
+A trusted host can add a user-reviewed fork from a captured session. Pass the Markdown only after reviewing the source actions and sanitized traces. Creating a case never replaces another file. If your editor writes a new case directly, call `session.refresh()` to rediscover the tree.
+
+```ts
+import { watchSuite } from 'uwright';
+
+const session = await watchSuite();
+await session.createCase('uwright/flows/checkout/retry.flow.md', reviewedMarkdown);
+console.log(session.url);
+// On shutdown, await session.close().
+```
+
+Use `npx uwright watch <file.flow.md>` or `npx uwright watch <file.plan.json>` to open the dedicated single-test view.
+
 ## See it in action
 
 ![Edit a Markdown flow in Uwright, then watch it run live against Softprobe Blackbox Explorer](assets/uwright-markdown-live.gif)

@@ -1,10 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { registerHooks } from 'node:module';
 import path from 'node:path';
 import type { SaveInput } from './agent-author.js';
 import type { MaestroOptions } from './agent-maestro.js';
 import { type AgentPlan, agentSpec, digest, redactor, relative, type SourceFile, validatePlan } from './agent-plan.js';
-import { runPlan } from './agent-run.js';
+import { runFresh, type WebHost } from './agent-run.js';
 import { verifiedPlans } from './agent-verify.js';
 import { FlowError, type Workspace } from './model.js';
 import { Watch } from './watch.js';
@@ -15,6 +13,7 @@ export type AgentWatchOptions = MaestroOptions & {
   flow?: string;
   plan?: string;
   headed?: boolean;
+  withWeb?: WebHost;
   onSave?(input: {
     root: string;
     flow: string;
@@ -25,26 +24,17 @@ export type AgentWatchOptions = MaestroOptions & {
   }): string | void | Promise<string | void>;
 };
 
-// Isolate the handler module graph on each run. Querying the entry alone
-// would still leave stale transitive ESM imports in Node's module cache.
-async function execute(ws: Workspace, plan: AgentPlan, watch: Watch, options: MaestroOptions & { planFile: string }) {
-  const revision = '?uwright=' + randomUUID();
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      const result = next(specifier, context);
-      if (!context.parentURL?.endsWith(revision) || !specifier.startsWith('.')) return result;
-      return { ...result, url: result.url + revision };
-    },
-  });
-  try {
-    const result = await runPlan(ws, plan, watch, revision, options);
-    watch.evidence(result.evidenceFile);
-    if (watch.signal.aborted) watch.done('stopped');
-    else if (!result.passed) watch.fail(new Error(result.error));
-    else watch.done('passed');
-  } finally {
-    hooks.deregister();
-  }
+export async function executeReviewed(
+  ws: Workspace,
+  plan: AgentPlan,
+  watch: Watch,
+  options: MaestroOptions & { planFile: string; withWeb?: WebHost },
+) {
+  const result = await runFresh(ws, plan, watch, options);
+  watch.evidence(result.evidenceFile);
+  if (watch.signal.aborted) watch.done('stopped');
+  else if (!result.passed) watch.fail(new Error(result.error));
+  else watch.done('passed');
 }
 
 async function load(ws: Workspace, file: string, flow?: string) {
@@ -130,7 +120,7 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
       return;
     }
     if (options.headed) ws.config.target.headless = false;
-    await execute(ws, reviewed.plan, watch, { ...options, planFile: reviewed.file });
+    await executeReviewed(ws, reviewed.plan, watch, { ...options, planFile: reviewed.file });
   });
   return { url: await watch.start(), loadPlan, close: () => watch.close() };
 }
