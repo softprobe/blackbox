@@ -250,6 +250,7 @@
       const result = await command({ type: "save", flow, revision: draft.revision, content: draft.content, snapshot: state.snapshot });
       if (!result) return;
       drafts.delete(flow);
+      if (state.selected === flow && result.discarded) return loadSource();
       if (state.selected === flow) {
         revision = result.revision;
         saved = editor.value;
@@ -477,7 +478,7 @@
       $("#generate").hidden = native || !state.authors.length || state.running;
       $("#generated-tab").hidden = native || s.generated === undefined;
       if (s.planning === "waiting" && currentCase?.problem) {
-        $("#status").textContent = currentCase.files?.length ? "Needs setup" : "Needs plan";
+        $("#status").textContent = native || currentCase.files?.length ? "Needs setup" : "Needs plan";
         $("#message").textContent = "";
       }
       $("#fork").hidden = state.running;

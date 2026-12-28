@@ -165,6 +165,22 @@
       #code-plan li{padding:12px}
       .binding-args{margin-left:0}
       }
+      #outcome-review{width:min(640px,94vw);max-height:88dvh;border:1px solid #dce6dc;border-radius:15px;padding:24px;color:#29382e;box-shadow:0 30px 70px #142d2130;overflow-wrap:anywhere}
+      #outcome-review::backdrop{background:#13231d60}
+      #outcome-title{font-size:20px}
+      #outcome-reason{font-size:13px;line-height:1.55;color:#526158;margin-bottom:18px}
+      #outcome-criteria{display:grid;gap:10px}
+      #outcome-criteria section{border-radius:9px;padding:14px;background:#eaf4ed;color:#235a3b;font-size:13px;line-height:1.5;min-width:0}
+      #outcome-criteria .previous{background:#fdf0eb;color:#823f32}
+      #outcome-criteria ol{list-style:decimal;white-space:pre-wrap;padding-left:1.4em}
+      #outcome-criteria li{margin-top:6px}
+      #outcome-review .controls{margin-top:22px;justify-content:flex-end}
+      #outcome-discard{margin-right:auto}
+      #outcome-discard[hidden]{display:none}
+      #outcome-failure{white-space:pre-wrap;overflow-wrap:anywhere;color:#8a3023;background:#fff1ee;border-radius:8px;font-size:13px;line-height:1.55;margin-bottom:14px;padding:14px}
+      #outcome-failure:empty{display:none}
+      #outcome-failure strong{display:block;margin-bottom:6px}
+      #outcome-failure b{display:inline-block;min-width:78px}
     </style>
   </head>
   <body>
@@ -212,6 +228,7 @@
             </div>
           </div>
           <div class="plan-body">
+            <p id="outcome-note" class="empty-plan" hidden>Driver assertions only. These outcomes have no independent checks.</p>
             <ol id="plan"></ol>
             <p id="empty-plan" class="empty-plan" role="alert">Preparing your test plan…</p>
           </div>
@@ -252,6 +269,7 @@
                   </p>
                 </div>
               </div>
+              <div id="outcome-failure" role="alert"></div>
               <div class="screen" id="screen">
                 <div class="screen-empty">
                   <div id="live-waiting"><strong>Waiting for the application</strong>The live browser will appear here.</div>
@@ -339,6 +357,17 @@
         </section>
       </div>
     </main>
+    <dialog id="outcome-review" aria-labelledby="outcome-title">
+      <div class="eyebrow" id="outcome-flow"></div>
+      <h2 id="outcome-title">Review expected outcomes</h2>
+      <p id="outcome-reason"></p>
+      <div id="outcome-criteria"></div>
+      <div class="controls">
+        <button class="text-button" id="outcome-discard">Discard edits</button>
+        <button class="btn" id="outcome-edit" autofocus>Keep editing</button>
+        <button class="btn primary" id="outcome-approve">Approve and save</button>
+      </div>
+    </dialog>
     <!-- suite -->
     <script>
       const $ = (s) => document.querySelector(s);
@@ -351,14 +380,71 @@
         queue = Promise.resolve(),
         lastCheck = "",
         selectedId = "";
+      function reviewOutcomes(change) {
+        const dialog = $("#outcome-review");
+        const generating = change.action === "generate";
+        const previous = JSON.stringify(change.before) !== JSON.stringify(change.after) && change.before.length;
+        $("#outcome-flow").textContent = change.flow;
+        $("#outcome-reason").textContent = change.reason ||
+          "These outcomes determine when this test passes. Review the changes before saving.";
+        const group = (title, values, style) => {
+          const section = element("section", "", style);
+          const list = element("ol", "");
+          list.append(...values.map(text => element("li", text)));
+          section.append(element("strong", title), list);
+          return section;
+        };
+        const criteria = $("#outcome-criteria");
+        criteria.replaceChildren();
+        if (previous) criteria.append(group("Before", change.before, "previous"));
+        criteria.append(group(previous ? "Proposed" : "Expected outcomes", change.after));
+        $("#outcome-edit").textContent = generating ? "Cancel" : "Keep editing";
+        $("#outcome-discard").hidden = generating;
+        $("#outcome-approve").textContent = change.action === "save and generate" ?
+          "Approve, save and generate" : "Approve and " + change.action;
+        return new Promise(resolve => {
+          dialog.returnValue = "";
+          dialog.onclose = () => resolve(dialog.returnValue);
+          $("#outcome-approve").onclick = () => dialog.close("approve");
+          $("#outcome-discard").onclick = () => dialog.close("discard");
+          $("#outcome-edit").onclick = () => dialog.close();
+          dialog.showModal();
+        });
+      }
+      function renderOutcomeFailure(steps) {
+        const panel = $("#outcome-failure");
+        panel.replaceChildren();
+        const index = steps.findIndex(item => item.outcome?.status === "failed");
+        if (index < 0) return;
+        const item = steps[index];
+        const { expected, observed, error } = item.outcome;
+        const wanted = expected?.visible !== undefined ?
+          expected.visible + (expected.selector ? " in " + expected.selector : "") :
+          expected?.check ? expected.check + (expected.args === undefined ? "" : " " + JSON.stringify(expected.args)) : item.text;
+        const field = (title, value) => {
+          const row = element("div", "");
+          row.append(element("b", title), document.createTextNode(value));
+          return row;
+        };
+        panel.append(element("strong", "Step " + (index+1) + " failed · " + item.text),
+          field("Expected", wanted), field("Observed", observed || error || "No observation returned"));
+      }
       const send = (payload) => {
         const task = queue.then(async () => {
           try {
-            const r = await fetch("command", {
+            const post = data => fetch("command", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(payload),
+              body: JSON.stringify(data),
             });
+            let r = await post(payload);
+            if (r.status === 409 && r.headers.get("Content-Type")?.startsWith("application/json")) {
+              const {review} = await r.json();
+              const choice = await reviewOutcomes(review);
+              if (choice === "discard") return {discarded:true};
+              if (choice !== "approve") return null;
+              r = await post({...payload,approval:review.approval,snapshot:review.snapshot});
+            }
             if (!r.ok) {
               commandError(await r.text());
               return null;
@@ -415,6 +501,10 @@
               : "Preparing"
             : s.status);
         $("#status").className = "badge " + (problem ? "failed" : s.status);
+        if (s.priorRevision && done) {
+          $("#status").className = "badge";
+          $("#status").textContent = "Previous version";
+        }
         $("#current").textContent =
           s.current || planning || (maestro && s.status === "running" && "Running Maestro…") ||
           (s.status === "starting"
@@ -428,6 +518,9 @@
                   : s.status === "stopped"
                     ? "Test stopped"
                     : "Preparing your test");
+        if (s.priorRevision) $("#current").textContent = done ? "Run again to test saved changes" :
+          "Previous version · " + $("#current").textContent;
+        $("#outcome-note").hidden = !s.driverOnly;
         $("#message").textContent = problem ? "" : s.message;
         $("#logs").textContent = s.logs.join("\n");
         $("#start").hidden = s.status !== "starting" || done;
@@ -493,6 +586,10 @@
           text.className = "step-text";
           text.textContent = item.text;
           copy.append(label, text);
+          if (item.outcome?.status === "unreviewed")
+            copy.append(element("span", "No independent check", "step-detail"));
+          if (item.outcome?.status === "passed")
+            copy.append(element("span", "Independent check passed", "step-detail"));
           li.append(button);
           if (item.detail) {
             let structured;
@@ -536,6 +633,7 @@
           return li;
         };
         $("#plan").replaceChildren(...roots.map(renderStep));
+        renderOutcomeFailure(s.plan);
         $("#report").replaceChildren();
         if (s.evidenceFile) $("#report").textContent = "Evidence · " + s.evidenceFile;
         if (s.report) {
@@ -826,7 +924,10 @@
           content: $("#source").value,
           revision,
         });
-        if (result) revision = result.revision;
+        if (result?.discarded) {
+          revision = "";
+          await edit();
+        } else if (result) revision = result.revision;
         saving = false;
         $("#save").disabled = generated !== undefined && !$("#pause").hidden;
       };

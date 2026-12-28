@@ -8,7 +8,7 @@ Use `npx uwright watch status.plan.json` to [review generated code and run a web
 
 ## Manage a suite
 
-In a trusted workspace, run `npx uwright watch` without a file. The [suite layout](SUITES.md) uses one `.flow.md` file per case. Folders under `uwright/flows/` group related tests. Open a case, create one in a subfolder or fork an existing case. Save Markdown before running. Saving a suite case writes the file without starting a test or calling a coding agent.
+In a trusted workspace, run `npx uwright watch` without a file. The [suite layout](SUITES.md) uses one `.flow.md` file per case. Folders under `uwright/flows/` group related tests. Open a case, create one in a subfolder or fork an existing case. Save Markdown before running. [Review changed outcomes](SUITES.md#review-changes-to-success-criteria) before approving them. Saving a suite case writes the file without starting a test or calling a coding agent.
 
 Choose a case, folder or the whole suite. Watch runs cases one at a time, tracks each outcome and continues after failures. Stop ends the current run and skips remaining cases. Selecting a finished case restores its results and logs for this session. Keep the private Watch URL local.
 

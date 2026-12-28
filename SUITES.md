@@ -38,6 +38,74 @@ uwright/
 
 Use [a captured Blackbox session](SESSION.md) to propose a new case from approved evidence. Review the Markdown before adding it to the suite.
 
+## Review changes to success criteria
+
+Write an observable result for each expected outcome. For a browser case,
+put the independent check at the end of the same Markdown list item.
+
+```md
+## Expected Outcome
+- The payment confirmation is visible. `{"selector":"#receipt","visible":"Payment confirmed"}`
+```
+
+Keep the visible label and selector specific to your application. Uwright
+compares the actual result with the Markdown check. A handler returning
+“passed” cannot satisfy this check on a different screen. In **Live view**,
+inspect the failed check and compare **Expected** with **Observed**.
+An outcome without an independent check is labeled as such. Approving its
+wording does not turn it into an independent assertion.
+
+Editing steps alone leaves the success criteria intact. If an edit changes
+the wording, order, number or checks of the expected outcomes, **Save
+Markdown** opens a comparison of the saved and proposed criteria. **Keep
+editing** preserves your draft. **Discard edits** reloads the saved file.
+**Approve and save** accepts the exact changes shown. A concurrent edit or
+a different selection requires a fresh review. In suite mode save and
+generation are separate. In a single-case viewer with an author attached,
+approval can also start generation and configured verification.
+
+Before generating from previously unreviewed prose, explicitly review the
+outcomes. Keep the approval under `uwright/reviews/` with the case and
+review its diff with any changed Markdown. A generated implementation or
+repair has no authority to approve the change. Review the implementation
+separately and run it again to obtain fresh evidence.
+
+### Review an external edit
+
+From the project root, inspect what changed. Compare `before` and `outcomes`
+with the business requirement, including the values inside each check.
+
+```sh
+npx uwright review uwright/flows/checkout/retry.flow.md
+```
+
+If the change is intentional, paste the displayed `revision` in place of
+`REVIEWED_REVISION` and approve it. Regenerate the affected plan afterward.
+
+```sh
+npx uwright review uwright/flows/checkout/retry.flow.md --approve REVIEWED_REVISION
+```
+
+### Pin a trusted verifier
+
+For outcomes that depend on a backend, review the [check module](AGENT.md#trusted-check-modules)
+and its imports before running any of them. Confirm that missing evidence
+and mismatches throw an error. The module runs with your permissions.
+Record its SHA-256 digest from a trusted copy.
+
+```sh
+shasum -a 256 checks.mjs
+```
+
+Replace `REVIEWED_SHA256` with the recorded digest. Store that value in
+reviewed CI configuration. Computing a fresh hash on every run would accept
+an edited verifier. The pin covers this file alone, so review dependencies
+and lockfile changes separately.
+
+```sh
+npx uwright watch --driver playwright --checks checks.mjs --checks-hash REVIEWED_SHA256
+```
+
 ## Review and run
 
 Choose the driver. Review Generated Code and the exact file paths before running. Select a case, a folder or the entire suite. Every selected case must satisfy the same target. A missing plan, unsupported target, stale source or failed check prevents a passing suite. Fix the code or choose a compatible target. Keep every requested assertion.

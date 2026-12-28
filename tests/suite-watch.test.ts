@@ -82,6 +82,8 @@ it('creates and forks nested cases without clobbering files, accepting cross-ori
   expect((await state()).suite.cases).toHaveLength(4);
 });
 
+const guarded = markdown.replace('Confirmed.', 'Confirmed. `{"visible":"Confirmed"}`');
+
 it('keeps reviewed code across author switches and refuses stale or missing implementations', async () => {
   const called: string[] = [];
   const author = (name: string) =>
@@ -102,7 +104,7 @@ it('keeps reviewed code across author switches and refuses stale or missing impl
     driver: 'playwright',
     authors: { first: author('first'), next: author('next') },
   });
-  await session.createCase(first, markdown);
+  await session.createCase(first, guarded);
   const before = (await state()).suite.snapshot;
   await send('generate', { flow: first });
   const reviewed = () => fetch(url + 'generated').then((r) => r.json());
@@ -150,7 +152,7 @@ it('continues after a failure, retains per-case evidence and stops the queue on 
   });
   const { state, root, send, session } = await open({ driver: 'playwright', authors: { test: author } });
   for (const id of [first, second]) {
-    await session.createCase(id, markdown);
+    await session.createCase(id, guarded);
     await send('generate', { flow: id });
   }
   const flows = [second, first];
@@ -191,7 +193,7 @@ it('checks the selected context and target before sharing a spec or publishing a
       },
     },
   });
-  await session.createCase(first, markdown);
+  await session.createCase(first, guarded);
   await writeFile(path.join(root, 'uwright/flows/CONTEXT.md'), 'New instructions.');
   expect(await send('generate', { flow: first }, 409)).toContain('changed');
   await session.refresh();
@@ -213,12 +215,12 @@ it.each([
   const author = createSuiteAuthor(({ spec }) => ({
     driver: 'playwright',
     source:
-      'export async function read({page}) { await page.setContent("<h1>Paid</h1>"); return page.innerText("h1") }',
+      'export async function read({page}) { await page.setContent("<h1>Confirmed</h1>"); return page.innerText("h1") }',
     bindings: spec.items.map(({ id }) => ({ id, use: 'read' })),
   }));
   const { session, root, state, send } = await open({ driver: 'playwright', authors: { A: author, B: author } });
   for (const flow of [first, second]) {
-    await session.createCase(flow, markdown);
+    await session.createCase(flow, guarded);
     await send('generate', { flow });
   }
   await send('run', { flows: [first, second] });
@@ -226,11 +228,42 @@ it.each([
   await send('configure', { driver: 'playwright', author: 'B' });
   expect((await state()).suite.run?.status).toBe('passed');
 
-  if (change === 'added') await writeFile(path.join(root, 'uwright/flows/new.flow.md'), markdown);
+  if (change === 'added') await writeFile(path.join(root, 'uwright/flows/new.flow.md'), guarded);
   else if (change === 'removed') await rm(path.join(root, first));
-  else await writeFile(path.join(root, first), markdown + '\n');
+  else await writeFile(path.join(root, first), guarded + '\n');
   await send('select', { flow: second });
   const { suite } = await state();
   expect(suite.run).toBeUndefined();
   expect(suite.cases.find((c) => c.flow === second)?.status).toBe('passed');
 }, 60000);
+
+it('requires a fresh comparison when externally edited goals replace the approved ones', async () => {
+  const calls: string[] = [];
+  const author = createSuiteAuthor(({ spec }) => {
+    calls.push(spec.source);
+    return {
+      driver: 'playwright',
+      source: 'export function action(){return "test"}',
+      bindings: spec.items.map(({ id }) => ({ id, use: 'action' })),
+    };
+  });
+  const { root, send, session, state, url } = await open({ driver: 'playwright', authors: { test: author } });
+  await session.createCase(first, guarded);
+  await send('generate', { flow: first });
+  const changed = guarded.replace('"Confirmed"', '"Pending"');
+  await writeFile(path.join(root, first), changed);
+  await session.refresh();
+  expect((await state()).suite.cases[0]!.problem).toBeTruthy();
+  expect((await fetch(url + 'generated')).status).toBe(404);
+  const { review } = JSON.parse(await send('generate', { flow: first }, 409));
+  expect(review.before[0]).toContain('"Confirmed"');
+  expect(review.after[0]).toContain('"Pending"');
+  await send('configure', { driver: 'native', author: 'test' });
+  expect((await state()).suite.cases[0]!.problem).toContain('Playwright');
+  await send('configure', { driver: 'playwright', author: 'test' });
+  await send('generate', { flow: first, approval: review.approval, snapshot: review.snapshot }, 409);
+  expect(calls).toEqual([guarded]);
+  const active = JSON.parse(await send('generate', { flow: first }, 409)).review;
+  await send('generate', { flow: first, approval: active.approval, snapshot: active.snapshot });
+  expect(calls).toEqual([guarded, changed]);
+});

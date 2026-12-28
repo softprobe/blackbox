@@ -95,6 +95,7 @@ try {
   await create('first-case', 'payments/complete');
   await page.locator('#source').fill(body('Check the payment status'));
   await click('save');
+  await click('outcome-approve');
   await caseRow(test).getByText('Check the payment status').waitFor();
   await create('fork', checkout);
   assert.equal(await read(checkout), await read(test));
@@ -110,7 +111,10 @@ try {
   assert.equal(await read(checkout),edited);
   assert.equal(await read(test),body('Check the payment status'));
   await click('generate');
+  assert.equal(calls.length, 0);
+  await click('outcome-approve');
   await click('generated-tab');
+  await page.locator('#outcome-note').filter({hasText:'Driver assertions only'}).waitFor();
   await click('code-injection');
   assert.equal(await page.locator('#code-source').textContent(),injection);
   await page.selectOption('#suite-author','Second');
@@ -132,6 +136,7 @@ try {
   await create('case-new',another);
   await page.locator('#source').fill(body('Search available flights'));
   await click('save');
+  await click('outcome-approve');
   await click('generate');
   await page.locator('#run-case:enabled').waitFor();
   // Keep the failure outside the visible part of the list, collapsed and filtered out.

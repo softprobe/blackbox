@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { watchAgentPlan } from '../dist/index.js';
 import { createPlan } from '../dist/agent-plan.js';
+import { approveOutcomes, outcomeRevision } from '../dist/outcome-review.js';
 import { loadWorkspace } from '../dist/workspace.js';
 
 const root = await mkdtemp(path.join(tmpdir(), 'uwright-watch-plan-'));
@@ -93,6 +94,7 @@ try {
   await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
   await write('uwright/config.yaml', 'target: {baseUrl: http://127.0.0.1:' + app.address().port + '}');
   await write(flow, markdown);
+  await approveOutcomes(await loadWorkspace(root), flow, outcomeRevision(flow, ['Ready.']));
   await write('bindings.json', '[{"use":"open"},{"use":"read"}]');
   await write('actions.mjs', `
     import { appendFile, writeFile } from 'node:fs/promises'

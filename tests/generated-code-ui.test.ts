@@ -7,6 +7,7 @@ import { createPlan } from '../src/agent-plan.js';
 import { watchAgentPlan } from '../src/agent-watch.js';
 import { Watch } from '../src/watch.js';
 import { loadWorkspace } from '../src/workspace.js';
+import { approveFixture } from './approved-fixture.js';
 
 it('reviews the actual plan, driver, lifecycle and imports without executing them, and clears stale code', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'uwright-review-'));
@@ -35,6 +36,7 @@ it('reviews the actual plan, driver, lifecycle and imports without executing the
     await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
     await write('uwright/config.yaml', 'target: {baseUrl: https://example.test}');
     await write(flow, source);
+    await approveFixture(root, flow, source);
     await write('helper.mjs', helper);
     await write('status.mjs', driver);
     await write('bindings.json', JSON.stringify([{ use: 'inspect', args: { status: 503, marker } }, { use: 'check' }]));
@@ -136,6 +138,7 @@ it('keeps failed edits and lets the user retry planning without exposing secrets
     await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
     await write(flow, source);
     await write('uwright/config.yaml', 'target: {baseUrl: https://example.test}');
+    await approveFixture(root, flow, source);
     await write(
       'status.mjs',
       `

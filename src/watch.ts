@@ -7,7 +7,10 @@ import { z } from 'zod';
 import type { AgentPlan, SourceFile } from './agent-plan.js';
 import { withFavicon } from './favicon.js';
 import { type Config, FlowError } from './model.js';
+import type { OutcomeResult } from './outcomes.js';
 import type { SuiteSession } from './suite-watch.js';
+import { ReviewRequired, WatchOutcomes } from './watch-outcomes.js';
+import { loadWorkspace } from './workspace.js';
 
 const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('pause') }),
@@ -24,9 +27,14 @@ const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('key'), key: z.string().min(1).max(40) }),
   z.object({ type: z.literal('text'), text: z.string().max(4096) }),
   z.object({ type: z.literal('scroll'), delta: z.number().min(-1200).max(1200) }),
-  z.object({ type: z.literal('save'), content: z.string().max(100000), revision: z.string() }),
+  z.object({
+    type: z.literal('save'),
+    content: z.string().max(100000),
+    revision: z.string(),
+    approval: z.string().optional(),
+  }),
 ]);
-type Item = { text: string; status: 'running' | 'passed' | 'failed'; detail?: string };
+type Item = { text: string; status: 'running' | 'passed' | 'failed'; detail?: string; outcome?: OutcomeResult };
 type StepKind = 'step' | 'action' | 'check' | 'skill';
 type PlannedItem = {
   id: string;
@@ -37,11 +45,13 @@ type PlannedItem = {
   status: 'pending' | 'running' | 'passed' | 'failed' | 'skipped';
   actions: string[];
   detail?: string;
+  outcome?: OutcomeResult;
 };
 type PlanInput = Pick<PlannedItem, 'id' | 'text' | 'section'> & Partial<Pick<PlannedItem, 'parentId' | 'kind'>>;
 const hash = (content: string) => createHash('sha256').update(content).digest('hex');
 
 export class Watch {
+  readonly outcomes = new WatchOutcomes();
   private readonly token = randomBytes(24).toString('hex');
   private controller = new AbortController();
   get signal() {
@@ -79,6 +89,8 @@ export class Watch {
     driver?: AgentPlan['driver'];
     planning?: 'waiting' | 'preparing' | 'failed';
     evidenceFile?: string;
+    priorRevision?: boolean;
+    driverOnly?: boolean;
   } = { status: 'starting', current: '', items: [], plan: [], ready: false, message: '', logs: [] };
   private readonly server = createServer((req, res) => {
     void this.handle(req, res).catch(() => {
@@ -91,6 +103,7 @@ export class Watch {
     private readonly source: string,
     public title: string,
     private readonly ai: Config['ai'],
+    private readonly scope?: { root: string; flow: string; generates?: boolean },
   ) {}
   setSuite(suite: SuiteSession) {
     this.suite = suite;
@@ -154,6 +167,7 @@ export class Watch {
     this.state.planning = undefined;
     this.state.verified = verified;
     this.state.driver = plan.driver;
+    this.state.driverOnly = plan.items.some((item) => item.kind === 'check' && !item.assertion);
     this.state.message = verified
       ? 'Every item passed verification. Review the code before starting a new run.'
       : 'Review the generated code, then start the test.';
@@ -265,6 +279,7 @@ export class Watch {
     if (planned && item.status !== 'running') {
       planned.status = item.status;
       planned.detail = item.detail;
+      planned.outcome = item.outcome;
     }
     this.state.message = '';
     this.emit();
@@ -299,6 +314,15 @@ export class Watch {
       this.state.report = `report/${id}/index.html`;
     }
     this.emit();
+  }
+  private reject(res: ServerResponse, error: unknown) {
+    if (error instanceof ReviewRequired) {
+      res.writeHead(409, { 'Content-Type': 'application/json' });
+      res.end(this.json({ review: { ...error.review, snapshot: this.suite?.state.snapshot } }));
+      return;
+    }
+    res.writeHead(409, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(this.redact(error instanceof Error ? error.message : 'Watch command failed.'));
   }
   private async handle(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url ?? '/', this.origin);
@@ -415,8 +439,7 @@ export class Watch {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(this.json(result));
         } catch (error) {
-          res.writeHead(409, { 'Content-Type': 'text/plain; charset=utf-8' });
-          res.end(this.redact(error instanceof Error ? error.message : 'Suite command failed.'));
+          this.reject(res, error);
         }
         return;
       }
@@ -495,6 +518,7 @@ export class Watch {
         status: this.savePlan ? 'running' : 'starting',
         generated: this.state.generated,
         driver: this.state.driver,
+        driverOnly: this.state.driverOnly,
         current: '',
         items: [],
         ready: false,
@@ -506,6 +530,7 @@ export class Watch {
             kind: this.savePlan ? item.kind : item.section === 'expected outcome' ? 'check' : 'step',
             actions: [],
             detail: undefined,
+            outcome: undefined,
           })),
         message: 'Starting a new run from the saved Markdown.',
         logs: [],
@@ -538,6 +563,7 @@ Recent failure: ${JSON.stringify(recent)}`,
         return;
       }
     } else if (cmd.type === 'save') {
+      if (this.saving) return this.reject(res, new Error('Wait for the current save to finish.'));
       this.saving = true;
       try {
         const current = await readFile(this.source, 'utf8');
@@ -551,6 +577,14 @@ Recent failure: ${JSON.stringify(recent)}`,
           res.end('Remove declared secret values in your local editor before saving.');
           return;
         }
+        const approval = await this.outcomes.check({
+          flow: this.scope?.flow ?? path.basename(this.source),
+          current,
+          content: cmd.content,
+          approval: cmd.approval,
+          action: this.scope?.generates ? 'save and generate' : 'save',
+          ws: this.scope && (await loadWorkspace(this.scope.root)),
+        });
         if (this.savePlan) this.waiting('preparing', 'Saving Markdown…');
         try {
           await writeFile(this.source, cmd.content);
@@ -561,20 +595,29 @@ Recent failure: ${JSON.stringify(recent)}`,
           res.end(message);
           return;
         }
-        if (this.savePlan) {
-          try {
-            await this.savePlan(cmd.content);
-          } catch (error) {
-            // The write succeeded. Return its revision so another save can retry planning.
-            const reason = error instanceof Error ? error.message : String(error);
-            this.waiting('failed', 'Markdown saved. Could not prepare the plan. ' + reason);
+        if (!this.savePlan && current !== cmd.content) this.state.priorRevision = true;
+        try {
+          await approval?.();
+          if (this.savePlan) await this.savePlan(cmd.content);
+          else {
+            this.state.message = 'Markdown saved. Changes apply on the next run.';
+            this.emit();
           }
-        } else {
-          this.state.message = 'Markdown saved. Changes apply on the next run.';
-          this.emit();
+        } catch (error) {
+          // The write succeeded. Return its revision so another save can retry planning.
+          const reason = error instanceof Error ? error.message : String(error);
+          const message = 'Markdown saved. Could not prepare the plan. ' + reason;
+          if (this.savePlan) this.waiting('failed', message);
+          else {
+            this.state.message = message;
+            this.emit();
+          }
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ revision: hash(cmd.content) }));
+        return;
+      } catch (error) {
+        this.reject(res, error);
         return;
       } finally {
         this.saving = false;

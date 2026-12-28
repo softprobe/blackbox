@@ -7,6 +7,8 @@ import type { WebHost } from './agent-run.js';
 import { verifiedPlans } from './agent-verify.js';
 import { executeReviewed } from './agent-watch.js';
 import { FlowError, type Workspace } from './model.js';
+import { requireOutcomeReview } from './outcome-review.js';
+import type { OutcomeOptions } from './outcomes.js';
 import {
   createCase,
   driverContract,
@@ -22,28 +24,30 @@ import {
 import { Watch } from './watch.js';
 import { loadWorkspace } from './workspace.js';
 
-export type SuiteWatchOptions = MaestroOptions & {
-  root?: string;
-  headed?: boolean;
-  mode?: 'heal' | 'strict';
-  withWeb?: WebHost;
-  driver?: SuiteDriver;
-  author?: string;
-  authors?: Record<string, SuiteAuthor>;
-};
+export type SuiteWatchOptions = MaestroOptions &
+  OutcomeOptions & {
+    root?: string;
+    headed?: boolean;
+    mode?: 'heal' | 'strict';
+    withWeb?: WebHost;
+    driver?: SuiteDriver;
+    author?: string;
+    authors?: Record<string, SuiteAuthor>;
+  };
 
 const flow = z.string().min(1);
 const content = z.string().max(100000);
 const revision = z.string();
 const snapshot = z.string();
+const approval = z.string().optional();
 const commands = z.discriminatedUnion('type', [
   z.object({ type: z.literal('refresh') }),
   z.object({ type: z.literal('select'), flow }),
   z.object({ type: z.literal('create'), flow, content }),
   z.object({ type: z.literal('fork'), flow, to: flow, revision }),
   z.object({ type: z.literal('configure'), driver: z.string(), author: z.string(), snapshot }),
-  z.object({ type: z.literal('save'), flow, content, revision, snapshot }),
-  z.object({ type: z.literal('generate'), flow, snapshot }),
+  z.object({ type: z.literal('save'), flow, content, revision, snapshot, approval }),
+  z.object({ type: z.literal('generate'), flow, snapshot, approval }),
   z.object({ type: z.literal('run'), flows: z.array(flow).nonempty(), snapshot }),
 ]);
 
@@ -73,8 +77,12 @@ function inputsFor(ws: Workspace, driver: SuiteDriver, spec: ReturnType<typeof a
 async function inspect(ws: Workspace, id: string, driver: SuiteDriver, options: SuiteWatchOptions) {
   const files: SourceFile[] = [];
   const file = driver === 'native' ? undefined : suitePlan(ws, id, driver);
-  const inputs = inputsFor(ws, driver, agentSpec(ws, id));
+  const spec = agentSpec(ws, id);
+  const inputs = inputsFor(ws, driver, spec);
   try {
+    if (driver === 'native' && spec.items.some((item) => item.assertion))
+      throw new Error('Use Playwright or e2e for independent outcome checks.');
+    if (driver === 'native') await requireOutcomeReview(ws, id);
     const plan = file ? await validatePlan(ws, file, files) : undefined;
     if (plan && (plan.flow !== id || plan.driver !== driver))
       throw new FlowError('INVALID_PLAN', 'The plan belongs to another case or driver.');
@@ -215,7 +223,7 @@ export class SuiteSession {
     const review = this.reviewed.get(id)!;
     this.watch.waiting('waiting', review.error ?? '', spec.items);
     if (review.plan) this.watch.review(review.plan, review.files, this.verified.has(review.hash!));
-    else if (this.driver === 'native') this.watch.plan(spec.items);
+    else if (this.driver === 'native' && !review.error) this.watch.plan(spec.items);
     if (!this.running) {
       const saved = this.history.get(this.key(id));
       if (saved?.result) this.watch.restoreCase(saved.result);
@@ -265,11 +273,29 @@ export class SuiteSession {
       selected = cmd.flow;
     } else {
       if (selected !== cmd.flow) throw new Error('The selected case changed.');
-      if (cmd.type === 'save') await saveCase(ws, cmd.flow, cmd.content, cmd.revision);
-      else if (cmd.type === 'fork') {
+      if (cmd.type === 'save') {
+        const current = agentSpec(ws, cmd.flow).source;
+        if (digest(current) !== cmd.revision)
+          throw new Error('File changed since it was opened. Reload before saving.');
+        const confirm = await this.watch.outcomes.check({
+          ws,
+          flow: cmd.flow,
+          current,
+          content: cmd.content,
+          action: 'save',
+          approval: cmd.approval,
+        });
+        await saveCase(ws, cmd.flow, cmd.content, cmd.revision);
+        try {
+          await confirm?.();
+        } catch (error) {
+          await this.refresh(await loadWorkspace(ws.root), selected);
+          throw new Error('Markdown saved. Could not record approval. ' + describe(error));
+        }
+      } else if (cmd.type === 'fork') {
         await forkCase(ws, cmd.flow, cmd.to, cmd.revision);
         selected = cmd.to;
-      } else await this.generate(ws, cmd.flow);
+      } else await this.generate(ws, cmd.flow, cmd.approval);
     }
     const reload = cmd.type !== 'select' && cmd.type !== 'configure';
     if (reload) this.batch = undefined;
@@ -277,7 +303,7 @@ export class SuiteSession {
     return cmd.type === 'save' ? { revision: digest(cmd.content) } : {};
   }
 
-  private async generate(ws: Workspace, id: string) {
+  private async generate(ws: Workspace, id: string, approval?: string) {
     const author = this.authors.get(this.author);
     if (!author || this.driver === 'native') throw new Error('Select a driver and a registered coding agent.');
     const checkInputs = (current: Workspace) => {
@@ -287,6 +313,15 @@ export class SuiteSession {
       return spec;
     };
     const spec = checkInputs(ws);
+    const confirm = await this.watch.outcomes.check({
+      ws,
+      flow: id,
+      current: spec.source,
+      content: spec.source,
+      action: 'generate',
+      approval,
+    });
+    await confirm?.();
     this.watch.waiting('preparing', 'Generating a plan…', spec.items);
     const input: Parameters<SuiteAuthor>[0] = {
       root: ws.root,

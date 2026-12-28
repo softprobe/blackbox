@@ -5,30 +5,32 @@ import { type AgentPlan, agentSpec, digest, redactor, relative, type SourceFile,
 import { runFresh, type WebHost } from './agent-run.js';
 import { verifiedPlans } from './agent-verify.js';
 import { FlowError, type Workspace } from './model.js';
+import type { OutcomeOptions } from './outcomes.js';
 import { Watch } from './watch.js';
 import { loadWorkspace } from './workspace.js';
 
-export type AgentWatchOptions = MaestroOptions & {
-  root?: string;
-  flow?: string;
-  plan?: string;
-  headed?: boolean;
-  withWeb?: WebHost;
-  onSave?(input: {
-    root: string;
-    flow: string;
-    content: string;
-    items: ReturnType<typeof agentSpec>['items'];
-    log(text: string): void;
-    action(detail: string, id?: string): void;
-  }): string | void | Promise<string | void>;
-};
+export type AgentWatchOptions = MaestroOptions &
+  OutcomeOptions & {
+    root?: string;
+    flow?: string;
+    plan?: string;
+    headed?: boolean;
+    withWeb?: WebHost;
+    onSave?(input: {
+      root: string;
+      flow: string;
+      content: string;
+      items: ReturnType<typeof agentSpec>['items'];
+      log(text: string): void;
+      action(detail: string, id?: string): void;
+    }): string | void | Promise<string | void>;
+  };
 
 export async function executeReviewed(
   ws: Workspace,
   plan: AgentPlan,
   watch: Watch,
-  options: MaestroOptions & { planFile: string; withWeb?: WebHost },
+  options: MaestroOptions & OutcomeOptions & { planFile: string; withWeb?: WebHost },
 ) {
   const result = await runFresh(ws, plan, watch, options);
   watch.evidence(result.evidenceFile);
@@ -52,7 +54,11 @@ export async function watchAgentPlan(options: AgentWatchOptions) {
   const flow = reviewed?.plan.flow ?? selected;
   if (!flow) throw new FlowError('FLOW_NOT_FOUND', 'Supply a Markdown flow or a plan to watch.');
   const spec = agentSpec(workspace, flow);
-  const watch = new Watch(path.join(root, flow), spec.frontmatter.name!, workspace.config.ai);
+  const watch = new Watch(path.join(root, flow), spec.frontmatter.name!, workspace.config.ai, {
+    root,
+    flow,
+    generates: !!options.onSave,
+  });
   watch.setRedactor(redactor(workspace));
   const waiting = 'Waiting for a validated plan for this Markdown.';
   watch.waiting('waiting', waiting, spec.items);
