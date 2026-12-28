@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { z } from 'zod';
 import { FlowError } from './model.js';
 import { createSuiteAuthor, type SuiteAuthor } from './suite.js';
@@ -77,8 +78,9 @@ async function ask(client: Client, prompt: string, schema: string) {
           '--permission-mode',
           'dontAsk',
           '--no-session-persistence',
+          '--verbose',
           '--output-format',
-          'json',
+          'stream-json',
           '--json-schema',
           schema,
         ];
@@ -89,12 +91,13 @@ async function ask(client: Client, prompt: string, schema: string) {
       ]),
     );
     const raw = await new Promise<string>((resolve, reject) => {
+      let answer = '';
       const child = execFile(
         client,
         args,
         { cwd, env, timeout: 120_000, killSignal: 'SIGKILL', encoding: 'utf8' },
         (error, stdout) => {
-          if (!error) return resolve(stdout);
+          if (!error) return resolve(codex ? stdout : answer);
           const message =
             error.code === 'ENOENT'
               ? 'CLI is missing. Check installation and PATH.'
@@ -104,6 +107,33 @@ async function ask(client: Client, prompt: string, schema: string) {
           reject(new FlowError('CONFIG_ERROR', label + ' ' + message));
         },
       );
+      // Claude may retry a provider denial for minutes. Never publish its raw stream.
+      if (!codex && child.stdout) {
+        createInterface({ input: child.stdout }).on('line', (line) => {
+          let event: { type: string; subtype?: string; error_status?: number };
+          try {
+            event = JSON.parse(line);
+          } catch {
+            return;
+          }
+          if (event?.type === 'result') answer = line;
+          if (
+            event?.type === 'system' &&
+            event.subtype === 'api_retry' &&
+            (event.error_status === 401 || event.error_status === 403)
+          ) {
+            reject(
+              new FlowError(
+                'CONFIG_ERROR',
+                'Claude Code provider denied access (HTTP ' +
+                  event.error_status +
+                  '). Check sign-in and model permissions.',
+              ),
+            );
+            child.kill('SIGKILL');
+          }
+        });
+      }
       child.stdin?.on('error', () => {}); // Early exit is reported through execFile.
       child.stdin?.end(prompt);
     });

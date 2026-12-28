@@ -54,9 +54,11 @@ const cli = [
   ' console.log(JSON.stringify(result));',
   '}else{',
   " assert(args.includes('--safe-mode')&&args.includes('--no-session-persistence')&&args.includes('dontAsk'));",
+  " assert.equal(args[args.indexOf('--output-format')+1],'stream-json');",
+  " console.log(JSON.stringify({type:'system',subtype:'init'}));",
   " assert.equal(args[args.indexOf('--tools')+1],'');",
   " assert.equal(JSON.parse(args[args.indexOf('--json-schema')+1]).additionalProperties,false);",
-  ' console.log(JSON.stringify({structured_output:result}));',
+  ' console.log(JSON.stringify({type:"result",structured_output:result}));',
   '}',
 ].join('\n');
 
@@ -75,7 +77,7 @@ it('uses the same ordered driver contract across independent command clients', a
       expect(selection.log).toHaveBeenCalledOnce();
     }
   }
-});
+}, 30000);
 
 it('fails explicitly on unsupported, missing, unsuccessful or malformed clients', async () => {
   expect(() => cliAuthors(['unknown'])).toThrow('Choose');
@@ -89,7 +91,7 @@ it('fails explicitly on unsupported, missing, unsuccessful or malformed clients'
   await install('codex', 'console.log(JSON.stringify({passed:true}))');
   await expect(generate()).rejects.toThrow('invalid draft');
   expect((await readdir(root)).sort()).toEqual(['bin', 'uwright']);
-});
+}, 30000);
 
 it('distinguishes missing app information and rejects an out-of-order binding without publishing', async () => {
   const reply = async (problem: string) => {
@@ -102,10 +104,28 @@ it('distinguishes missing app information and rejects an out-of-order binding wi
         { id: 'other', use: 'open' },
       ],
     };
-    await install('claude', 'console.log(JSON.stringify(' + JSON.stringify({ structured_output: data }) + '))');
+    await install(
+      'claude',
+      'console.log(JSON.stringify(' + JSON.stringify({ type: 'result', structured_output: data }) + '))',
+    );
     await clients['Claude Code']!(input('e2e'));
   };
   await expect(reply('Missing screen description')).rejects.toThrow('Missing screen description');
   await expect(reply('')).rejects.toThrow('Keep Markdown order.');
+  expect((await readdir(root)).sort()).toEqual(['bin', 'uwright']);
+}, 30000);
+
+it('stops rejected provider attempts immediately and never falls back to Codex', async () => {
+  await install('codex', cli);
+  await install(
+    'claude',
+    [
+      "console.log(JSON.stringify({type:'system',subtype:'api_retry',error_status:403,error:'authentication_failed',message:'private error'}));",
+      'process.exitCode = 1;',
+    ].join('\n'),
+  );
+  await expect(clients['Claude Code']!(input('playwright'))).rejects.toThrow(
+    /^Claude Code provider denied access \(HTTP 403\)\. Check sign-in and model permissions\.$/,
+  );
   expect((await readdir(root)).sort()).toEqual(['bin', 'uwright']);
 });
