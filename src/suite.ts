@@ -5,6 +5,7 @@ import { type AgentPlan, type agentSpec, digest, driverSchema, redactor, validat
 import type { WebHost } from './agent-run.js';
 import { createVerifiedPlanner, type VerifiedPlannerOptions } from './agent-verify.js';
 import { FlowError } from './model.js';
+import type { OutcomeOptions } from './outcomes.js';
 import { selectCases, suitePlan } from './suite-files.js';
 import { loadWorkspace } from './workspace.js';
 
@@ -96,13 +97,14 @@ export function createVerifiedSuiteAuthor(
     })(input);
 }
 
-export type RunSuiteOptions = MaestroOptions & {
-  root?: string;
-  scope?: string;
-  driver: Driver;
-  headed?: boolean;
-  withWeb?: WebHost;
-};
+export type RunSuiteOptions = MaestroOptions &
+  OutcomeOptions & {
+    root?: string;
+    scope?: string;
+    driver: Driver;
+    headed?: boolean;
+    withWeb?: WebHost;
+  };
 
 export async function runSuite(options: RunSuiteOptions) {
   const root = path.resolve(options.root ?? '.');

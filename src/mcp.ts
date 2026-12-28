@@ -29,7 +29,7 @@ async function agent(...args: string[]) {
   }
 }
 
-export async function startMcp() {
+export async function startMcp(hostArgs: string[] = []) {
   const server = new McpServer({ name: 'uwright', version: '0.1.0' });
   server.registerTool(
     'uwright_get_catalog',
@@ -143,7 +143,8 @@ export async function startMcp() {
         'Execute reviewed, trusted suite plans for one driver. Omit scope for the entire suite. Executes code with your account permissions.',
       inputSchema: { driver: driverSchema, scope: file.optional() },
     },
-    ({ driver, scope }) => agent('suite', '--driver', driver, ...(scope !== undefined ? ['--', scope] : [])),
+    ({ driver, scope }) =>
+      agent('suite', ...hostArgs, '--driver', driver, ...(scope !== undefined ? ['--', scope] : [])),
   );
   server.registerTool(
     'uwright_agent_validate',
@@ -168,7 +169,7 @@ export async function startMcp() {
         'Run reviewed, trusted plans only. Executes native code with your environment, network and filesystem permissions.',
       inputSchema: { plans: z.array(file).min(1) },
     },
-    ({ plans }) => agent('run', ...plans),
+    ({ plans }) => agent('run', ...hostArgs, '--', ...plans),
   );
   server.registerTool(
     'uwright_agent_evidence',

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { agentSpec, createPlan, diffPlan, implementationSnapshot, validatePlan } from '../src/agent-plan.js';
 import { loadWorkspace } from '../src/workspace.js';
+import { approveFixture } from './approved-fixture.js';
 
 const flow = 'uwright/flows/status.flow.md';
 const out = 'status.plan.json';
@@ -21,6 +22,7 @@ beforeEach(async () => {
   await mkdir(path.join(root, 'uwright/flows/assets'), { recursive: true });
   await write('uwright/config.yaml', 'target: {baseUrl: https://example.test}');
   await write(flow, steps);
+  await approveFixture(root, flow, steps);
   await write('uwright/flows/CONTEXT.md', 'Read the active heading');
   await write('uwright/flows/assets/data.txt', 'example');
   await write(moduleFile, "import './helper.mjs'; throw new Error('must not execute'); export async function run() {}");
@@ -76,6 +78,7 @@ it('requires full coverage, exported handlers and exact item identity', async ()
 it('compares changed assertions and native arguments between reviewed versions', async () => {
   await createPlan(await loadWorkspace(root), options);
   await write(flow, steps.replace('Ready', 'Available'));
+  await approveFixture(root, flow, steps.replace('Ready', 'Available'));
   await write(
     bindings,
     JSON.stringify(entries.map((v, i) => (i === 3 ? { ...v, args: { expected: 'Available' } } : v))),

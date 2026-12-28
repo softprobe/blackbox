@@ -5,6 +5,7 @@ import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import { parse as parseYaml } from 'yaml';
 import { configSchema, type Document, FlowError, frontmatterSchema, type Item, type Workspace } from './model.js';
+import { validateOutcomes } from './outcomes.js';
 
 async function files(dir: string): Promise<string[]> {
   try {
@@ -87,6 +88,7 @@ export function validateDocument(d: Document) {
   if (!d.frontmatter.name) throw new FlowError('MARKDOWN_LINT_ERROR', `${d.path}:1: name is required`);
   if (!d.sections.steps?.length || !d.sections[required]?.length)
     throw new FlowError('MARKDOWN_LINT_ERROR', `${d.path}:1: nonempty Steps and ${required} sections are required`);
+  if (d.path.endsWith('.flow.md')) validateOutcomes(d.sections['expected outcome']!.map((item) => item.text));
   return d.frontmatter.name;
 }
 

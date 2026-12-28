@@ -13,6 +13,8 @@ import { preflightE2E } from './e2e-preflight.js';
 import { type FlowLifecycle, type StartFlow, withCleanup, withLifecycle } from './lifecycle.js';
 import { type Document, FlowError, type RunOutcome, type Workspace } from './model.js';
 import { captureNavigation, type Navigation, replayNavigation } from './navigation-action.js';
+import { requireOutcomeReview } from './outcome-review.js';
+import { validateOutcomes } from './outcomes.js';
 import { RunLog } from './run-log.js';
 import { type RunEvent, RunViewer } from './run-viewer.js';
 import { assertRuntimeValue, readRuntimeValue } from './runtime-value.js';
@@ -124,6 +126,9 @@ export async function runE2E(
   progress?: RunProgress,
   start?: StartFlow,
 ): Promise<Report> {
+  await requireOutcomeReview(ws, flow.path);
+  if (validateOutcomes((flow.sections['expected outcome'] ?? []).map((item) => item.text)).some(Boolean))
+    throw new FlowError('UNSUPPORTED_RUNTIME', 'Use Playwright or e2e for independent web outcome checks.');
   const failureOutcomes = new WeakMap<Error, RunOutcome>();
 
   function markFailure(error: unknown, cause: RunOutcome['cause']): Error {

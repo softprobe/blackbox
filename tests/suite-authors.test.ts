@@ -6,6 +6,7 @@ import { validatePlan } from '../src/agent-plan.js';
 import { driverContract, type SuiteAuthor } from '../src/suite.js';
 import { cliAuthors } from '../src/suite-authors.js';
 import { loadWorkspace } from '../src/workspace.js';
+import { approveFixture } from './approved-fixture.js';
 
 const flow = 'uwright/flows/orders.flow.md';
 const content = '---\nname: Orders\n---\n## Steps\n1. Open orders.\n## Expected Outcome\n- Payment complete.\n';
@@ -21,6 +22,7 @@ beforeEach(async () => {
   await mkdir(file('bin'));
   await writeFile(file('uwright/config.yaml'), 'target:\n  baseUrl: https://example.test\n');
   await writeFile(file(flow), content);
+  await approveFixture(root, flow, content);
   await writeFile(file('uwright/flows/CONTEXT.md'), 'The payment status appears in the heading.');
   vi.stubEnv('PATH', file('bin'));
   vi.stubEnv('PRIVATE_DATA', 'private-test-value');

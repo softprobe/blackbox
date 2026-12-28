@@ -3,9 +3,13 @@ import type { MaestroOptions } from './agent-maestro.js';
 import type { AgentWatchOptions } from './agent-watch.js';
 import { type FlowStep, type StartFlow, withCleanup, withLifecycle } from './lifecycle.js';
 import { FlowError } from './model.js';
+import { validateOutcomes } from './outcomes.js';
 import { loadWorkspace, parseDocument, validateDocument } from './workspace.js';
 
+export type { OutcomeChecks, OutcomeInput, OutcomeOptions, OutcomeResult } from './outcomes.js';
+export { loadWorkspace };
 export type { WebHost } from './agent-run.js';
+export { approveOutcomes, reviewOutcomes } from './outcome-review.js';
 export { forkSession, type SessionForkOptions } from './session-fork.js';
 export {
   createSuiteAuthor,
@@ -74,6 +78,8 @@ export async function runPlaywrightFlow<P, C>(
   if (!flow.endsWith('.flow.md')) throw new FlowError('FLOW_NOT_FOUND', 'Expected a .flow.md file');
   const doc = await parseDocument(file);
   validateDocument(doc);
+  if (validateOutcomes(doc.sections['expected outcome']!.map((item) => item.text)).some(Boolean))
+    throw new FlowError('UNSUPPORTED_RUNTIME', 'Use a reviewed Playwright plan for independent web outcome checks.');
   const bindings = new Map(Object.entries(steps));
   const plan = (['setup', 'steps', 'expected outcome', 'teardown'] as const).flatMap((section) =>
     (doc.sections[section] ?? []).map(({ line, text }, index) => {

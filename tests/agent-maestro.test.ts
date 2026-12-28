@@ -10,6 +10,7 @@ import {
   runMaestroPlan,
   watchAgentPlan,
 } from '../src/index.js';
+import { approveFixture } from './approved-fixture.js';
 
 const flow = 'uwright/flows/pump.flow.md';
 const content = '---\nname: Pump\n---\n## Steps\n1. Start the pump.\n## Expected Outcome\n- Status is On.\n';
@@ -36,6 +37,7 @@ beforeEach(async () => {
   await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
   await writeFile(path.join(root, flow), content);
   await writeFile(path.join(root, 'uwright/config.yaml'), 'target: {baseUrl: https://example.test}');
+  await approveFixture(root, flow, content);
   await writeFile(
     path.join(root, 'maestro'),
     `#!${process.execPath}

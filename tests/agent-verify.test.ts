@@ -9,6 +9,7 @@ import { digest } from '../src/agent-plan.js';
 import { runPlan } from '../src/agent-run.js';
 import { createVerifiedPlanner, type VerifiedPlannerOptions, watchAgentPlan } from '../src/index.js';
 import { loadWorkspace } from '../src/workspace.js';
+import { approveFixture } from './approved-fixture.js';
 
 const flow = 'uwright/flows/garden.flow.md';
 const content =
@@ -45,6 +46,7 @@ beforeEach(async () => {
   await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
   await write(flow, content);
   await write('uwright/config.yaml', 'target: {baseUrl: https://example.test}');
+  await approveFixture(root, flow, content);
 });
 afterEach(async () => {
   vi.unstubAllEnvs();

@@ -1,3 +1,5 @@
+import {approveOutcomes,outcomeRevision} from '../dist/outcome-review.js';
+import { loadWorkspace } from '../dist/workspace.js';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -36,7 +38,8 @@ try {
   execFileSync('git', ['add', 'uwright'], { cwd: dir });
   execFileSync('git', ['commit', '-qm', 'Create smoke workspace'], { cwd: dir });
 
-  const transport = new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp'], cwd: dir, stderr: 'pipe' });
+  await writeFile(path.join(dir,'reviewed.mjs'),"export const checks={caption:async({page})=>page.innerText('h1')};");
+  const transport = new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp','--checks','reviewed.mjs'], cwd: dir, stderr: 'pipe' });
   await client.connect(transport);
   connected = true;
   const tools = await client.listTools();
@@ -80,6 +83,7 @@ try {
   const bindings = 'inspection.json';
   const plan = 'inspection.plan.json';
   await writeFile(path.join(dir, flow), '---\nname: Inspection\n---\n## Steps\n1. Open the app.\n## Expected Outcome\n- Inspection ready.');
+  await approveOutcomes(await loadWorkspace(dir),flow,outcomeRevision(flow,['Inspection ready.']));
   await writeFile(path.join(dir, bindings), '[{"use":"open"},{"use":"inspect"}]');
   await writeFile(path.join(dir, module), `
     import assert from 'node:assert/strict';
@@ -105,6 +109,14 @@ try {
   assert.ok(first.passed);
   assert.equal(first.items[1].evidence, 'Inspection ready');
   assert.deepEqual(await agent('evidence', {evidenceFile: first.evidenceFile}), first);
+
+  const independent='uwright/flows/independent.flow.md';
+  await writeFile(path.join(dir,independent),'---\nname: Independent\n---\n## Steps\n1. Open the app.\n## Expected Outcome\n- Read the heading. \x60{"check":"caption"}\x60');
+  await agent('plan',{...input,flow:independent});
+  const checked=(await agent('suite',{scope:independent,driver:'playwright'})).results[0];
+  assert.ok(checked.passed);
+  const verified=await agent('evidence',{evidenceFile:checked.evidenceFile});
+  assert.equal(verified.items[1].outcome.observed,'Inspection ready');
 
   // Replace the module in the same server session. Never reuse cached imports
   // or the previous passing verdict, even with the same module and export names.

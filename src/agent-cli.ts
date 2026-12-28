@@ -3,6 +3,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { agentSpec, createPlan, diffPlan, driverSchema, readJson, redactor, validatePlan } from './agent-plan.js';
 import { FlowError, type Workspace } from './model.js';
+import { hostFlags, loadChecks } from './outcome-host.js';
 import { driverContract, runSuite, suitePlan } from './suite.js';
 import { ensureParent } from './suite-files.js';
 import { loadWorkspace } from './workspace.js';
@@ -11,10 +12,10 @@ export const agentHelp = `uwright agent <command>
   drivers
   spec <flow>
   plan <flow> --driver playwright|e2e|maestro --module <file> [--injection <file.injection.ts>] --bindings <json> [--out <new.plan.json>]
-  suite [case-or-folder] --driver playwright|e2e|maestro
+  suite [case-or-folder] --driver playwright|e2e|maestro [--checks trusted.mjs] [--checks-hash sha256]
   validate <plan...>
   diff <plan> [previous-plan]
-  run <trusted-plan...>
+  run <trusted-plan...> [--checks trusted.mjs] [--checks-hash sha256]
   evidence <evidence.json>
 Execution runs trusted native code with your account's permissions.
 `;
@@ -46,21 +47,30 @@ async function agentCommand(ws: Workspace, args: string[]) {
             out: { type: 'string' },
           }
         : command === 'suite'
-          ? { driver: { type: 'string' } }
-          : {},
+          ? { driver: { type: 'string' }, ...hostFlags }
+          : command === 'run'
+            ? hostFlags
+            : {},
   });
   const [file, previous] = positionals;
   if (command === 'suite' && positionals.length <= 1) {
-    return runSuite({ root: ws.root, scope: file, driver: driverSchema.parse(values.driver) });
+    return runSuite({
+      ...(await loadChecks(ws.root, values)),
+      root: ws.root,
+      scope: file,
+      driver: driverSchema.parse(values.driver),
+    });
   }
   if (!file) throw new FlowError('CONFIG_ERROR', agentHelp);
   if (command === 'run' || command === 'validate') {
     const plans = await Promise.all(positionals.map((p) => validatePlan(ws, p)));
     if (command === 'validate')
       return { valid: true, plans: plans.map(({ flow, driver, items }) => ({ flow, driver, items: items.length })) };
+    const options = await loadChecks(ws.root, values);
     const { runPlan } = await import('./agent-run.js');
     const results = [];
-    for (const plan of plans) results.push(await runPlan(ws, plan));
+    for (const [i, plan] of plans.entries())
+      results.push(await runPlan(ws, plan, undefined, '', { ...options, planFile: positionals[i] }));
     return { passed: results.every((r) => r.passed), results };
   }
   if (command === 'diff' && positionals.length <= 2) return diffPlan(ws, file, previous);

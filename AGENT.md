@@ -283,3 +283,43 @@ For correctable format errors, pass an optional `validateDraft({source, injectio
 Check the app ID, command allowlist, interpolation, test inputs and requested injections before launching the app. Both hooks receive the exact YAML and optional TypeScript as strings, the parsed header and command array. Uwright never imports or executes the injection module. Require the policy when the test depends on injection. Validate it against your approved API and evaluate only in isolation. The execution hook also receives the workspace root and plan. Reject unsafe commands and scripts. Call `run()` once and await it. Throw on any unmet requirement, missing receipt or cleanup failure. Return approved diagnostics to the agent only. Paired plans require a host lifecycle. The CLI cannot run those plans directly.
 
 In **Generated Code**, inspect **Maestro YAML** and **Arex injection TS** independently. Each tab shows the original bound file. The TypeScript tab appears only for paired plans. During replay, the host may send JPEG frames with `frame(buffer)` and status with `log(text)`. **Stop** cancels Maestro. Maestro runs the flow as a single process, so pause and manual browser controls are unavailable. Uwright reads the fresh `commands.json` after that process finishes. Only a successful process, complete required records, matching assertions and successful host verification can pass. Keep native artifacts and device frames private.
+
+## Review expected outcomes
+
+Keep the business expectation in Markdown. An author can change navigation or selectors but must never replace the requested result with whatever happened during exploration. For Playwright and e2e, end each outcome with a JSON object in inline code. Uwright reads it directly from the saved Markdown and checks the final rendered label before teardown. Trusted host checks run after the driver lifecycle and teardown, before the browser closes.
+
+~~~md
+## Expected Outcome
+- The receipt shows a confirmed payment. `{"selector":"#receipt","visible":"Payment confirmed"}`
+- Exactly one payment was persisted. `{"check":"payments","args":{"count":1}}`
+~~~
+
+Use an exact visible label with an optional CSS selector, or a named check provided by the test owner. A failing or missing check fails the run even if every driver handler returns a success message. The fixed expectation is part of the reviewed plan. Evidence retains both the driver's observation and the independent result. A business failure stops automatic repair. An outcome without a machine check is marked unreviewed by the independent runner. Existing prose-only plans still run. Review prose before generating a new plan. Maestro and the built-in compiler cannot execute these web checks.
+
+Use Watch to review a change before saving. For an external edit run `uwright review uwright/flows/checkout.flow.md`, inspect the previous and proposed expectations, then repeat that command with `--approve <revision>` if they express the intended behavior. Commit the matching review under `uwright/reviews/`. Only the reviewer should approve. Never have a generator run approval commands or edit review files. Protect changes to expectations, reviews, verifiers and the project runner in code review. Workspace code runs with your privileges.
+
+### Trusted check modules
+
+Pass `--checks checks.mjs` to Watch, agent run, agent suite or the MCP server at startup. Optionally pin the module with `--checks-hash <sha256>`. This digest covers the module file. Review imports separately. A module exports a checks object. Each check throws on mismatch and returns a nonempty observation on success. Use the optional observe callback for per-run listeners before driver navigation. The SDK accepts these same callbacks on the host options. Never take callbacks or verifier module paths from generated code.
+
+~~~js
+import assert from 'node:assert/strict'
+import { readPayments } from './ledger.mjs'
+
+export function observe({ page }) {
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  return { errors }
+}
+
+export const checks = {
+  async payments({ runDir, args, observations }) {
+    assert.deepEqual(observations.errors, [])
+    const payments = await readPayments(runDir)
+    assert.equal(payments.length, args.count)
+    return JSON.stringify({ payments: payments.length })
+  },
+}
+~~~
+
+A named check receives the Playwright page and context, root, baseURL, flow, item id, runDir, signal, the Markdown args and the observation object. Validate business state against a trusted source. A driver string or a screenshot alone cannot verify a payment. Independent checks protect against mistaken implementations, not malicious code executed inside the same process.

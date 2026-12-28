@@ -8,6 +8,8 @@ import { z } from 'zod';
 import { validateMaestro } from './agent-maestro.js';
 import { newE2EPlan } from './e2e-lock.js';
 import { FlowError, type Workspace } from './model.js';
+import { pinOutcomes, requireOutcomeReview } from './outcome-review.js';
+import { assertionSchema, parseAssertion } from './outcomes.js';
 import { contextsFor } from './workspace.js';
 
 export const driverSchema = z.enum(['playwright', 'e2e', 'maestro']);
@@ -21,6 +23,7 @@ const itemSchema = z.strictObject({
   line: z.number().int().positive(),
   text: z.string().min(1),
   kind: z.enum(['check', 'action']),
+  assertion: assertionSchema.optional(),
   binding: bindingSchema,
 });
 const planSchema = z.strictObject({
@@ -83,6 +86,7 @@ export function agentSpec(ws: Workspace, file: string) {
           index: i + 1,
           line,
           text,
+          ...(section === 'expected outcome' && parseAssertion(text) ? { assertion: parseAssertion(text) } : {}),
           kind: section === 'expected outcome' ? 'check' : 'action',
         }) as const,
     ),
@@ -195,6 +199,8 @@ async function compile(
   files?: SourceFile[],
 ) {
   const spec = agentSpec(ws, file);
+  if (driver === 'maestro' && spec.items.some((item) => item.assertion))
+    throw new FlowError('INVALID_BINDING', 'Use Playwright or e2e for independent web outcome checks.');
   const slots = z.array(bindingSchema).parse(bindings);
   if (spec.items.length !== slots.length)
     throw new FlowError(
@@ -243,6 +249,7 @@ export async function createPlan(
     },
     2,
   );
+  await pinOutcomes(ws, plan.flow);
   await writeFile(dest, json + '\n', { flag: 'wx' });
   return { out, plan };
 }
@@ -268,6 +275,7 @@ export async function validatePlan(ws: Workspace, file: string, files?: SourceFi
       `${file}: source, bindings or dependencies changed. Review with agent diff and regenerate.`,
       3,
     );
+  await requireOutcomeReview(ws, plan.flow);
   return plan;
 }
 

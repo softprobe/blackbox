@@ -19,6 +19,8 @@ import {
   valueSchema,
   type Workspace,
 } from './model.js';
+import { requireOutcomeReview } from './outcome-review.js';
+import { validateOutcomes } from './outcomes.js';
 import { RunLog } from './run-log.js';
 import { contextsFor } from './workspace.js';
 
@@ -415,6 +417,9 @@ Page: ${await this.driver.observe()}`,
     }
   }
   async run(doc: Document) {
+    await requireOutcomeReview(this.ws, doc.path);
+    if (validateOutcomes((doc.sections['expected outcome'] ?? []).map((item) => item.text)).some(Boolean))
+      throw new FlowError('UNSUPPORTED_RUNTIME', 'Use Playwright or e2e for independent web outcome checks.');
     await this.runLog.start();
     await this.runLog.write(`Flow: ${doc.frontmatter.name ?? path.basename(doc.path)}\nMode: ${this.mode}\n`);
     try {

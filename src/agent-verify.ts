@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { type Draft, prepare, type SaveInput, saveDraft } from './agent-author.js';
 import { type MaestroSource, validateMaestro } from './agent-maestro.js';
 import { type AgentPlan, type agentSpec, digest, implementationSnapshot, validatePlan } from './agent-plan.js';
 import { FlowError } from './model.js';
+import { assertionSchema } from './outcomes.js';
 import { loadWorkspace } from './workspace.js';
 
 const request = z.strictObject({ kind: z.string().min(1), input: z.string() });
@@ -18,6 +20,14 @@ const resultSchema = z.object({
       id: z.string(),
       status: z.enum(['passed', 'failed', 'skipped']),
       evidence: z.string().optional(),
+      outcome: z
+        .object({
+          status: z.enum(['passed', 'failed', 'unreviewed']),
+          expected: assertionSchema.nullable(),
+          observed: z.string().optional(),
+          error: z.string().optional(),
+        })
+        .optional(),
       error: z.string().optional(),
     }),
   ),
@@ -57,6 +67,12 @@ function checkResult(value: unknown, plan: AgentPlan, hash: string) {
     result.items.some(
       (item, i) =>
         item.id !== plan.items[i]?.id ||
+        (item.status === 'passed' &&
+          !!plan.items[i]?.assertion &&
+          (item.outcome?.status !== 'passed' ||
+            item.outcome.error ||
+            !item.outcome.observed?.trim() ||
+            !isDeepStrictEqual(item.outcome.expected, plan.items[i]?.assertion))) ||
         (item.status === 'passed' && (!item.evidence?.trim() || item.error)) ||
         (result.passed && item.status !== 'passed'),
     ) ||
@@ -123,6 +139,17 @@ export function createVerifiedPlanner(options: VerifiedPlannerOptions) {
       let candidate: Awaited<ReturnType<typeof saveDraft>>;
       let pair: Awaited<ReturnType<typeof implementationSnapshot>>;
       try {
+        if (
+          previous &&
+          (reply.driver !== previous.draft.driver ||
+            spec.items.some(
+              (item, i) => item.kind === 'check' && !isDeepStrictEqual(previous!.draft.bindings[i], reply.bindings[i]),
+            ))
+        )
+          throw new FlowError(
+            'CHECK_FAILED',
+            'Repair cannot replace an expected outcome binding. Request a new review.',
+          );
         candidate = await saveDraft(ws, spec, reply);
         pair = await implementationSnapshot(ws.root, candidate.plan, candidate.planFile);
         if (candidate.plan.driver === 'maestro' && options.validateDraft) {

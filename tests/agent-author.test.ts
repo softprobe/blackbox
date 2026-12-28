@@ -4,6 +4,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { type AgentGenerator, createAgentPlanner, watchAgentPlan } from '../src/index.js';
+import { approveFixture } from './approved-fixture.js';
 
 const flow = 'uwright/flows/theme.flow.md';
 const content = `---
@@ -47,6 +48,7 @@ beforeEach(async () => {
   await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
   await write(flow, content);
   await write('uwright/config.yaml', 'target: {baseUrl: https://example.test}');
+  await approveFixture(root, flow, content);
   await write('uwright/flows/CONTEXT.md', context);
   await write(
     'settings.mjs',

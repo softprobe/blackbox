@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { agentSpec, commandSchema, createPlan, digest, handlerSchema, redactor, validatePlan } from './agent-plan.js';
 import type { AgentWatchOptions } from './agent-watch.js';
 import { FlowError, type Workspace } from './model.js';
+import { requireOutcomeReview } from './outcome-review.js';
 import { loadWorkspace } from './workspace.js';
 
 const draftSchema = z.discriminatedUnion('driver', [
@@ -33,6 +34,7 @@ export async function prepare({ root, flow, content }: SaveInput) {
   if ([...spec.contexts, ...spec.skills].some(({ source }) => source !== redact(source)) || content !== redact(content))
     throw new FlowError('INVALID_BINDING', 'Remove declared secret values from the Markdown and project context.');
 
+  await requireOutcomeReview(ws, flow, true);
   return { ws, spec, redact };
 }
 

@@ -17,6 +17,7 @@ import {
   suitePlan,
 } from '../src/suite.js';
 import { loadWorkspace } from '../src/workspace.js';
+import { approveFixture } from './approved-fixture.js';
 
 const content = '---\nname: Status\n---\n## Steps\n1. Inspect\n## Expected Outcome\n- Ready\n';
 const config = 'target:\n  baseUrl: https://example.test\n';
@@ -53,6 +54,7 @@ it('keeps a stable case path across edits and forks only the Markdown', async ()
   expect(listCases(empty)).toEqual([]);
   await expect(runSuite({ root, driver: 'playwright' })).rejects.toThrow('No test cases');
   await createCase(empty, flow, content);
+  await approveFixture(root, flow, content);
   await expect(createCase(empty, flow, content)).rejects.toMatchObject({ code: 'EEXIST' });
   const ws = await loadWorkspace(root);
   const rev = digest(content);
@@ -94,6 +96,7 @@ it('rejects path escapes through missing or symlinked parents and invalid revisi
   for (const name of ['link/a/b', '../outside', '../../x', 'a/../../x', '..', '.', 'a\\b', 'a//b'])
     await expect(createCase(ws, 'uwright/flows/' + name + '.flow.md', content)).rejects.toThrow();
   await createCase(ws, flow, content);
+  await approveFixture(root, flow, content);
   const candidate = await author(input(flow));
   await expect(publishPlan(ws, flow, 'playwright', candidate, 'wrong')).rejects.toThrow('after verification');
   await expect(publishPlan(ws, second, 'playwright', candidate)).rejects.toThrow('different case');
@@ -120,6 +123,7 @@ it('never saves declared secrets or overwrites redacted content', async () => {
 
 it('allows one author to generate distinct plans and rejects a mismatched driver', async () => {
   await createCase(await loadWorkspace(root), flow, content);
+  await approveFixture(root, flow, content);
   const ws = await loadWorkspace(root);
   for (const driver of ['e2e', 'playwright'] as const) {
     const target = await publishPlan(ws, flow, driver, await author(input(flow, driver)));
@@ -133,6 +137,7 @@ it('runs paired plans in fresh browsers, always tears down, and records per-case
   const ws = await loadWorkspace(root);
   for (const item of [flow, second]) {
     await createCase(ws, item, content);
+    await approveFixture(root, item, content);
     await publishPlan(ws, item, 'playwright', await author(input(item)));
   }
   const unhosted = await runSuite({ root, driver: 'playwright', scope: flow });

@@ -11,6 +11,7 @@ import { type AgentPlan, digest, implementationSnapshot, redactor, relative, val
 import { ensureBrowserInstalled } from './browser-install.js';
 import { type FlowContext, type FlowLifecycle, withCleanup, withLifecycle } from './lifecycle.js';
 import { FlowError, type Workspace } from './model.js';
+import { assess, type OutcomeOptions, type OutcomeResult } from './outcomes.js';
 import { ensureParent } from './suite-files.js';
 import type { Watch } from './watch.js';
 import { loadWorkspace } from './workspace.js';
@@ -26,7 +27,7 @@ export type WebHost = (
   },
 ) => FlowLifecycle | Promise<FlowLifecycle>;
 
-type RunOptions = MaestroOptions & { planFile?: string; withWeb?: WebHost };
+type RunOptions = MaestroOptions & OutcomeOptions & { planFile?: string; withWeb?: WebHost };
 
 // Isolate transitive user modules as well as the entry point. A later case
 // can reuse the very same implementation without sharing its module state.
@@ -50,6 +51,7 @@ export type ItemResult = AgentPlan['items'][number] & {
   use: string;
   status: 'passed' | 'failed' | 'skipped';
   evidence?: string;
+  outcome?: OutcomeResult;
   error?: string;
 };
 
@@ -108,6 +110,7 @@ export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, rev
   const evidenceFile = relative(root, path.join(runDir, 'evidence.json'));
   const items: ItemResult[] = plan.items.map((item) => ({
     ...item,
+    ...(item.kind === 'check' && !item.assertion ? { outcome: { status: 'unreviewed' as const, expected: null } } : {}),
     use: 'use' in item.binding ? item.binding.use : 'maestro',
     status: 'skipped',
   }));
@@ -148,6 +151,10 @@ export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, rev
       await browserSession(ws, driver, async (page, session) => {
         const context = page.context();
         await watch?.attach(page);
+        const observation = { page, context, root, baseURL, flow, source: flow, runDir, signal };
+        const observations = items.some((item) => item.assertion)
+          ? await options.observe?.({ ...observation })
+          : undefined;
         const injection = input.injection;
         const start =
           injection !== undefined && withWeb
@@ -186,14 +193,36 @@ export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, rev
               if (!teardown && signal.aborted) throw new Error('Run stopped');
               item.evidence = evidence;
               item.status = 'passed';
-              watch?.add({ text, status: 'passed', detail: evidence }, id);
+              if (!item.assertion) watch?.add({ text, status: 'passed', detail: evidence, outcome: item.outcome }, id);
               watch?.log(`${id} · ${evidence}`);
             } catch (error) {
               item.status = 'failed';
               item.error = message(error);
-              watch?.add({ text, status: 'failed', detail: item.error }, id);
+              if (item.assertion) continue;
+              watch?.add({ text, status: 'failed', detail: item.error, outcome: item.outcome }, id);
               throw error;
             }
+          }
+        }
+        // A guard mismatch must never skip receipt verification or cleanup.
+        // Visible checks see the final browser state before teardown. Trusted
+        // host checks can also inspect artifacts produced by verify and stop.
+        const failures: string[] = [];
+        async function outcomes(phase: 'visible' | 'host') {
+          for (const item of items) {
+            const { id, text, assertion } = item;
+            if (!assertion || item.status === 'skipped') continue;
+            const stage = 'visible' in assertion ? 'visible' : 'host';
+            if (stage !== phase) continue;
+            const outcome = await assess(assertion, { ...observation, observations, id }, options.checks);
+            item.outcome = outcome;
+            if (outcome.status === 'failed' || item.status !== 'passed') {
+              item.status = 'failed';
+              item.error = [item.error, outcome.error].filter(Boolean).join('. ') || 'Missing driver evidence';
+              failures.push(id + ': ' + item.error);
+            }
+            watch?.add({ text, status: item.status, detail: item.error ?? outcome.observed, outcome }, id);
+            watch?.log(id + ' · Independent outcome: ' + (item.error ?? outcome.observed));
           }
         }
         signal.throwIfAborted();
@@ -201,15 +230,25 @@ export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, rev
         await context.tracing.start({ screenshots: true, snapshots: true, sources: false });
         await withCleanup(
           () =>
-            withLifecycle(
-              start,
-              { root, flow, baseURL, context },
-              () => page,
-              (hooks) =>
-                withCleanup(
-                  () => execute(hooks, false),
-                  () => execute(hooks, true),
+            withCleanup(
+              () =>
+                withLifecycle(
+                  start,
+                  { root, flow, baseURL, context },
+                  () => page,
+                  (hooks) =>
+                    withCleanup(
+                      async () => {
+                        await execute(hooks, false);
+                        await outcomes('visible');
+                      },
+                      () => execute(hooks, true),
+                    ),
                 ),
+              async () => {
+                await outcomes('host');
+                if (failures.length) throw new FlowError('CHECK_FAILED', failures.join('\n'));
+              },
             ),
           async () => {
             const trace = path.join(runDir, 'trace.zip');

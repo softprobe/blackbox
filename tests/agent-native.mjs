@@ -1,3 +1,5 @@
+import {approveOutcomes,outcomeRevision} from '../dist/outcome-review.js';
+import { loadWorkspace } from '../dist/workspace.js';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
@@ -35,6 +37,7 @@ try {
   await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
   await write('uwright/config.yaml', 'target: { baseUrl: ' + url + ' }');
   await write(flow, '---\nname: Status\n---\n## Steps\n1. Inspect the status.\n## Expected Outcome\n- The heading shows Ready.');
+  await approveOutcomes(await loadWorkspace(root),flow,outcomeRevision(flow,['The heading shows Ready.']));
   await write('status.yaml', `url: ${url}\n---\n- launchApp\n- tapOn: Inspect\n- assertVisible: Ready\n`);
   await write('status.mts', `
     import assert from 'node:assert/strict'
@@ -115,6 +118,7 @@ try {
   if (drivers.includes('playwright')) {
     const cleanupFlow = 'uwright/flows/cleanup.flow.md';
     await write(cleanupFlow, '---\nname: Cleanup\nsecrets: [TEST_AGENT_TOKEN]\n---\n## Steps\n1. Run tool.\n## Expected Outcome\n- Result.\n## Teardown\n- Release.');
+  await approveOutcomes(await loadWorkspace(root),cleanupFlow,outcomeRevision(cleanupFlow,['Result.']));
     process.env.TEST_AGENT_TOKEN = 'private-credential';
     await write('cleanup.mjs', `
       import {execFileSync} from 'node:child_process'
