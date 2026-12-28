@@ -128,6 +128,23 @@ Use a single sequence of required top-level commands. Each check must include `a
 
 Run `uwright mcp` from the same trusted root. Use `uwright_agent_drivers`, `uwright_agent_spec`, `uwright_agent_plan`, `uwright_agent_validate`, `uwright_agent_diff`, `uwright_agent_run` and `uwright_agent_evidence`. The plan tool reads files created by the coding agent. Only grant the run tool access to trusted plans. Use `uwright_inspect_screen` for a current accessibility snapshot.
 
+## Manage a test suite
+
+Run `npx uwright watch` from the project root. **Test cases** lists each
+`.flow.md` inside the configured flows directory. **New case** accepts a
+relative path such as `checkout/retry`. **Fork** starts an independent case
+from the current Markdown. Switching cases keeps unsaved drafts in this tab.
+Use **Save Markdown** before running or generating a new implementation.
+
+Choose the **Test driver** to review a different implementation. **Coding
+agent** selects the host-provided author for the next **Generate** action.
+Without a connected author, use the displayed plan path to add a plan
+from a coding agent, then reload the case. The built-in compiler and locks
+are available separately. Choose **Run case**, the play button on a folder,
+or **Run all**. Check the listed paths before trusting generated code. A run
+uses saved cases, including cases hidden by search. Inspect each result
+in the sidebar. See [the file layout](SUITES.md).
+
 ## Review generated code and run a plan in Watch
 
 Open a trusted web plan with `npx uwright watch status.plan.json`. Review **Generated Code** before pressing **Start test**. The tab shows the ordered plan and the contents of the bound module and its local ESM imports, including any request interception or Arex handlers in those files. Opening the viewer validates files without importing test code. The plan and its code stay on a token-protected loopback URL. Keep the URL private. Uwright masks declared secret values in the displayed code and results. Avoid embedding credentials in code, Markdown or bindings. Browser frames and saved traces can still contain sensitive information.

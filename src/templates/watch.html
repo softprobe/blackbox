@@ -336,8 +336,13 @@
         </section>
       </div>
     </main>
+    <!-- suite -->
     <script>
       const $ = (s) => document.querySelector(s);
+      const commandError = (message) => {
+        if (suite) suite.error(message);
+        else $("#message").textContent = message;
+      };
       let paused = false,
         revision = "",
         queue = Promise.resolve(),
@@ -352,12 +357,12 @@
               body: JSON.stringify(payload),
             });
             if (!r.ok) {
-              $("#message").textContent = await r.text();
+              commandError(await r.text());
               return null;
             }
             return r.json();
           } catch {
-            $("#message").textContent = "Connection lost. Please try again.";
+            commandError("Connection lost. Please try again.");
             return null;
           }
         });
@@ -367,6 +372,7 @@
         );
         return task;
       };
+      let suite;
       const events = new EventSource("events");
       events.addEventListener("frame", (e) => {
         $("#video").src = "data:image/jpeg;base64," + e.data;
@@ -374,6 +380,10 @@
       });
       events.onmessage = (e) => {
         const s = JSON.parse(e.data);
+        if (s.suite) {
+          suite ??= suiteWorkspace();
+          suite.select(s.suite);
+        }
         $("#title").textContent = s.title;
         updateReview(s.generated);
         const maestro = s.driver === "maestro";
@@ -522,6 +532,7 @@
           a.textContent = "Open saved report ↗";
           $("#report").append(a);
         }
+        suite?.render(s);
       };
       $("#start").onclick = () => {
         if (!$("#generated").hidden) showTab($("#live-tab"));
@@ -729,7 +740,7 @@
         const version = generated;
         $("#code-wait").textContent = "Loading the plan…";
         try {
-          const response = await fetch("generated");
+          const response = await fetch(suite ? suite.url("generated") : "generated");
           if (!response.ok) throw new Error();
           const data = await response.json();
           if (version !== generated) return;
@@ -739,7 +750,7 @@
           $("#code-driver").textContent = maestro ? "Maestro YAML" : (plan.driver === "playwright" ? "Playwright" : plan.driver) + " driver";
           $("#code-start").hidden = maestro || !declaration("start");
           $("#code-injection").hidden = !plan.injection;
-          file.replaceChildren(...files.map((f) => new Option(f.path, f.path)));
+          file.replaceChildren(...files.filter((f) => f.path !== plan.injection).map((f) => new Option(f.path, f.path)));
           file.value = plan.module;
           $("#code-plan").replaceChildren(...plan.items.map(bindingRow));
           mode($("#code-overview"));
@@ -833,6 +844,7 @@
           return;
         }
         $("#source").value = content.replace(before, after);
+        $("#source").dispatchEvent(new Event("input"));
         showTab($("#edit"));
         $("#message").textContent =
           "Suggestion inserted in editor only. Review it before saving.";
