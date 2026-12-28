@@ -139,11 +139,12 @@ Use **Save Markdown** before running or generating a new implementation.
 Choose the **Test driver** to review a different implementation. **Coding
 agent** selects the host-provided author for the next **Generate** action.
 Without a connected author, use the displayed plan path to add a plan
-from a coding agent, then reload the case. The built-in compiler and locks
-are available separately. Choose **Run case**, the play button on a folder,
+from a coding agent, then reload the case. The built-in compiler uses
+its own locks and disables the agent selector. Choose **Run case**, the play button on a folder,
 or **Run all**. Check the listed paths before trusting generated code. A run
-uses saved cases, including cases hidden by search. Inspect each result
-in the sidebar. Expand **Evidence** under a completed step to review its
+uses saved cases, including cases hidden by search. **View failure** reveals
+the first failed case, even in a collapsed or filtered folder.
+Expand **Evidence** under a completed step to review its
 structured output. See [the file layout](SUITES.md).
 
 ## Review generated code and run a plan in Watch

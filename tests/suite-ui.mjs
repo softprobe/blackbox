@@ -117,8 +117,14 @@ try {
   await page.locator('#run-case:enabled').waitFor();
   await page.selectOption('#suite-driver','maestro');
   await page.locator('#status').filter({hasText:'Needs plan'}).waitFor();
+  await page.selectOption('#suite-driver','native');
+  await page.locator('#run-case:enabled').waitFor();
+  assert.ok(await page.locator('#suite-author').isDisabled());
+  assert.ok(await page.locator('#generate').isHidden());
   await page.selectOption('#suite-driver','playwright');
   await page.locator('#run-case:enabled').waitFor();
+  assert.ok(await page.locator('#suite-author').isEnabled());
+  assert.equal(await page.locator('#suite-author').inputValue(),'Second');
   assert.deepEqual(calls,[['first','playwright']]);
   await choose(test);
   await click('generate');
@@ -162,6 +168,27 @@ try {
   await click('case-toggle');
   await choose(another);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),360);
+  // Keep the failure outside the visible part of the list, collapsed and filtered out.
+  await page.setViewportSize({width:1280,height:720});
+  await mkdir(path.join(root,files,'archive'));
+  await Promise.all(Array.from({length:15},(_,i)=>set('archive/' + i + '.flow.md',body('Archived test'))));
+  await choose(another);
+  await page.locator('#total').filter({hasText:'18'}).waitFor();
+  await page.locator('.folder summary').filter({hasText:'payments'}).click();
+  await caseRow(test).waitFor({state:'hidden'});
+  await page.locator('#case-filter').fill('Search available');
+  assert.equal(await caseRow(test).count(),0);
+  await page.getByRole('button',{name:'View failure'}).click();
+  await caseRow(test).waitFor();
+  await page.waitForFunction(()=>document.querySelector('.case[aria-current=true]')?.dataset.status==='failed');
+  assert.equal(await page.locator('#case-filter').inputValue(),'');
+  assert.ok(await caseRow(test).evaluate(el=>{
+    const area=el.closest('#case-list').getBoundingClientRect();
+    const row=el.getBoundingClientRect();
+    return row.top>=area.top && row.bottom<=area.bottom+1;
+  }));
+  await choose(another);
+  await page.setViewportSize({width:360,height:780});
   await click('edit');
   await page.locator('#source').fill(body('Draft kept locally'));
   await set(another,body('Concurrent update'));

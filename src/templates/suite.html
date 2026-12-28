@@ -152,12 +152,14 @@
     const list = $("#case-list"), filter = $("#case-filter"), driver = $("#suite-driver"), author = $("#suite-author");
     const editor = $("#source"), dialog = $("#suite-dialog"), input = $("#case-path");
     const drafts = new Map(), collapsed = new Set();
-    let state, currentCase, request = 0, pending = false, saved = "", treeKey;
+    let state, currentCase, request = 0, pending = false, saved = "", treeKey, revealFailure;
     const url = endpoint => endpoint + "?flow=" + encodeURIComponent(state.selected);
     const relative = flow => flow.slice(state.flowsDir.length + 1);
+    const scrollToCase = () => list.querySelector('[aria-current="true"]')?.scrollIntoView({block:"nearest"});
     const menu = visible => {
       $("#cases").classList.toggle("open", visible);
       $("#case-toggle").setAttribute("aria-expanded", String(visible));
+      if (visible) scrollToCase();
     };
     document.body.classList.add("suite");
     $(".topbar").append($("#case-toggle"), $("#suite-tools"), $("#run-all"));
@@ -414,7 +416,7 @@
       $("#run-all").disabled = busy || !state.cases.length;
       $("#run-case").disabled = busy || dirty || !!currentCase?.problem;
       driver.disabled = busy;
-      author.disabled = busy || !state.authors.length;
+      author.disabled = busy || state.driver === "native" || !state.authors.length;
       editor.readOnly = busy || !revision;
       $("#save").disabled = busy || !dirty;
       $("#discard").hidden = !dirty;
@@ -455,10 +457,8 @@
         const view = element("button",count("failed") === 1 ? "View failure" : "View first failure");
         view.disabled = state.busy;
         view.onclick = async () => {
-          if (await command({type:"select",flow:first})) {
-            menu(false);
-            showTab($("#live-tab"));
-          }
+          revealFailure = first;
+          if (!await command({type:"select",flow:first})) revealFailure = undefined;
         };
         progress.append(view);
       }
@@ -490,7 +490,17 @@
         $("#edit-hint").textContent = native ? "Uwright uses the built-in compiler and locks when you run this case." :
           "Saving updates the file. Review the implementation before running.";
       } else $("#case-problem").textContent = "";
-      renderTree();
+      if (revealFailure && revealFailure === state.selected) {
+        const path = relative(revealFailure);
+        for (const folder of collapsed) if (path.startsWith(folder + "/")) collapsed.delete(folder);
+        filter.value = "";
+        treeKey = undefined;
+        revealFailure = undefined;
+        menu(false);
+        showTab($("#live-tab"));
+        renderTree();
+        scrollToCase();
+      } else renderTree();
       summary();
       buttons();
     }
