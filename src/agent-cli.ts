@@ -3,12 +3,15 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { agentSpec, createPlan, diffPlan, driverSchema, readJson, redactor, validatePlan } from './agent-plan.js';
 import { FlowError, type Workspace } from './model.js';
+import { driverContract, runSuite, suitePlan } from './suite.js';
+import { ensureParent } from './suite-files.js';
 import { loadWorkspace } from './workspace.js';
 
 export const agentHelp = `uwright agent <command>
   drivers
   spec <flow>
-  plan <flow> --driver playwright|e2e|maestro --module <file> [--injection <file.injection.ts>] --bindings <json> --out <new.plan.json>
+  plan <flow> --driver playwright|e2e|maestro --module <file> [--injection <file.injection.ts>] --bindings <json> [--out <new.plan.json>]
+  suite [case-or-folder] --driver playwright|e2e|maestro
   validate <plan...>
   diff <plan> [previous-plan]
   run <trusted-plan...>
@@ -22,28 +25,10 @@ async function drivers() {
     () => true,
     () => false,
   );
-  const web = {
-    installed: true,
-    module: 'ES module',
-    binding: { use: 'exportName', args: {} },
-    lifecycle: ['start', 'beforeStep', 'verify', 'stop'],
-    requires: 'Configured Playwright browser (downloaded on first use)',
-    evidence: 'throw on failure and return a nonempty observed string',
-  };
-  const fixtures = ['page', 'state', 'baseURL', 'runDir'];
-  return [
-    { ...web, driver: 'playwright', fixtures },
-    { ...web, driver: 'e2e', fixtures: [...fixtures, 'session.app', 'session.screen'] },
-    {
-      driver: 'maestro',
-      installed,
-      module: 'native YAML',
-      injection: 'Optional .injection.ts file. Paired plans require a withMaestro host.',
-      binding: { commands: 1 },
-      requires: 'Maestro CLI with --test-output-dir and a device or web browser',
-      evidence: 'commands.json',
-    },
-  ];
+  return driverSchema.options.map((driver) => ({
+    ...driverContract(driver),
+    installed: driver !== 'maestro' || installed,
+  }));
 }
 
 async function agentCommand(ws: Workspace, args: string[]) {
@@ -60,9 +45,14 @@ async function agentCommand(ws: Workspace, args: string[]) {
             bindings: { type: 'string' },
             out: { type: 'string' },
           }
-        : {},
+        : command === 'suite'
+          ? { driver: { type: 'string' } }
+          : {},
   });
   const [file, previous] = positionals;
+  if (command === 'suite' && positionals.length <= 1) {
+    return runSuite({ root: ws.root, scope: file, driver: driverSchema.parse(values.driver) });
+  }
   if (!file) throw new FlowError('CONFIG_ERROR', agentHelp);
   if (command === 'run' || command === 'validate') {
     const plans = await Promise.all(positionals.map((p) => validatePlan(ws, p)));
@@ -84,15 +74,19 @@ async function agentCommand(ws: Workspace, args: string[]) {
   }
   if (command === 'plan') {
     const { driver, module, injection, bindings, out } = values;
-    if (typeof module === 'string' && typeof bindings === 'string' && typeof out === 'string')
+    if (typeof module === 'string' && typeof bindings === 'string') {
+      const selected = driverSchema.parse(driver);
+      const destination = typeof out === 'string' ? out : suitePlan(ws, file, selected);
+      if (out === undefined) await ensureParent(ws.root, destination);
       return createPlan(ws, {
         flow: file,
-        driver: driverSchema.parse(driver),
+        driver: selected,
         module,
         injection: typeof injection === 'string' ? injection : undefined,
         bindings,
-        out,
+        out: destination,
       });
+    }
   }
   throw new FlowError('CONFIG_ERROR', agentHelp);
 }
@@ -106,7 +100,7 @@ export async function runAgentCli(args: string[]) {
   try {
     const data = await agentCommand(ws, args);
     process.stdout.write(JSON.stringify(data, (_, v) => (typeof v === 'string' ? redact(v) : v), 2) + '\n');
-    if (args[0] === 'run' && !data.passed) process.exitCode = 1;
+    if ((args[0] === 'run' || args[0] === 'suite') && !data.passed) process.exitCode = 1;
   } catch (error) {
     const failure = error instanceof FlowError ? error : new FlowError('INVALID_PLAN', String(error));
     throw new FlowError(failure.code, redact(failure.message), failure.exitCode);

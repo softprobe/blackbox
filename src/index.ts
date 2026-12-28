@@ -5,7 +5,24 @@ import { type FlowStep, type StartFlow, withCleanup, withLifecycle } from './lif
 import { FlowError } from './model.js';
 import { loadWorkspace, parseDocument, validateDocument } from './workspace.js';
 
-export { type AgentGenerator, createAgentPlanner } from './agent-author.js';
+export type { WebHost } from './agent-run.js';
+export {
+  createSuiteAuthor,
+  createVerifiedSuiteAuthor,
+  type DriverContract,
+  driverContract,
+  type RunSuiteOptions,
+  runSuite,
+  type SuiteAuthor,
+  type SuiteDriver,
+} from './suite.js';
+export type { SuiteWatchOptions } from './suite-watch.js';
+export async function watchSuite(options: import('./suite-watch.js').SuiteWatchOptions = {}) {
+  const { watchSuite: start } = await import('./suite-watch.js');
+  return start(options);
+}
+
+export { type AgentGenerator, createAgentPlanner, type Draft } from './agent-author.js';
 export { createVerifiedPlanner, type VerifiedPlannerOptions } from './agent-verify.js';
 export type { AgentWatchOptions } from './agent-watch.js';
 export type { FlowContext, FlowLifecycle, FlowStep, StartFlow } from './lifecycle.js';

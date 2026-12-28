@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { type Draft, prepare, type SaveInput, saveDraft } from './agent-author.js';
 import { type MaestroSource, validateMaestro } from './agent-maestro.js';
-import { type AgentPlan, type agentSpec, digest, maestroSnapshot, validatePlan } from './agent-plan.js';
+import { type AgentPlan, type agentSpec, digest, implementationSnapshot, validatePlan } from './agent-plan.js';
 import { FlowError } from './model.js';
 import { loadWorkspace } from './workspace.js';
 
@@ -121,12 +121,12 @@ export function createVerifiedPlanner(options: VerifiedPlannerOptions) {
       if (reply && typeof reply === 'object' && 'requests' in reply)
         throw new FlowError('INVALID_TOOL', 'Expected a nonempty list of observation requests.');
       let candidate: Awaited<ReturnType<typeof saveDraft>>;
-      let pair: Awaited<ReturnType<typeof maestroSnapshot>> | undefined;
+      let pair: Awaited<ReturnType<typeof implementationSnapshot>> | undefined;
       try {
         candidate = await saveDraft(ws, spec, reply);
-        if (candidate.plan.driver === 'maestro')
-          pair = await maestroSnapshot(ws.root, candidate.plan, candidate.planFile);
-        if (pair && options.validateDraft) {
+        if (candidate.plan.driver === 'maestro' || candidate.plan.injection)
+          pair = await implementationSnapshot(ws.root, candidate.plan, candidate.planFile);
+        if (pair && candidate.plan.driver === 'maestro' && options.validateDraft) {
           const { source, injection } = pair;
           const { header, commands } = validateMaestro(source, candidate.plan.items);
           try {

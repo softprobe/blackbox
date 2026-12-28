@@ -106,11 +106,8 @@ export function digest(content: string) {
 async function inspectModule(root: string, plan: AgentPlan, review = false, files?: SourceFile[]) {
   if (plan.driver !== 'maestro' && !/\.m?[jt]s$/.test(plan.module))
     throw new FlowError('INVALID_BINDING', 'Use a JavaScript or TypeScript ES module');
-  if (
-    plan.injection &&
-    (plan.driver !== 'maestro' || !plan.injection.endsWith('.injection.ts') || plan.module === plan.injection)
-  )
-    throw new FlowError('INVALID_BINDING', 'Use a separate .injection.ts file with Maestro.');
+  if (plan.injection && (!plan.injection.endsWith('.injection.ts') || plan.module === plan.injection))
+    throw new FlowError('INVALID_BINDING', 'Use a separate .injection.ts file.');
   const visited = new Set<string>();
   await init;
   async function inspect(name: string) {
@@ -145,6 +142,8 @@ async function inspectModule(root: string, plan: AgentPlan, review = false, file
     const [imports, exports] = parse(/\.m?ts$/.test(name) ? stripTypeScriptTypes(source) : source, name);
     if (!review && name === plan.module) {
       const names = new Set(exports.map((e) => e.n));
+      if (plan.injection && names.has('start'))
+        throw new FlowError('INVALID_BINDING', 'A paired web driver uses the host lifecycle. Remove its start export.');
       for (const { id, binding } of plan.items) {
         if (!('use' in binding) || binding.use === 'start' || !names.has(binding.use))
           throw new FlowError('INVALID_BINDING', `${id}: expected a named handler exported by ${name}`);
@@ -154,7 +153,12 @@ async function inspectModule(root: string, plan: AgentPlan, review = false, file
       if (d === -2) continue; // import.meta
       if (!n || path.isAbsolute(n) || /^(file|data):/.test(n))
         throw new FlowError('INVALID_BINDING', `${name}: use a literal relative import or a package name`);
-      if (n.startsWith('.')) await inspect(relative(root, path.join(path.dirname(name), n)));
+      if (n.startsWith('.')) {
+        const next = relative(root, path.join(path.dirname(name), n));
+        if (next === plan.injection)
+          throw new FlowError('INVALID_BINDING', 'Only the host can load the paired injection module.');
+        await inspect(next);
+      }
     }
   }
   await inspect(plan.module);
@@ -303,7 +307,7 @@ export async function diffPlan(ws: Workspace, file: string, previous?: string) {
 
 // Snapshot both inputs and their identity. Replacing and then restoring bytes
 // during a run must not count as verification of an untouched pair.
-export async function maestroSnapshot(root: string, plan: AgentPlan, planFile?: string) {
+export async function implementationSnapshot(root: string, plan: AgentPlan, planFile?: string) {
   const paths = [plan.module, ...(plan.injection ? [plan.injection] : []), ...(planFile ? [planFile] : [])];
   async function snapshot() {
     return Promise.all(

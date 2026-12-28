@@ -10,6 +10,7 @@ import { loadWorkspace } from './workspace.js';
 const draftSchema = z.discriminatedUnion('driver', [
   z.strictObject({
     driver: z.enum(['playwright', 'e2e']),
+    injection: z.string().min(1).optional(),
     source: z.string().min(1),
     bindings: z.array(handlerSchema.extend({ id: z.string() })),
   }),
@@ -51,7 +52,7 @@ export async function saveDraft(ws: Workspace, spec: ReturnType<typeof agentSpec
   for (const [index, item] of spec.items.entries())
     if (bindings[index]?.id !== item.id)
       throw new FlowError('INVALID_BINDING', `Expected ${item.id} at binding ${index + 1}. Keep Markdown order.`);
-  const policy = draft.data.driver === 'maestro' ? draft.data.injection : undefined;
+  const policy = draft.data.injection;
   if (source !== redact(source) || (policy && policy !== redact(policy)))
     throw new FlowError('INVALID_BINDING', 'Remove declared secret values from the generated module.');
 
@@ -78,7 +79,7 @@ export async function saveDraft(ws: Workspace, spec: ReturnType<typeof agentSpec
     created = true;
     // The source or context may have changed while the agent was working.
     const plan = await validatePlan(await loadWorkspace(root), out);
-    if (driver === 'maestro') {
+    if (driver === 'maestro' || policy) {
       const hash = (file: string) => plan.dependencies.find(({ source }) => source === file)?.hash;
       if (
         plan.module !== module ||
@@ -86,7 +87,7 @@ export async function saveDraft(ws: Workspace, spec: ReturnType<typeof agentSpec
         hash(module) !== digest(source) ||
         (injection && policy && hash(injection) !== digest(policy))
       )
-        throw new FlowError('STALE_PLAN', 'Maestro source changed during generation.');
+        throw new FlowError('STALE_PLAN', 'Source changed during generation.');
     }
     return { planFile: out, plan, draft: draft.data };
   } catch (error) {

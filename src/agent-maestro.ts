@@ -4,7 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { isNode, isSeq, LineCounter, parseAllDocuments } from 'yaml';
 import { z } from 'zod';
-import { type AgentPlan, maestroSnapshot } from './agent-plan.js';
+import { type AgentPlan, implementationSnapshot } from './agent-plan.js';
 import type { ItemResult } from './agent-run.js';
 import { FlowError } from './model.js';
 import type { Watch } from './watch.js';
@@ -152,7 +152,7 @@ export async function runMaestro(
   const { device, withMaestro } = options;
   if (device !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/.test(device))
     throw new FlowError('CONFIG_ERROR', 'Supply a single Maestro device ID.');
-  const { source, injection, assertFresh } = await maestroSnapshot(root, plan, options.planFile);
+  const { source, injection, assertFresh } = await implementationSnapshot(root, plan, options.planFile);
   const { header, commands, names } = validateMaestro(source, items);
   if (plan.injection && !withMaestro)
     throw new FlowError('CONFIG_ERROR', 'A paired injection plan requires a withMaestro host.');

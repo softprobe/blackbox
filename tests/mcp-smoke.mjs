@@ -93,6 +93,10 @@ try {
   assert.deepEqual((await agent('drivers')).map(d => d.driver), ['playwright', 'e2e', 'maestro']);
   assert.deepEqual((await agent('spec', {flow})).items.map(i => i.kind), ['action', 'check']);
   const input = {flow, module, bindings, driver: 'playwright'};
+  await agent('plan', input);
+  const [reviewed] = (await agent('suite', {scope: flow, driver: input.driver})).results;
+  assert.ok(reviewed.passed);
+  assert.equal((await agent('evidence', {evidenceFile: reviewed.evidenceFile})).planHash, reviewed.planHash);
   await agent('plan', {...input, out: plan});
   assert.ok((await agent('validate', {plans: [plan]})).valid);
   assert.deepEqual((await agent('diff', {plan})).changes, []);

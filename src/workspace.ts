@@ -1,4 +1,4 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import matter from 'gray-matter';
 import remarkParse from 'remark-parse';
@@ -23,7 +23,10 @@ async function files(dir: string): Promise<string[]> {
 }
 
 export async function parseDocument(file: string): Promise<Document> {
-  const source = await readFile(file, 'utf8');
+  return parseSource(file, await readFile(file, 'utf8'));
+}
+
+export function parseSource(file: string, source: string): Document {
   let parsed: ReturnType<typeof matter>;
   try {
     parsed = matter(source, {
@@ -120,7 +123,15 @@ export async function loadWorkspace(root = process.cwd()): Promise<Workspace> {
     if (!('lockDir' in configured)) parsed.data.lockDir = './uwright/locks';
     if (!('artifactsDir' in configured)) parsed.data.artifactsDir = './uwright/local/artifacts';
   }
-  const all = await files(path.resolve(root, parsed.data.flowsDir));
+  const dir = path.resolve(root, parsed.data.flowsDir);
+  try {
+    const relative = path.relative(await realpath(root), await realpath(dir));
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
+      throw new FlowError('INVALID_PATH', 'Flows directory must be inside the workspace.');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const all = await files(dir);
   const docs = await Promise.all(
     all
       .filter((f) => f.endsWith('.flow.md') || f.endsWith('.skill.md') || path.basename(f) === 'CONTEXT.md')

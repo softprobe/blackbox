@@ -119,7 +119,7 @@ export async function startMcp() {
         module: file,
         injection: file.optional(),
         bindings: file,
-        out: file,
+        out: file.optional(),
       },
     },
     ({ flow, driver, module, injection, bindings, out }) =>
@@ -133,9 +133,17 @@ export async function startMcp() {
         ...(injection !== undefined ? ['--injection', injection] : []),
         '--bindings',
         bindings,
-        '--out',
-        out,
+        ...(out !== undefined ? ['--out', out] : []),
       ),
+  );
+  server.registerTool(
+    'uwright_agent_suite',
+    {
+      description:
+        'Execute reviewed, trusted suite plans for one driver. Omit scope for the entire suite. Executes code with your account permissions.',
+      inputSchema: { driver: driverSchema, scope: file.optional() },
+    },
+    ({ driver, scope }) => agent('suite', '--driver', driver, ...(scope !== undefined ? ['--', scope] : [])),
   );
   server.registerTool(
     'uwright_agent_validate',

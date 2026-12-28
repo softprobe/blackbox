@@ -286,7 +286,7 @@ export class SuiteSession {
     try {
       const file = await author(input);
       const hash = verifiedPlans.get(input);
-      await publishPlan(await loadWorkspace(ws.root), id, this.driver, file, hash);
+      await publishPlan(ws, id, this.driver, file, hash);
       if (hash) this.verified.add(hash);
     } catch (error) {
       this.watch.waiting('failed', describe(error), spec.items);
