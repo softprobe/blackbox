@@ -194,3 +194,10 @@ it('runs Cursor in an isolated read-only directory and requires a successful str
   await install('cursor-agent', "console.log(JSON.stringify({type:'result',is_error:true,result:'private details'}))");
   await expect(cursor(input('playwright'))).rejects.toThrow('Cursor returned invalid JSON');
 });
+
+it('classifies a Cursor startup error without revealing diagnostic contents', async () => {
+  await install('cursor-agent', "console.error('Invalid API key: private details'); process.exit(1)");
+  await expect(cliAuthors(['cursor']).Cursor!(input('playwright'))).rejects.toMatchObject({
+    message: 'Cursor CLI failed (authentication, exit 1).',
+  });
+});

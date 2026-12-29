@@ -46,6 +46,22 @@ const syntax = {
 const labels = { cursor: 'Cursor', codex: 'Codex', claude: 'Claude Code' };
 type Client = keyof typeof labels;
 
+// Detect common setup problems without publishing agent output or the input spec.
+function cursorError(code: number, details: string) {
+  const categories: Array<[RegExp, string]> = [
+    [/invalid.{0,20}key|unauth|401|sign.?in|log.?in|authentication|auth_required|api.key/i, 'authentication'],
+    [/billing|quota|credit|spend|402|usage.limit/i, 'account limits'],
+    [/forbidden|permission denied|403/i, 'permission denied'],
+    [/sandbox|bubblewrap|bwrap|namespace/i, 'sandbox setup'],
+    [/unknown option|unrecognized|unexpected argument|invalid option/i, 'unsupported CLI arguments'],
+    [/rate.limit|429/i, 'rate limit'],
+    [/connect|network|econn|enotfound|dns|certificate|unavailable/i, 'connection'],
+    [/model/i, 'model selection'],
+  ];
+  const category = categories.find(([pattern]) => pattern.test(details))?.[1] ?? 'unknown error';
+  return new FlowError('CONFIG_ERROR', 'Cursor CLI failed (' + category + ', exit ' + code + ').');
+}
+
 export async function ask(client: Client, prompt: string, schema: string) {
   const cwd = await mkdtemp(join(tmpdir(), 'twright-author-'));
   const label = labels[client];
@@ -114,8 +130,10 @@ export async function ask(client: Client, prompt: string, schema: string) {
         cursor ? 'cursor-agent' : client,
         args,
         { cwd, env, timeout: 120_000, killSignal: 'SIGKILL', encoding: 'utf8' },
-        (error, stdout) => {
+        (error, stdout, stderr) => {
           if (!error) return resolve(codex || cursor ? stdout : answer);
+          if (cursor && typeof error.code === 'number' && !error.killed)
+            return reject(cursorError(error.code, stderr + '\n' + stdout));
           const message =
             error.code === 'ENOENT'
               ? 'CLI is missing. Check installation and PATH.'
