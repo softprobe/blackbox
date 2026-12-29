@@ -62,3 +62,5 @@ twright github app "${common[@]}" --manual main
 Use `--run <Actions run ID>` to reconcile an existing run or recover after a controller restart. Specify the matching `--scope` for a scoped dispatch. Each invocation monitors one revision, for up to 45 minutes. The runner must publish exactly one `twright-<run id>-<attempt>` artifact with `report.json`. The controller validates repository, event, SHA, attempt, reviewed revision and per-case evidence. Missing evidence keeps the check red. Replaying a completed run reuses the same App check. The GitHub App signing key remains off the worker.
 
 If Cursor exits early, Twright reports a diagnostic category and exit code. It withholds the raw CLI output, which can contain credentials or private test data. Check the environment deployment policy and CLI account permissions before retrying.
+
+The Linux planner installs the pinned Cursor CLI and verifies its checksum. Its sandbox preflight must succeed before the step with the credential starts. On Ubuntu the planner also installs the packaged Bubblewrap backend for hosts that restrict direct user namespace creation.

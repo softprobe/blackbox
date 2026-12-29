@@ -61,6 +61,7 @@ it('generates a pinned workflow without overwriting an existing file', async () 
     expect(workflow.permissions).toEqual({ contents: 'read' });
     const steps = workflow.jobs.check.steps;
     expect(steps.find((s: any) => s.with?.repository === 'softprobe/blackbox').with.ref).toBe(sha);
+    expect(steps.findIndex((s: any) => s.run?.includes('install-cursor.sh'))).toBeGreaterThan(0);
     expect(steps.filter((s: any) => s.env?.CURSOR_API_KEY)).toHaveLength(1);
     expect(steps.find((s: any) => s.env?.CURSOR_API_KEY).run).toContain('github plan');
     expect(steps.find((s: any) => s.run?.includes('github run')).env).toBeUndefined();
