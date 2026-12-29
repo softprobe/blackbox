@@ -5,6 +5,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { connect } from './github-app.js';
+import { type Recording, saveRecording } from './qa-recordings.js';
 import { ask } from './suite-authors.js';
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -412,6 +413,8 @@ export async function runQA(args: string[]) {
     try {
       const context = await sources(query, config, head, pr);
       let n = 0;
+      const recordings: Recording[] = [];
+      let previous: Probe | undefined;
       const entries = await explore(
         config,
         goal,
@@ -428,7 +431,14 @@ export async function runQA(args: string[]) {
               test.effect +
               '\n',
           );
-          const result = await execute(config, cwd, path, head, test);
+          const repeat = previous === test;
+          previous = test;
+          const result = await execute(config, cwd, path, head, test).catch(async (error) => {
+            // Preserve a video if the browser ran before an adapter or verification error.
+            await saveRecording(directory, recordings, test.title, 'blocked', repeat).catch(() => {});
+            throw error;
+          });
+          await saveRecording(directory, recordings, test.title, result.verdict, repeat);
           process.stdout.write(result.verdict + '\n');
           return result;
         },

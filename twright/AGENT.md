@@ -343,3 +343,5 @@ export const checks = {
 ~~~
 
 A named check receives the Playwright page and context, root, baseURL, flow, item id, runDir, signal, the reviewed args and the observation object. Validate business state against a trusted source. A driver string or a screenshot alone cannot verify a payment. Independent checks protect against mistaken implementations, not malicious code executed inside the same process.
+
+For a trusted Playwright plan, use `twright agent run --video example.plan.json` to save a WebM recording alongside the trace. The result and evidence JSON include `videoFile` even when an assertion fails. Video can contain sensitive browser data. Ordinary plan execution leaves recording off. The Travel OTA QA adapter enables it for every attempt.

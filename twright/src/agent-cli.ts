@@ -17,7 +17,7 @@ export const agentHelp = `twright agent <command>
   suite [case-or-folder] --driver playwright|e2e|maestro [--checks trusted.mjs] [--checks-hash sha256]
   validate <plan...>
   diff <plan> [previous-plan]
-  run <trusted-plan...> [--checks trusted.mjs] [--checks-hash sha256]
+  run <trusted-plan...> [--video] [--checks trusted.mjs] [--checks-hash sha256]
   evidence <evidence.json>
 Execution runs trusted native code with your account's permissions.
 `;
@@ -53,7 +53,7 @@ async function agentCommand(ws: Workspace, args: string[]) {
           : command === 'suite'
             ? { driver: { type: 'string' }, ...hostFlags }
             : command === 'run'
-              ? hostFlags
+              ? { ...hostFlags, video: { type: 'boolean' } }
               : {},
   });
   const [file, previous] = positionals;
@@ -70,11 +70,15 @@ async function agentCommand(ws: Workspace, args: string[]) {
     const plans = await Promise.all(positionals.map((p) => validatePlan(ws, p)));
     if (command === 'validate')
       return { valid: true, plans: plans.map(({ flow, driver, items }) => ({ flow, driver, items: items.length })) };
+    if (values.video && plans.some((p) => p.driver !== 'playwright'))
+      throw new FlowError('CONFIG_ERROR', '--video requires Playwright plans.');
     const options = await loadChecks(ws.root, values);
     const { runPlan } = await import('./agent-run.js');
     const results = [];
     for (const [i, plan] of plans.entries())
-      results.push(await runPlan(ws, plan, undefined, '', { ...options, planFile: positionals[i] }));
+      results.push(
+        await runPlan(ws, plan, undefined, '', { ...options, video: values.video === true, planFile: positionals[i] }),
+      );
     return { passed: results.every((r) => r.passed), results };
   }
   if (command === 'diff' && positionals.length <= 2) return diffPlan(ws, file, previous);

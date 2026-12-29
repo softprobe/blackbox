@@ -321,3 +321,21 @@ it('rejects a positive label verdict that contradicts its own observed value', a
   await expect(planner(saved)).rejects.toMatchObject({ code: 'INVALID_EVIDENCE' });
   expect(verifiedPlans.has(saved)).toBe(false);
 });
+
+it('finishes a private Playwright video and records its path even when the assertion fails', async () => {
+  const recordings = new Set<string>();
+  for (const status of ['Approved', 'Declined']) {
+    const planFile = await generate(guard, '<h1 id="receipt">' + status + '</h1>');
+    const ws = await loadWorkspace(root);
+    const result = await runPlan(ws, await validatePlan(ws, planFile), undefined, '', { video: true });
+    expect(result.passed).toBe(status === 'Approved');
+    expect(result.videoFile).toMatch(/\/video\.webm$/);
+    const evidence = JSON.parse(await readFile(file(result.evidenceFile), 'utf8'));
+    expect(evidence.videoFile).toBe(result.videoFile);
+    const content = await readFile(file(result.videoFile!));
+    expect(content.subarray(0, 4).toString('hex')).toBe('1a45dfa3');
+    expect(content.length).toBeGreaterThan(256);
+    recordings.add(result.videoFile!);
+  }
+  expect(recordings.size).toBe(2);
+}, 15000);

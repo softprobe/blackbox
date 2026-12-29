@@ -140,3 +140,35 @@ it('processes a GitHub event once and investigates an updated head', async () =>
   await pollPulls('shop/app', [next], seen, review);
   expect(observed).toEqual([sha, next.head.sha]);
 });
+
+it('requires finalized QA recordings and keeps attempted runs separate with escaped titles', async () => {
+  const { mkdtemp, mkdir, readFile, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { saveRecording } = await import('../src/qa-recordings.js');
+  const root = await mkdtemp(join(tmpdir(), 'qa-recording-'));
+  try {
+    const rows: Array<{ title: string; status: string }> = [];
+    const add = () => saveRecording(root, rows, 'Bag & <test>', 'mismatch');
+    await mkdir(join(root, 'run-1'));
+    await expect(add()).rejects.toThrow();
+    await writeFile(join(root, 'run-1/video.webm'), 'not a video');
+    await expect(add()).rejects.toThrow();
+    const recording = Buffer.concat([Buffer.from('1a45dfa3', 'hex'), Buffer.alloc(480)]);
+    for (const n of [1, 2]) {
+      await mkdir(join(root, 'run-' + n), { recursive: true });
+      await writeFile(join(root, 'run-' + n, 'video.webm'), recording);
+      if (n === 1) await writeFile(join(root, 'run-1/poster.jpg'), 'preview');
+      await add();
+    }
+    const html = await readFile(join(root, 'recordings.html'), 'utf8');
+    expect(html).toContain('Bag &amp; &lt;test&gt;');
+    expect(html).toContain('run-1/video.webm');
+    expect(html).toContain('run-2/video.webm');
+    expect(html).toContain('poster="run-1/poster.jpg"');
+    expect(html).not.toContain('run-2/poster.jpg');
+    expect(html).not.toContain(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

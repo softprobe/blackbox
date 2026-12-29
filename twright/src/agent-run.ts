@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { rename, stat, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -27,7 +27,7 @@ export type WebHost = (
   },
 ) => FlowLifecycle | Promise<FlowLifecycle>;
 
-type RunOptions = MaestroOptions & OutcomeOptions & { planFile?: string; withWeb?: WebHost };
+type RunOptions = MaestroOptions & OutcomeOptions & { planFile?: string; withWeb?: WebHost; video?: boolean };
 
 // Isolate transitive user modules as well as the entry point. A later case
 // can reuse the very same implementation without sharing its module state.
@@ -58,6 +58,7 @@ export type ItemResult = AgentPlan['items'][number] & {
 async function browserSession(
   ws: Workspace,
   driver: AgentPlan['driver'],
+  recording: { dir: string; saved(file: string): void } | undefined,
   execute: (page: Page, session?: CoreFixtures) => Promise<void>,
 ) {
   const { target, execution } = ws.config;
@@ -85,9 +86,26 @@ async function browserSession(
   const instance = await { chromium, firefox, webkit }[browser].launch({ headless });
   return withCleanup(
     async () => {
-      const context = await instance.newContext({ baseURL: baseUrl, viewport });
+      const context = await instance.newContext({
+        baseURL: baseUrl,
+        viewport,
+        recordVideo: recording ? { dir: recording.dir, size: viewport } : undefined,
+      });
       context.setDefaultTimeout(execution.defaultTimeoutMs);
-      await execute(await context.newPage());
+      const page = await context.newPage();
+      await withCleanup(
+        () => execute(page),
+        async () => {
+          await context.close();
+          if (!recording) return;
+          const video = page.video();
+          if (!video) throw Error('Playwright recording unavailable.');
+          const file = path.join(recording.dir, 'video.webm');
+          await rename(await video.path(), file);
+          if (!(await stat(file)).size) throw Error('Empty Playwright recording.');
+          recording.saved(file);
+        },
+      );
     },
     () => instance.close(),
   );
@@ -104,6 +122,8 @@ export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, rev
   const { root, config } = ws;
   const redact = redactor(ws);
   const { flow, driver } = plan;
+  if (options.video && driver !== 'playwright')
+    throw new FlowError('CONFIG_ERROR', 'Recording requires the Playwright driver.');
   const baseURL = config.target.baseUrl;
   const runDir = path.resolve(root, config.artifactsDir, 'agent', randomUUID());
   const file = path.join(root, plan.module);
@@ -124,6 +144,7 @@ export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, rev
     reviewRevision: plan.reviewRevision,
     evidenceFile,
     traceFile: undefined as string | undefined,
+    videoFile: undefined as string | undefined,
     error: undefined as string | undefined,
     items,
   };
@@ -157,7 +178,15 @@ export async function runPlan(ws: Workspace, plan: AgentPlan, watch?: Watch, rev
         if (typeof handlers[use] !== 'function')
           throw new FlowError('INVALID_BINDING', `${id}: ${use} must be a function`);
       const state = {};
-      await browserSession(ws, driver, async (page, session) => {
+      const recording = options.video
+        ? {
+            dir: runDir,
+            saved(file: string) {
+              result.videoFile = relative(root, file);
+            },
+          }
+        : undefined;
+      await browserSession(ws, driver, recording, async (page, session) => {
         const context = page.context();
         await watch?.attach(page);
         const observation = { page, context, root, baseURL, flow, source: flow, runDir, signal };
