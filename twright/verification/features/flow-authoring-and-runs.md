@@ -16,11 +16,11 @@ Twright turns Markdown flows into browser actions and checks, then records or re
 
 ## How to get to it (user POV)
 
-- Run `npx twright init` to create the workspace.
+- Run `twright init` to create the workspace.
 - Edit a `.flow.md` file under the configured `flowsDir`.
-- Run `npx twright validate` to check the authored workspace.
-- Run `npx twright run [flow]` to execute flows or select `--mode strict` to replay locks.
-- Import `runFlow` or `runPlaywrightFlow` from `twright` and pass a trusted `start` callback. See the Node.js examples in the README.
+- Run `twright validate` to check the authored workspace.
+- Run `twright run [flow]` to execute flows or select `--mode strict` to replay locks.
+- Import `runFlow` or `runPlaywrightFlow` from `@softprobe/e2e/twright` and pass a trusted `start` callback. See the Node.js examples in the README.
 - Set `ai.provider` to `openai` or `gemini` to select a model provider.
 
 ## Driving it with Vitest and the CLI
@@ -33,7 +33,7 @@ Preconditions:
 - **Configuration.** Run `npx vitest run tests/config.test.ts`. The tests verify provider defaults, Gemini ADC selection, role overrides, and execution defaults.
 - **Legacy flow behavior.** Run `npx vitest run tests/runtime.test.ts`. The tests drive a local browser page and check recorded actions, outcomes, healing, replay, secrets, and teardown behavior.
 - **E2E flow behavior.** Run `npx vitest run tests/e2e-runner.test.ts`. The tests cover compilation, browser actions, checks, strict replay, skills, teardown, and Gemini ADC model selection for all three roles.
-- **Lifecycle and Playwright.** Run `npx vitest run tests/lifecycle.test.ts` with Chromium. Verify the first request reaches the hook, nested steps identify their source, strict replay and heal gate success on verification, cleanup runs even on failure, and concurrent contexts remain isolated. Reject stale action and outcome bindings before startup. Use `npm run verify` for the installed package smoke test.
+- **Lifecycle and Playwright.** Run `npx vitest run tests/lifecycle.test.ts` with Chromium. Verify the first request reaches the hook, nested steps identify their source, strict replay and heal gate success on verification, cleanup runs even on failure, and concurrent contexts remain isolated. Reject stale action and outcome bindings before startup. Use `npm run verify` for the CLI smoke test.
 - **Real Gemini ADC.** Follow the [live AI instructions](../README.md#drive). The flow must pass with nonzero compiler, navigation, and judgment counts.
 
 ## Gotchas

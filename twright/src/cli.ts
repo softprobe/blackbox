@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { applyHeaded, parseCliArgs } from './cli-args.js';
 import { diffLocks } from './diff.js';
@@ -104,6 +105,10 @@ async function main() {
   const [cmd, ...args] = process.argv.slice(2);
   if (!cmd || cmd === '--help' || cmd === '-h') {
     process.stdout.write(help);
+    return;
+  }
+  if (cmd === 'runtime') {
+    process.stdout.write(fileURLToPath(new URL('./index.js', import.meta.url)) + '\n');
     return;
   }
   if (cmd === 'agent') {

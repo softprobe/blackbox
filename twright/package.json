@@ -1,23 +1,9 @@
 {
+  "private": true,
   "name": "twright",
   "version": "0.1.4",
   "description": "Markdown-first UI end-to-end testing",
   "type": "module",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "bin": {
-    "twright": "dist/cli.js"
-  },
-  "files": [
-    "dist",
-    "AGENT.md",
-    "SUITES.md",
-    "SESSION.md",
-    "AUTHORS.md",
-    "examples/codex-author.mjs",
-    "!dist/telemetry.js",
-    "!dist/telemetry.d.ts"
-  ],
   "engines": {
     "node": "^22.22.3 || >=24.8.0"
   },
@@ -25,10 +11,12 @@
     "build": "tsc && node scripts/copy-html-templates.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run tests",
-    "verify": "npm run typecheck && npm run check && npm test && npm run build && node tests/package-smoke.mjs && node tests/mcp-smoke.mjs && node tests/agent-native.mjs && node tests/agent-watch.mjs && node tests/suite-ui.mjs",
+    "verify": "npm run typecheck && npm run check && npm test && npm run build && node tests/cli-smoke.mjs && node tests/mcp-smoke.mjs && node tests/agent-native.mjs && node tests/agent-watch.mjs && node tests/suite-ui.mjs",
     "format": "biome format --write src tests && node scripts/enforce-function-spacing.mjs",
     "lint": "biome lint src tests",
-    "check": "biome check src tests"
+    "check": "biome check src tests",
+    "build:binary": "npm run build && node scripts/build-binary.mjs",
+    "test:binary": "node tests/binary-smoke.mjs && node tests/cli-smoke.mjs --binary && node tests/mcp-smoke.mjs --binary && node tests/agent-native.mjs --binary"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.130",
@@ -65,8 +53,5 @@
   "homepage": "https://github.com/softprobe/blackbox/tree/main/twright#readme",
   "bugs": {
     "url": "https://github.com/softprobe/blackbox/issues"
-  },
-  "publishConfig": {
-    "access": "public"
   }
 }

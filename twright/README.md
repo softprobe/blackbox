@@ -4,11 +4,11 @@ Twright makes browser testing easier to write and cheaper to run. Describe a use
 
 With a coding agent, [author and run driver-native plans](AGENT.md) using the agent’s own reasoning. The `twright agent` commands make no model calls. The standard `twright run` and `watch` commands below continue to use the built-in AI compiler and locks by default.
 
-Use `npx twright watch status.plan.json` to [review generated code and run a web plan live](AGENT.md#review-generated-code-and-run-a-plan-in-watch). This viewer serves the code locally. With a trusted observer and an isolated runner, you can [let your coding agent explore the app, run candidates and repair broken interactions on save](AGENT.md#explore-and-verify-on-save).
+Use `twright watch status.plan.json` to [review generated code and run a web plan live](AGENT.md#review-generated-code-and-run-a-plan-in-watch). This viewer serves the code locally. With a trusted observer and an isolated runner, you can [let your coding agent explore the app, run candidates and repair broken interactions on save](AGENT.md#explore-and-verify-on-save).
 
 ## Manage a suite
 
-In a trusted workspace, run `npx twright watch` without a file. The [suite layout](SUITES.md) uses one `.flow.md` file per case. Folders under `twright/flows/` group related tests. Open a case, create one in a subfolder or fork an existing case. Write expected outcomes in plain language. [Review how each outcome will be checked](SUITES.md#review-changes-to-success-criteria) separately from the generated code. Saving a suite case writes the file without starting a test or calling a coding agent.
+In a trusted workspace, run `twright watch` without a file. The [suite layout](SUITES.md) uses one `.flow.md` file per case. Folders under `twright/flows/` group related tests. Open a case, create one in a subfolder or fork an existing case. Write expected outcomes in plain language. [Review how each outcome will be checked](SUITES.md#review-changes-to-success-criteria) separately from the generated code. Saving a suite case writes the file without starting a test or calling a coding agent.
 
 Choose a case, folder or the whole suite. Watch runs cases one at a time, tracks each outcome and continues after failures. Stop ends the current run and skips remaining cases. Selecting a finished case restores its results and logs for this session. Keep the private Watch URL local.
 
@@ -17,7 +17,7 @@ The built-in compiler uses your existing locks and AI settings. Choose Playwrigh
 A trusted host can add a user-reviewed fork from a captured session. Pass the Markdown only after reviewing the source actions and sanitized traces. Creating a case never replaces another file. If your editor writes a new case directly, call `session.refresh()` to rediscover the tree.
 
 ```ts
-import { watchSuite } from 'twright';
+import { watchSuite } from '@softprobe/e2e/twright';
 
 const session = await watchSuite();
 await session.createCase('twright/flows/checkout/retry.flow.md', reviewedMarkdown);
@@ -25,28 +25,30 @@ console.log(session.url);
 // On shutdown, await session.close().
 ```
 
-Use `npx twright watch <file.flow.md>` or `npx twright watch <file.plan.json>` to open the dedicated single-test view.
+Use `twright watch <file.flow.md>` or `twright watch <file.plan.json>` to open the dedicated single-test view.
 
 ## Install or upgrade
 
-Twright is a standalone npm package in the [Blackbox repository](https://github.com/softprobe/blackbox). After publication, use `npm install --save-dev twright` in the application you test. To try a source checkout before publication, run `npm ci && npm run build && npm pack` from this directory. Install the resulting tarball in your application with `npm install --save-dev /path/to/twright-0.1.4.tgz`. Running Twright requires neither a Blackbox installation nor a Python environment. Capture and injection are optional integrations.
+Download the [Twright executable](RELEASING.md#install-the-executable) for your OS and add it to your PATH. Run `twright init` in your application and `twright watch` to open the editor. The executable includes the UI, CLI, MCP server and JavaScript runtime. Opening the editor requires no Blackbox server, Node.js or npm. The first browser test may download Chromium. Projects provide the dependencies their own test drivers import.
+
+For JavaScript integrations, use [`@softprobe/e2e/twright`](https://github.com/softprobe/softprobe-js/tree/main/packages/e2e) with the executable on PATH. The SDK locates the installed runtime with `twright runtime`. Use `@softprobe/injection/twright` for optional Arex hooks.
 
 **Moving from Uwright**
 
-Replace the `uwright` dependency, CLI commands and imports with `twright`. Update MCP clients to use `twright_*` tools and rename `UWRIGHT_*` variables to `TWRIGHT_*`. Restart your editor or MCP client.
+Install the executable and replace `uwright` commands with `twright`. Update JavaScript imports to `@softprobe/e2e/twright`. Update MCP clients to use `twright_*` tools and rename `UWRIGHT_*` variables to `TWRIGHT_*`. Restart your editor or MCP client.
 
-Keep your existing `uwright/config.yaml` or `uwright.config.yaml` and project files in place. Run `npx twright validate` from the project root. Twright reads the original paths for flows, recordings, reviews, proposals and plans. It refuses mixed configurations. Skip `init` on an existing project.
+Keep your existing `uwright/config.yaml` or `uwright.config.yaml` and project files in place. Run `twright validate` from the project root. Twright reads the original paths for flows, recordings, reviews, proposals and plans. It refuses mixed configurations. Skip `init` on an existing project.
 
 New projects use `twright/`. Moving files to that path changes case identities. If you do move them, back up the project, update path references and ignore rules, and regenerate and review plans, checks and recordings. Never edit review hashes to force approval.
 
 ## Get started with the built-in AI compiler
 
-You need Node.js `^22.22.3 || >=24.8.0`, credentials for OpenAI or Google Gemini, and a web app to test. Twright defaults to `gpt-6-luna` with OpenAI and `gemini-4-hydrogen` with Gemini. `npx` fetches Twright when needed, and the first test run downloads Chromium automatically.
+You need credentials for OpenAI or Google Gemini, and a web app to test. Twright defaults to `gpt-6-luna` with OpenAI and `gemini-4-hydrogen` with Gemini. The first browser run downloads Chromium automatically.
 
 1. In your app's repository, create a starter configuration and flow:
 
    ```sh
-   npx twright init
+   twright init
    ```
 
    `twright/config.yaml` points to the DemoAir flight search app. For your own app, change `target.baseUrl` and update `twright/flows/flight-search.flow.md`. The starter flow demonstrates a London to Paris search:
@@ -76,8 +78,8 @@ You need Node.js `^22.22.3 || >=24.8.0`, credentials for OpenAI or Google Gemini
    gcloud auth application-default login
    export GOOGLE_VERTEX_PROJECT="your-google-cloud-project"
    export GOOGLE_VERTEX_LOCATION="global"
-   npx twright validate
-   npx twright watch twright/flows/flight-search.flow.md
+   twright validate
+   twright watch twright/flows/flight-search.flow.md
    ```
 
 3. Review the steps in the browser and select **Start test**. The viewer shows the application, actions, checks, and logs. When the flow passes, Twright saves its lock under `twright/locks/e2e/`. Review the lock and commit it with the Markdown.
@@ -88,17 +90,15 @@ If the viewer does not open, use the URL printed in the terminal. Press Ctrl-C i
 
 Run these commands from the directory containing `twright/`:
 
-`npx` downloads Twright on demand if it is not installed in the repository.
-
 ```sh
-npx twright run                         # Run all flows in heal mode
-npx twright run twright/flows/flight-search.flow.md   # Run one flow
-npx twright run --mode strict           # Replay locked actions
-npx twright run --headed                # Open a visible browser for the app under test
-npx twright watch twright/flows/flight-search.flow.md --mode strict
-npx twright watch twright/flows/flight-search.flow.md --headed
-npx twright lock status
-npx twright lock diff
+twright run                         # Run all flows in heal mode
+twright run twright/flows/flight-search.flow.md   # Run one flow
+twright run --mode strict           # Replay locked actions
+twright run --headed                # Open a visible browser for the app under test
+twright watch twright/flows/flight-search.flow.md --mode strict
+twright watch twright/flows/flight-search.flow.md --headed
+twright lock status
+twright lock diff
 ```
 
 Heal mode reuses recorded actions and can ask the model to find a replacement when an action is missing or stale. It publishes updated locks after a successful run. Strict mode checks the lock before opening the application and replays locked actions without model-selected navigation. Both modes evaluate checks against the current page, and those model-assisted checks can make model calls. A passing replay therefore does not depend on a past model verdict, though model-assisted checks can still vary.
@@ -109,10 +109,10 @@ Watch lets you pause after a step, control the page, edit the Markdown, and ask 
 
 ## Run from Node.js
 
-Import the web runner from `twright` in trusted test code. Give each run a fresh lifecycle when the test needs backend evidence or request interception. Markdown describes behavior and cannot import handlers.
+Import the web runner from `@softprobe/e2e/twright` in trusted test code. Give each run a fresh lifecycle when the test needs backend evidence or request interception. Markdown describes behavior and cannot import handlers.
 
 ```ts
-import { runFlow } from 'twright';
+import { runFlow } from '@softprobe/e2e/twright';
 
 await runFlow({
   flow: 'twright/flows/search.flow.md',
@@ -160,7 +160,7 @@ name: Search flights
 
 ```ts
 import { expect, test } from '@playwright/test';
-import { runPlaywrightFlow } from 'twright';
+import { runPlaywrightFlow } from '@softprobe/e2e/twright';
 
 test('search', async ({ page, baseURL }) => {
   await runPlaywrightFlow({
@@ -264,7 +264,7 @@ Set these paths to move flows, locks, or run artifacts.
 
 The e2e runtime supports `heal` and `strict` modes. Use `--mode` to override `execution.mode` for one run. The model-call limit applies per e2e operation, rather than across an entire flow. See the [execution lock specification](design/lockfile-spec.md) for lock behavior and recovery.
 
-If an interrupted lock publication blocks a run, use `npx twright lock recover`. The command refuses to overwrite conflicting external edits.
+If an interrupted lock publication blocks a run, use `twright lock recover`. The command refuses to overwrite conflicting external edits.
 
 ### Compare a value across steps
 
@@ -297,10 +297,12 @@ From the `twright/` directory of the Blackbox repository, run the following comm
 npm ci
 npx playwright install chromium
 npm run verify
+npm run build:binary
+npm run test:binary
 ```
 
-See [RELEASING.md](RELEASING.md) for npm trusted publishing and the `twright-v1.2.3` tag convention.
+See [RELEASING.md](RELEASING.md) for standalone GitHub Releases and the `twright-v1.2.3` tag convention.
 
-Run `npm run verify` for type checking, formatting and lint checks, tests, a build, and package and MCP smoke checks. Live AI tests are skipped unless `TWRIGHT_LIVE_AI` contains a JSON AI configuration. For example, set `TWRIGHT_LIVE_AI='{"provider":"gemini","geminiAuth":"adc","defaultModel":"gemini-2.5-flash"}'`, `GOOGLE_VERTEX_PROJECT`, and `GOOGLE_VERTEX_LOCATION`, then run `npx vitest run tests/live-ai.test.ts`. To test OpenAI instead, set `TWRIGHT_LIVE_AI='{"provider":"openai","defaultModel":"your-model"}'` and `OPENAI_API_KEY`. These tests make real model calls and may incur cost.
+Run `npm run verify` for type checking, formatting and lint checks, tests, a build, and CLI and MCP smoke checks. Live AI tests are skipped unless `TWRIGHT_LIVE_AI` contains a JSON AI configuration. For example, set `TWRIGHT_LIVE_AI='{"provider":"gemini","geminiAuth":"adc","defaultModel":"gemini-2.5-flash"}'`, `GOOGLE_VERTEX_PROJECT`, and `GOOGLE_VERTEX_LOCATION`, then run `npx vitest run tests/live-ai.test.ts`. To test OpenAI instead, set `TWRIGHT_LIVE_AI='{"provider":"openai","defaultModel":"your-model"}'` and `OPENAI_API_KEY`. These tests make real model calls and may incur cost.
 
 See the [verification guide](verification/README.md) and [feature map](verification/features/README.md) for focused checks by user feature.

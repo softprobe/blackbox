@@ -1,3 +1,4 @@
+import { command, prefix } from './cli-command.mjs';
 import {approveOutcomes,outcomeRevision} from '../dist/outcome-review.js';
 import { loadWorkspace } from '../dist/workspace.js';
 import assert from 'node:assert/strict';
@@ -10,7 +11,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const dir = await mkdtemp(path.join(tmpdir(), 'twright-mcp-'));
-const cli = path.resolve('dist/cli.js');
+
 const server = createServer((_req, res) => {
   res.setHeader('content-type', 'text/html');
   res.end('<h1>Inspection ready</h1><button>Continue</button>');
@@ -19,7 +20,7 @@ let listening = false;
 let connected = false;
 const client = new Client({ name: 'smoke', version: '1.0' });
 try {
-  execFileSync(process.execPath, [cli, 'init'], { cwd: dir });
+  execFileSync(command, [...prefix, 'init'], { cwd: dir });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
@@ -39,7 +40,7 @@ try {
   execFileSync('git', ['commit', '-qm', 'Create smoke workspace'], { cwd: dir });
 
   await writeFile(path.join(dir,'reviewed.mjs'),"export const checks={caption:async({page})=>page.innerText('h1')};");
-  const transport = new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp','--checks','reviewed.mjs'], cwd: dir, stderr: 'pipe' });
+  const transport = new StdioClientTransport({ command, args: [...prefix, 'mcp','--checks','reviewed.mjs'], cwd: dir, stderr: 'pipe' });
   await client.connect(transport);
   connected = true;
   const { name, version } = JSON.parse(await readFile('package.json', 'utf8'));
@@ -121,7 +122,7 @@ try {
   const review = await agent('propose', {flow:proposed, proof:'proposal.json'});
   assert.equal(review.required,true);
   assert.equal(names.some(name=>name.includes('approve')),false);
-  execFileSync(process.execPath,[cli,'review',proposed,'--approve',review.revision],{cwd:dir});
+  execFileSync(command,[...prefix,'review',proposed,'--approve',review.revision],{cwd:dir});
   const spec=await agent('spec',{flow:proposed});
   assert.equal(spec.reviewRevision,review.revision);
   await agent('plan',{...input,flow:proposed});

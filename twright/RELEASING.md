@@ -1,16 +1,35 @@
 # Release Twright
 
-Twright publishes to npm from [twright-release.yml](../.github/workflows/twright-release.yml) in `softprobe/blackbox`. Run the commands below from `twright/`. The tag must match this package’s version. Publishing Twright leaves Blackbox versions, artifacts and GitHub Releases alone.
+## Install the executable
 
-## Configure npm publishing
+Each [Twright GitHub Release](https://github.com/softprobe/blackbox/releases) includes a native executable with the editor, Watch UI, browser drivers, JavaScript runtime and MCP server. Choose a `twright-v*` release and an archive matching your OS and CPU. For example, after the first release, install version 0.1.4 on Apple Silicon with the following commands.
 
-For the initial publication, a maintainer with npm access can run `npm login`, `npm ci`, `npx playwright install chromium`, `npm run verify` and `npm publish --access public` on the tested commit. The published version cannot be reused.
+```sh
+gh release download --repo softprobe/blackbox twright-v0.1.4 --pattern 'twright-v0.1.4-darwin-arm64.tar.gz*'
+shasum -a 256 -c twright-v0.1.4-darwin-arm64.tar.gz.sha256
+mkdir -p "$HOME/.local/bin"
+tar -xzf twright-v0.1.4-darwin-arm64.tar.gz -C "$HOME/.local/bin"
+export PATH="$HOME/.local/bin:$PATH"
+twright --help
+```
 
-Configure an [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) on the `twright` package. Select GitHub Actions, owner `softprobe`, repository `blackbox`, workflow filename `twright-release.yml` and action `npm publish`. Leave the environment empty. The workflow uses GitHub Actions OIDC and publishes provenance without a saved npm token.
+Run `twright init` and `twright watch` from your project. The executable unpacks bundled resources on first use to a private, content-addressed directory under `~/.cache/twright`. You may remove old directories when all running sessions have stopped. Browser downloads use Playwright's own cache.
 
-## Publish a subsequent version
+## Build locally
 
-1. Update the package and lockfile with `npm version 0.1.5 --no-git-tag-version`, substituting the intended version.
-2. Commit the change and merge the reviewed PR into `main`.
-3. From the tested merge commit, run `git tag twright-v0.1.5` and `git push origin twright-v0.1.5` using the matching version.
-4. Check the Twright release workflow and confirm the version on npm. Check npm before retrying any failed publication.
+From this repository's `twright/` directory with Node.js 26.7.x and npm, run the commands below. The build only needs this directory.
+
+```sh
+npm ci
+npx playwright install chromium
+npm run verify
+npm run build:binary
+npm run test:binary
+dist/bin/twright --help
+```
+
+The build uses Node.js single executable applications. The package manifest is private build metadata. Public JavaScript SDKs live in [softprobe-js](https://github.com/softprobe/softprobe-js).
+
+## Publish from GitHub Actions
+
+Update the private project version and lockfile together, review the changes and merge them. Tag the tested commit `twright-vX.Y.Z` with the matching version and push that tag. The [Twright release workflow](../.github/workflows/twright-release.yml) publishes native archives and SHA-256 checksums independently of Blackbox. Check each archive and checksum before sharing the download link.

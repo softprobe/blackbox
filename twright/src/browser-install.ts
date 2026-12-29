@@ -18,7 +18,7 @@ export async function ensureBrowserInstalled(browser: BrowserName) {
     await access(executablePath);
     return;
   } catch {
-    // Install the configured browser on demand so `npx twright` works in a fresh project.
+    // Install the configured browser on demand so `twright` works in a fresh project.
   }
 
   process.stderr.write(`Downloading ${browser} for Twright's first run...\n`);

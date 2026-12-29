@@ -13,11 +13,11 @@ Twright stores accepted browser actions and bindings in reviewable lock files so
 
 ## How to get to it (user POV)
 
-- Run `npx twright run --mode record` to create or refresh a recording.
-- Run `npx twright run --mode strict` to replay it.
-- Run `npx twright lock status` and `npx twright lock diff` to inspect it.
-- Run `npx twright lock recover` if publication recovery is required.
-- Run `npx twright lock migrate` to migrate legacy locks.
+- Run `twright run --mode record` to create or refresh a recording.
+- Run `twright run --mode strict` to replay it.
+- Run `twright lock status` and `twright lock diff` to inspect it.
+- Run `twright lock recover` if publication recovery is required.
+- Run `twright lock migrate` to migrate legacy locks.
 
 ## Driving it with Vitest and the CLI
 
@@ -30,7 +30,7 @@ Preconditions:
 - **E2E recordings.** Run `npx vitest run tests/e2e-lock.test.ts`. The tests cover fingerprints, atomic publication, stale recordings, and conflict handling.
 - **Lock differences.** Run `npx vitest run tests/e2e-diff.test.ts`. The output includes plan and action changes.
 - **Navigation records.** Run `npx vitest run tests/navigation-action.test.ts`. Same-origin navigation replays, while cross-origin and secret-bearing targets are refused.
-- **Installed CLI.** Run `node tests/package-smoke.mjs`. The packaged CLI initializes a fresh workspace, validates it, and reports strict replay failure for a missing lock.
+- **Installed CLI.** Run `npm run build:binary && npm run test:binary`. The packaged CLI initializes a fresh workspace, validates it, and reports strict replay failure for a missing lock.
 
 ## Gotchas
 

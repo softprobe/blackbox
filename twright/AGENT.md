@@ -21,8 +21,8 @@ name: Service health
 ```
 
 ```sh
-npx twright agent drivers
-npx twright agent spec twright/flows/status.flow.md
+twright agent drivers
+twright agent spec twright/flows/status.flow.md
 ```
 
 Read the returned source, inherited CONTEXT.md files, reusable skills, and ordered items. Use the application's UI and native inspection tools to identify stable selectors. Write a shared module such as `status.mjs`.
@@ -55,11 +55,11 @@ Write `bindings.json` in the order returned by `spec`. Include one binding for e
 ```
 
 ```sh
-npx twright agent plan twright/flows/status.flow.md --driver playwright --module status.mjs --bindings bindings.json --out status.plan.json
-npx twright agent validate status.plan.json
-npx twright agent diff status.plan.json
-npx twright agent run status.plan.json
-npx twright agent evidence "$evidenceFile"  # use the path from the run result
+twright agent plan twright/flows/status.flow.md --driver playwright --module status.mjs --bindings bindings.json --out status.plan.json
+twright agent validate status.plan.json
+twright agent diff status.plan.json
+twright agent run status.plan.json
+twright agent evidence "$evidenceFile"  # use the path from the run result
 ```
 
 Commit the reviewed plan and module alongside the Markdown. The plan contains its own bindings. Input bindings are only needed when creating a plan. For a revision, create a new plan and compare it with `agent diff new.plan.json previous.plan.json`. Diff with one plan compares it with the current workspace. Regenerate after changing Markdown, inherited context, skills, assets, the driver, bindings, handlers or their local imports. Plans pin the root package manifest and npm, pnpm, Yarn and Bun text lockfiles when present. Check out the reviewed revisions and install pinned dependencies before running. The web target URL may change between runs, for example when using disposable previews.
@@ -130,7 +130,7 @@ Run `twright mcp` from the same trusted root. Use `twright_agent_drivers`, `twri
 
 ## Manage a test suite
 
-Run `npx twright watch` from the project root. **Test cases** lists each
+Run `twright watch` from the project root. **Test cases** lists each
 `.flow.md` inside the configured flows directory. **New case** accepts a
 relative path such as `checkout/retry`. **Fork** starts an independent case
 from the current Markdown. Switching cases keeps unsaved drafts in this tab.
@@ -149,14 +149,14 @@ structured output. See [the file layout](SUITES.md).
 
 ## Review generated code and run a plan in Watch
 
-Open a trusted web plan with `npx twright watch status.plan.json`. Review **Generated Code** before pressing **Start test**. The tab shows the ordered plan and the contents of the bound module and its local ESM imports, including any request interception or Arex handlers in those files. Opening the viewer validates files without importing test code. The plan and its code stay on a token-protected loopback URL. Keep the URL private. Twright masks declared secret values in the displayed code and results. Avoid embedding credentials in code, Markdown or bindings. Browser frames and saved traces can still contain sensitive information.
+Open a trusted web plan with `twright watch status.plan.json`. Review **Generated Code** before pressing **Start test**. The tab shows the ordered plan and the contents of the bound module and its local ESM imports, including any request interception or Arex handlers in those files. Opening the viewer validates files without importing test code. The plan and its code stay on a token-protected loopback URL. Keep the URL private. Twright masks declared secret values in the displayed code and results. Avoid embedding credentials in code, Markdown or bindings. Browser frames and saved traces can still contain sensitive information.
 
 **Live** shows the browser, each item's current observation and the final result. **Pause after step** waits for the next step boundary. Resume to continue the same session. **Run again** creates a fresh session. Start and rerun both revalidate what you reviewed. A stale plan cannot run. Saving Markdown invalidates the plan. Regenerate it with your coding agent, then open the new plan. Native AI Watch remains available through `twright watch path/to/name.flow.md`. For Maestro, see [mobile verification and replay](#verify-and-replay-maestro-plans).
 
 A local integration can provide a generated plan when the user saves Markdown.
 
 ```js
-import { watchAgentPlan } from 'twright'
+import { watchAgentPlan } from '@softprobe/e2e/twright'
 
 const viewer = await watchAgentPlan({
   root: process.cwd(),
@@ -178,13 +178,12 @@ Watch saves the Markdown and refreshes the heading from the flow’s `name` befo
 
 Use `createAgentPlanner(generate)` when your agent returns code and bindings. Pass it to `onSave` in place of a callback that writes its own plan file.
 
-The optional [Codex CLI example](examples/codex-author.mjs) uses a locally installed, signed-in `codex` executable and Playwright assertions. Install `@playwright/test` in your test project before generating code. Include the target page path, visible control names and any local helper interfaces in `twright/flows/CONTEXT.md`. The example asks Codex to work from the supplied information without inspecting your project.
+The optional [Codex CLI example](https://github.com/softprobe/softprobe-js/tree/main/packages/e2e) uses a locally installed, signed-in `codex` executable and Playwright assertions. Install `@playwright/test` in your test project before generating code. Include the target page path, visible control names and any local helper interfaces in `twright/flows/CONTEXT.md`. The example asks Codex to work from the supplied information without inspecting your project.
 
 **Review the data before saving.** Every save sends the full flow Markdown, ordered items, inherited context documents, project skills and any supplied observations to your configured coding agent. Leave secrets and sensitive application data out of those inputs. Save this as `watch.mjs` in the project root.
 
 ```js
-import { createAgentPlanner, watchAgentPlan } from 'twright'
-import { generate } from 'twright/examples/codex-author.mjs'
+import { generate, createAgentPlanner, watchAgentPlan } from '@softprobe/e2e/twright'
 
 const viewer = await watchAgentPlan({
   flow: process.argv[2],
@@ -203,15 +202,14 @@ Return an object with these fields.
 - `source` is a complete JavaScript ES module with the named handler exports described above. It may import existing helpers relative to the project root.
 - `bindings` contains one `{ id, use, args? }` per item in the exact order of `spec.items`. Copy each ID verbatim. Supply JSON arguments only when needed.
 
-Twright checks the IDs, exports, dependencies and saved source without importing the driver. Each accepted result creates a fresh pair of files in the project root, `twright-<uuid>.mjs` and `twright-<uuid>.plan.json`. Reopen the latter with `npx twright watch <path>`. Keep secrets in the environment. Treat generated code and all of its imports as executable with your permissions.
+Twright checks the IDs, exports, dependencies and saved source without importing the driver. Each accepted result creates a fresh pair of files in the project root, `twright-<uuid>.mjs` and `twright-<uuid>.plan.json`. Reopen the latter with `twright watch <path>`. Keep secrets in the environment. Treat generated code and all of its imports as executable with your permissions.
 
 ### Explore and verify on save
 
 Use `createVerifiedPlanner` only if you have a trusted observer and an isolated runner for unreviewed code. The original `createAgentPlanner` still generates code for manual review without executing it. Native AI Watch is unchanged.
 
 ```js
-import { createVerifiedPlanner, watchAgentPlan } from 'twright'
-import { author } from 'twright/examples/codex-author.mjs'
+import { author, createVerifiedPlanner, watchAgentPlan } from '@softprobe/e2e/twright'
 import { observe, verify } from './test-environment.mjs'
 
 const viewer = await watchAgentPlan({
@@ -246,8 +244,7 @@ Use the optional Codex `authorMaestro` callback or your own author. It requests 
 Twright writes `twright-<uuid>.yaml` and `twright-<uuid>.injection.ts` alongside the plan. The plan records both paths in `module` and `injection`, plus a content hash for each dependency. To bind existing files, include `--injection test.injection.ts` in `twright agent plan`, or pass the `injection` path to `twright_agent_plan`. Use `twright agent diff` to inspect changes to either file. Regenerate the pair if either changes.
 
 ```js
-import { createVerifiedPlanner, runMaestroPlan, watchAgentPlan } from 'twright'
-import { authorMaestro } from 'twright/examples/codex-author.mjs'
+import { authorMaestro, createVerifiedPlanner, runMaestroPlan, watchAgentPlan } from '@softprobe/e2e/twright'
 import { tools, observe, withMaestro } from './mobile-environment.mjs'
 
 const device = process.argv[3]
@@ -311,8 +308,8 @@ Keep the proof separate. For example, an author could prepare a local `proof.jso
 Each stable ID identifies a check within the case. Map each check to its one-based outcome numbers. Every outcome needs coverage. Several checks can support the same outcome, and one check can support multiple outcomes. Use an empty list for a required technical policy. Use `afterStep` with a one-based step number to observe a transient state, for example the absence of a payment before a retry. Otherwise exact visible labels are read before teardown and host checks run after lifecycle verification and cleanup.
 
 ~~~sh
-npx twright agent propose twright/flows/checkout.flow.md --proof proof.json
-npx twright review twright/flows/checkout.flow.md
+twright agent propose twright/flows/checkout.flow.md --proof proof.json
+twright review twright/flows/checkout.flow.md
 ~~~
 
 An agent can propose through `twright_agent_propose` over MCP or `proposeChecks(ws, flow, proof)` in the SDK. No MCP tool approves a proposal. Only the reviewer should approve in Watch or run `twright review twright/flows/checkout.flow.md --approve REVISION` after inspecting the source, proposed checks, fault, observation scope and verifier. Store the reviewed result in version control under `twright/reviews/`. Protect this directory and the checks in CI and code review. Content hashes detect edits but cannot authenticate an approver. Native workspace code runs with your privileges.

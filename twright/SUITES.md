@@ -1,6 +1,6 @@
 # Test suites
 
-Run `npx twright watch` from a project root to open the test library. The existing `watch <flow>` and `watch <file.plan.json>` commands still open one test. Opening the library does not start a test or call an author.
+Run `twright watch` from a project root to open the test library. The existing `watch <flow>` and `watch <file.plan.json>` commands still open one test. Opening the library does not start a test or call an author.
 
 ## Files in a project
 
@@ -98,14 +98,14 @@ From the project root, inspect what changed. Compare `before` and `outcomes`
 with the business requirement, including the values inside each check.
 
 ```sh
-npx twright review twright/flows/checkout/retry.flow.md
+twright review twright/flows/checkout/retry.flow.md
 ```
 
 If the change is intentional, paste the displayed `revision` in place of
 `REVIEWED_REVISION` and approve it. Regenerate the affected plan afterward.
 
 ```sh
-npx twright review twright/flows/checkout/retry.flow.md --approve REVIEWED_REVISION
+twright review twright/flows/checkout/retry.flow.md --approve REVIEWED_REVISION
 ```
 
 ### Pin a trusted verifier
@@ -125,7 +125,7 @@ an edited verifier. The pin covers this file alone, so review dependencies
 and lockfile changes separately.
 
 ```sh
-npx twright watch --driver playwright --checks checks.mjs --checks-hash REVIEWED_SHA256
+twright watch --driver playwright --checks checks.mjs --checks-hash REVIEWED_SHA256
 ```
 
 ## Review and run
@@ -133,11 +133,11 @@ npx twright watch --driver playwright --checks checks.mjs --checks-hash REVIEWED
 Choose the driver. Review Generated Code and the exact file paths before running. Select a case, a folder or the entire suite. Every selected case must satisfy the same target. A missing plan, unsupported target, stale source or failed check prevents a passing suite. Fix the code or choose a compatible target. Keep every requested assertion.
 
 ```sh
-npx twright agent drivers
-npx twright agent spec twright/flows/checkout/retry.flow.md
-npx twright agent plan twright/flows/checkout/retry.flow.md --driver playwright --module retry.mjs --bindings retry.json
-npx twright agent suite twright/flows/checkout --driver playwright
-npx twright agent suite --driver playwright
+twright agent drivers
+twright agent spec twright/flows/checkout/retry.flow.md
+twright agent plan twright/flows/checkout/retry.flow.md --driver playwright --module retry.mjs --bindings retry.json
+twright agent suite twright/flows/checkout --driver playwright
+twright agent suite --driver playwright
 ```
 
 Without `--out`, the plan command creates the appropriate suite path and refuses to overwrite an existing plan. Use `--out` to create a separate candidate for review. Check its diff before replacing a trusted implementation. `twright agent suite` accepts a case path, a folder path, or no path for all cases. It runs trusted code with your permissions, in order, without author calls. It returns JSON and a nonzero exit on any unsuccessful result or empty selection. For the built-in compiler use the existing `twright run` command.
@@ -147,7 +147,7 @@ Without `--out`, the plan command creates the appropriate suite path and refuses
 Use `watchSuite({ authors: { ... } })` from the SDK to identify the available authors by name. Use explicit `--author` selections in the CLI to opt into [Codex and Claude Code](AUTHORS.md). An author can also operate externally through CLI or MCP. Keep the credentials and test environment with the host.
 
 ```ts
-import { createSuiteAuthor, watchSuite } from 'twright'
+import { createSuiteAuthor, watchSuite } from '@softprobe/e2e/twright'
 import { generate, alternate } from './my-agents.js'
 
 const watch = await watchSuite({

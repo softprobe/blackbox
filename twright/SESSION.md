@@ -15,7 +15,7 @@ will be read.
 
 ```js
 import { createInterface } from 'node:readline/promises'
-import { forkSession, watchSuite } from 'twright'
+import { forkSession, watchSuite } from '@softprobe/e2e/twright'
 
 export async function proposeRetry(client, sessionId, paymentTraceId, author) {
   const suite = await watchSuite({ driver: 'playwright' })

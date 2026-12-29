@@ -1,3 +1,4 @@
+import { command as executable, prefix } from './cli-command.mjs';
 import {approveOutcomes,outcomeRevision} from '../dist/outcome-review.js';
 import { loadWorkspace } from '../dist/workspace.js';
 import assert from 'node:assert/strict';
@@ -12,7 +13,7 @@ import { promisify } from 'node:util';
 // Run with "maestro" to include the locally installed Maestro web CLI.
 const drivers = process.argv[2] === 'maestro' ? ['maestro'] : ['playwright', 'e2e'];
 const root = await mkdtemp(path.join(tmpdir(), 'twright-native-'));
-const cli = path.resolve('dist/cli.js');
+
 const flow = 'twright/flows/status.flow.md';
 let healthy = true;
 const server = createServer((_request, response) => {
@@ -22,7 +23,7 @@ const server = createServer((_request, response) => {
 });
 
 async function command(expected, ...args) {
-  const result = await promisify(execFile)(process.execPath, [cli, 'agent', ...args], {
+  const result = await promisify(execFile)(executable, [...prefix, 'agent', ...args], {
     cwd: root, timeout: 120000,
   }).catch(error => error);
   assert.equal(result.code ?? 0, expected, result.stderr || result.stdout);

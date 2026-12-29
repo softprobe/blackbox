@@ -617,23 +617,23 @@ A model judge receives the claim, relevant parameters, and a redacted current ob
 
 ```bash
 # Scaffold twright.config.yaml, flows/CONTEXT.md, sample skill/flow, and .mcp.json
-npx twright init
+twright init
 
 # Fast (<50ms) AST, frontmatter, asset, secret, and circular-skill linter
-npx twright validate [glob]
+twright validate [glob]
 
 # Execute flows with the configured cache and model policy
-npx twright run [glob] [--mode strict|heal|record|off] [--headed] [--platform web|ios|android] [--shard 1/4]
+twright run [glob] [--mode strict|heal|record|off] [--headed] [--platform web|ios|android] [--shard 1/4]
 
 # Inspect lockfile coverage, prose drift, or human-readable locator diffs
-npx twright lock status
-npx twright lock diff [flow]
+twright lock status
+twright lock diff [flow]
 
 # Open local Web Studio (FLOW.md + Lock Diff + embedded Playwright Trace Viewer)
-npx twright studio [--port 4400]
+twright studio [--port 4400]
 
 # Start Model Context Protocol (MCP) stdio server for AI coding agents
-npx twright mcp
+twright mcp
 ```
 
 #### Standardized Exit Codes
@@ -656,7 +656,7 @@ npx twright mcp
   💾 Updated lockfile: .twright/lock/skills/billing/apply-tax-exemption.skill.lock.json
 
 Summary: 1 passed · 2 LLM calls · 1 shared skill healed
-Studio:  npx twright studio .twright/artifacts/run-20261129-1745
+Studio:  twright studio .twright/artifacts/run-20261129-1745
 ```
 
 ### 8.3 Local Web Studio (`twright studio`)
@@ -669,7 +669,7 @@ Serves a lightweight single-page React dashboard on `http://localhost:4400` with
 
 ## 9. Mainstream AI Coding Agent Integrations
 
-### 9.1 Native MCP Server (`npx twright mcp`)
+### 9.1 Native MCP Server (`twright mcp`)
 Built on `@modelcontextprotocol/sdk` over stdio, compatible with **Claude Code, Cursor, Windsurf, OpenAI Codex CLI, Cline, and GitHub Copilot**. Exposes 6 focused, token-efficient tools:
 
 | MCP Tool Name | Inputs | Purpose & Returned Payload |
@@ -687,7 +687,7 @@ P0 agent support also needs access to the relevant authenticated live or saved r
 When `ai.provider: acp` is configured in `twright.config.yaml`, Twright connects to the developer's already-authenticated local coding agent CLI (such as `claude` or `codex`) via `@agentclientprotocol/sdk` JSON-RPC over stdio. This allows engineers to compile new `FLOW.md` files and heal stale locks locally using their existing coding agent subscription—with zero separate `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` setup.
 
 ### 9.3 Auto-Generated Coding Agent Rules (`twright init`)
-`npx twright init` writes:
+`twright init` writes:
 1. `.mcp.json` registering the `twright` stdio MCP server.
 2. `.claude/skills/twright/SKILL.md` and `.cursor/rules/twright.mdc` (~30 lines) instructing coding agents on Twright's folder conventions, reusing `flows/skills/*.skill.md`, using backticks for exact identifiers, and never running `--mode heal` to overwrite a legitimate product bug without checking `twright_diff_lock`.
 
@@ -704,7 +704,7 @@ When `ai.provider: acp` is configured in `twright.config.yaml`, Twright connects
 6. **AC-6 (Secret handling):** Given a declared secret, verify that its value does not occur in outbound LLM text requests, Twright-controlled stdout/stderr, or lockfiles. Full traces and screenshots can contain secrets and are retained by default. Restrict their access and retention.
 7. **AC-7 (Isolated model judgment):** Verify a judgment sees the claim and redacted current observation without prior explorer reasoning. A screenshot is optional and requires approved secret handling. Failed or inconclusive judgments fail the outcome.
 8. **AC-8 (Static validation):** `twright validate` reports deterministic structural errors with file and line information. Natural-language references are checked on a best-effort basis. Resolve and check actual skill calls, cycles, assets, and secret bindings before use. Measure validation on a documented fixture against the 100 ms target.
-9. **AC-9 (MCP & Studio Integration):** `npx twright mcp` passes `@modelcontextprotocol/inspector` schema validation, and `npx twright studio` renders run artifacts alongside an interactive Playwright Trace Viewer iframe.
+9. **AC-9 (MCP & Studio Integration):** `twright mcp` passes `@modelcontextprotocol/inspector` schema validation, and `twright studio` renders run artifacts alongside an interactive Playwright Trace Viewer iframe.
 10. **AC-10 (Inspect and clarify):** A user can inspect a live or paused run and a saved headless run, see the actual UI alongside each source step and check, identify the check method, target, expected condition, actual evidence, and result, then clarify the Markdown or work with a coding agent to propose and verify a corrected binding.
 11. **AC-11 (Stable replay, P1):** After an accepted recording is locked, repeat a deterministic flow against an unchanged UI. Verify the same action and check bindings run against the current UI without compiler, navigation, or judge model calls for that deterministic path. Run a negative control with the asserted condition absent and require failure. A model-only assertion remains explicitly labeled and may call a model.
 12. **AC-12 (Safe healing):** Change a locator without changing the user intent. Verify prefix replay, model-assisted healing, the original assertion against the changed UI, and a reviewable lock diff. Separately introduce a genuine failing outcome and verify it cannot become a pass by changing the expected condition. Verify missing, corrupt, stale, concurrent, and interrupted lock updates are reported without silently losing accepted data.

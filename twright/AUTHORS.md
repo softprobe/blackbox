@@ -3,7 +3,7 @@
 Start from a trusted project. Install and sign in to the local coding agents you want to use. Pass each agent explicitly.
 
 ~~~sh
-npx twright watch --driver playwright --author codex --author claude
+twright watch --driver playwright --author codex --author claude
 ~~~
 
 Pick a saved case and a driver, then select Codex or Claude Code. For plain Markdown with visible web outcomes, choose **Propose checks** in Test plan. Inspect the exact visible text, selector and timing. If the proposed checks match the intent, choose **Approve checks**, then **Generate**. A proposal cannot approve itself. Changes to the case require a new review.
