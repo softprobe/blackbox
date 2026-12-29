@@ -59,12 +59,15 @@ it('generates a pinned workflow without overwriting an existing file', async () 
     const workflow = parse(await readFile(join(root, '.github/workflows/twright.yml'), 'utf8'));
     expect(Object.keys(workflow.on)).toEqual(['pull_request', 'workflow_dispatch']);
     expect(workflow.permissions).toEqual({ contents: 'read' });
-    const steps = workflow.jobs.check.steps;
+    const steps = workflow.jobs.plan.steps;
+    expect(workflow.jobs.check.needs).toBe('plan');
+    expect(workflow.jobs.check.environment).toBeUndefined();
+    expect(JSON.stringify(workflow.jobs.check)).not.toContain('CURSOR_API_KEY');
     expect(steps.find((s: any) => s.with?.repository === 'softprobe/blackbox').with.ref).toBe(sha);
     expect(steps.findIndex((s: any) => s.run?.includes('install-cursor.sh'))).toBeGreaterThan(0);
     expect(steps.filter((s: any) => s.env?.CURSOR_API_KEY)).toHaveLength(1);
     expect(steps.find((s: any) => s.env?.CURSOR_API_KEY).run).toContain('github plan');
-    expect(steps.find((s: any) => s.run?.includes('github run')).env).toBeUndefined();
+    expect(workflow.jobs.check.steps.find((s: any) => s.run?.includes('github run')).env).toBeUndefined();
   } finally {
     await rm(root, { recursive: true, force: true });
   }

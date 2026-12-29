@@ -14,19 +14,13 @@ concurrency:
   group: twright-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
-  check:
-    name: Twright / Cursor
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+  plan:
+    name: Plan with Cursor
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    runs-on: macos-15
+    timeout-minutes: 10
     environment: twright-cursor
-    env:
-      TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
-      - name: Reject forks before accessing secrets
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
-        run: |
-          echo "Use a manual run on a trusted revision for fork pull requests."
-          exit 1
       - uses: actions/checkout@v5
         with:
           path: tests
@@ -42,21 +36,59 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 26.7.0
-      - name: Build pinned Twright and install Cursor
+      - name: Prepare sandboxed planner
         working-directory: tools/twright
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
-          npm run build:binary
-          npx --no-install playwright install --with-deps chromium
+          npm run build
           bash scripts/install-cursor.sh
-          echo "$PWD/dist/bin" >> "$GITHUB_PATH"
       - name: Plan approved scenarios
         working-directory: tests
         env:
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
         run: |
           test -n "$CURSOR_API_KEY" || { echo 'Set CURSOR_API_KEY in twright-cursor.'; exit 1; }
-          twright github plan --vocabulary twright/actions.md --out decisions.json
+          node ../tools/twright/dist/cli.js github plan --vocabulary twright/actions.md --out decisions.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cursor-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tests/decisions.json
+          retention-days: 7
+          if-no-files-found: error
+  check:
+    name: Twright / Playwright
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: tests
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: softprobe/blackbox
+          ref: TWRIGHT_COMMIT
+          path: tools
+          sparse-checkout: twright
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26.7.0
+      - name: Prepare test runner
+        working-directory: tools/twright
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:binary
+          npx --no-install playwright install --with-deps chromium
+          echo "$PWD/dist/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v4
+        with:
+          name: cursor-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tests
       - uses: actions/checkout@v5
         with:
           path: target

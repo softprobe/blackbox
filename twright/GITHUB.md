@@ -2,7 +2,7 @@
 
 Run `twright github init --revision <full softprobe/blackbox commit>` in a trusted checkout. Review the generated workflow and commit it. GitHub Actions supplies the GitHub App identity, job check, logs, reruns and manual **Run workflow** form. No webhook server or personal access token is required. Use a protected environment named `twright-cursor` with the Cursor CLI key as an environment secret named `CURSOR_API_KEY`. Require review of workflow changes before granting access. Fork PRs are rejected before planning. Keep secrets away from the application and driver.
 
-The workflow uses a fresh GitHub-hosted Linux VM per run. A PR runs the base revision's reviewed suite against the head commit. A manual dispatch uses the selected revision and an optional workspace-relative case or folder, for example `twright/flows/payments`. Choose an empty scope for the whole suite. The workflow records the repository, event, commit, PR, run and attempt. GitHub reruns have a new attempt number.
+The workflow uses a GitHub-hosted macOS VM for sandboxed Cursor planning and a separate Ubuntu VM for execution. A PR runs the base revision's reviewed suite against the head commit. A manual dispatch uses the selected revision and an optional workspace-relative case or folder, for example `twright/flows/payments`. Choose an empty scope for the whole suite. The workflow records the repository, event, commit, PR, run and attempt. GitHub reruns have a new attempt number.
 
 ## Prepare the trusted checkout
 
@@ -63,4 +63,4 @@ Use `--run <Actions run ID>` to reconcile an existing run or recover after a con
 
 If Cursor exits early, Twright reports a diagnostic category and exit code. It withholds the raw CLI output, which can contain credentials or private test data. Check the environment deployment policy and CLI account permissions before retrying.
 
-The Linux planner installs the pinned Cursor CLI and verifies its checksum. Its sandbox preflight must succeed before the step with the credential starts. On Ubuntu the planner also installs the packaged Bubblewrap backend for hosts that restrict direct user namespace creation.
+The planner verifies the pinned macOS arm64 Cursor archive before exposing the credential. It uses the native macOS sandbox. The Linux worker receives only the decisions artifact and has no deployment environment or Cursor credential.
