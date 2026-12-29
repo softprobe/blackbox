@@ -15,29 +15,20 @@ jobs:
     needs: verify
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
-      id-token: write
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: twright-package
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          package-manager-cache: false
-          registry-url: https://registry.npmjs.org
-      - name: Check the release tag against the packed package
-        shell: bash
+          pattern: twright-*
+          merge-multiple: true
+          path: release
+      - name: Publish Twright archives
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          if [[ ! "$GITHUB_REF_NAME" =~ ^twright-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "Expected a tag like twright-v1.2.3"
-            exit 1
-          fi
-          tar -xOf twright-*.tgz package/package.json | node -e '
-            const pkg = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
-            if (pkg.name !== "twright" || "twright-v" + pkg.version !== process.env.GITHUB_REF_NAME) {
-              throw Error("Tag must match the packed twright package name and version")
-            }
-          '
-      - run: npm publish twright-*.tgz --ignore-scripts --access public --provenance
+          sha256sum --check *.sha256
+          gh release create "$GITHUB_REF_NAME" *.tar.gz *.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            --title "Twright ${GITHUB_REF_NAME#twright-v}" \
+            --notes "Unpack the archive for your platform and place twright on your PATH. Run twright init to create a test project."
