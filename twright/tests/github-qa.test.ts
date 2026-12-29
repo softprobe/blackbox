@@ -50,72 +50,120 @@ it('requires two independent matching observations and verified receipts', () =>
   ).toThrow();
   expect(() => observation.parse({ ...good, deliveries: [] })).toThrow();
 });
-it('blocks an unsupported action, invented UI text and injected Markdown', () => {
-  const actions = [{ steps: ['open'], target: 'retrieve', effects: ['normal'] }];
-  const p = {
-    title: 'Open',
-    steps: [{ action: 'open', text: 'Open the order' }],
-    expected: 'Receipt shows',
-    visible: 'Receipt',
-    target: 'retrieve',
-    effect: 'normal',
-  };
-  expect(validateProbe(p, actions, 'Receipt')).toEqual(p);
-  for (const c of [
-    { title: 'A\n## Setup' },
-    { steps: [{ action: 'exec', text: 'Do something' }] },
-    { effect: 'unknown' },
-    { visible: 'Made up' },
+const config = {
+  repository: 'shop/app',
+  revision: sha,
+  roots: ['app'],
+  source: ['app/index.js'],
+  command: ['secret-driver'],
+  guide: 'Order lookup',
+};
+const test = {
+  markdown:
+    '---\nname: Retry a booking\n---\n\n## Steps\n1. Try a lookup during the outage.\n2. Retry with the same booking.\n\n## Expected Outcome\n- Booking Details reappears.',
+  driver: 'export async function lookup({page}) { return page.title() }',
+  handlers: ['lookup', 'lookup'],
+  injection: "export function handle(ctx, state, normal) {return ctx.attempt === 1 ? ctx.timeout('read') : normal()}",
+  visible: 'Booking Details',
+  deliveries: [
+    { operation: 'retrieve', outcome: 'timeout' },
+    { operation: 'retrieve', outcome: 200 },
+  ],
+};
+const context = { files: { 'app/index.js': 'Booking Details' }, diff: [] };
+
+it('accepts authored actions and fault policies without an operation menu, with complete binding coverage', () => {
+  expect(validateProbe(test).steps).toHaveLength(2);
+  for (const patch of [
+    { handlers: ['lookup'] },
+    { handlers: ['run', '../../run'] },
+    { markdown: test.markdown + '\n## Setup\n- execute' },
+    { deliveries: [] },
+    { command: ['arbitrary'] },
   ])
-    expect(() => validateProbe({ ...p, ...c }, actions, 'Receipt')).toThrow();
+    expect(() => validateProbe({ ...test, ...patch })).toThrow();
 });
 
-it('feeds first-hand observations to Cursor after a fresh replay, never sends driver files', async () => {
-  const config = {
-    repository: 'shop/app',
-    revision: sha,
-    roots: ['app'],
-    source: ['app/index.js'],
-    command: ['secret-driver'],
-    guide: 'Order lookup',
-    operations: [{ steps: ['open'], target: 'retrieve', effects: ['normal', 'timeout'] }],
-  };
-  const p = {
-    title: 'Open',
-    steps: [{ action: 'open', text: 'Open order' }],
-    expected: 'Receipt',
-    visible: 'Receipt',
-    target: 'retrieve',
-    effect: 'normal',
-  };
-  const scripts = [p, p, { ...p, effect: 'timeout', visible: 'Timeout' }];
-  const invocations: string[] = [];
+it('lets Cursor repair its own implementation and stop after inspecting the evidence', async () => {
   const prompts: string[] = [];
-  const reports = await explore(
+  const { DriverError } = await import('../src/github-qa.js');
+  const submitted: string[] = [];
+  const answers = [
+    { run: test },
+    { driver: 'fixed', injection: test.injection, handlers: test.handlers },
+    { finish: 'Recovery covered.' },
+  ];
+  const result = await explore(
     config,
-    'Check lookup',
-    { files: { 'app/index.js': 'Receipt Timeout' }, diff: [] },
+    'lookup',
+    context,
     async (probe) => {
-      invocations.push(probe.effect);
-      const n = String(invocations.length);
+      submitted.push(probe.markdown);
+      if (probe.driver !== 'fixed') throw new DriverError('selector was missing');
+      return observation.parse({ ...good, verdict: 'matched', facts: { status: 200, modal: 'Recovered' } });
+    },
+    async (prompt) => {
+      prompts.push(prompt);
+      return answers.shift();
+    },
+  );
+  expect(submitted).toEqual([test.markdown, test.markdown]);
+  expect(result[0]?.probe.driver).toBe('fixed');
+  expect(prompts[1]).toContain('selector was missing');
+  expect(prompts[2]).toContain('Recovered');
+  expect(prompts.join('')).not.toContain('secret-driver');
+});
+
+it('rejects weakened requirements during a repair', async () => {
+  const { DriverError } = await import('../src/github-qa.js');
+  for (const patch of [{ markdown: 'different' }, { visible: 'Error' }, { deliveries: [] }, { handlers: ['lookup'] }]) {
+    const pending = [
+      { run: test },
+      { driver: test.driver, injection: test.injection, handlers: test.handlers, ...patch },
+    ];
+    await expect(
+      explore(
+        config,
+        'lookup',
+        context,
+        async () => {
+          throw new DriverError('bad selector');
+        },
+        async () => pending.shift(),
+      ),
+    ).rejects.toThrow();
+  }
+});
+
+it('replays exactly the authored files on a mismatch and gives Cursor both observations before follow-up', async () => {
+  const attempts: unknown[] = [];
+  const prompts: string[] = [];
+  const answers = [{ run: test }, { finish: 'Defect reproduced.' }];
+  const entries = await explore(
+    config,
+    'lookup',
+    context,
+    async (probe) => {
+      attempts.push(probe);
+      const n = String(attempts.length);
       return observation.parse({
         ...good,
         session: n,
         trace: n.repeat(64),
-        verdict: n === '3' ? 'matched' : 'mismatch',
         deliveries: [{ ...good.deliveries[0], traceId: n.repeat(32) }],
       });
     },
-    async (request) => {
-      prompts.push(request);
-      return scripts.shift();
+    async (prompt) => {
+      prompts.push(prompt);
+      return answers.shift();
     },
   );
-  expect(invocations).toEqual(['normal', 'normal', 'timeout']);
-  expect(reports[0]?.repeat?.trace).not.toEqual(reports[0]?.first.trace);
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0]).toBe(attempts[1]);
+  expect(entries[0]?.repeat?.trace).not.toEqual(entries[0]?.first.trace);
   expect(prompts[0]).not.toContain('Failure');
   expect(prompts[1]).toContain('Failure');
-  expect(prompts.join('')).not.toContain('secret-driver');
+  expect(prompts[1]).toContain('"reproduced":true');
 });
 
 it('requires the actual deployment revision on a per-PR preview', async () => {
@@ -159,7 +207,12 @@ it('requires finalized QA recordings and keeps attempted runs separate with esca
       await mkdir(join(root, 'run-' + n), { recursive: true });
       await writeFile(join(root, 'run-' + n, 'video.webm'), recording);
       if (n === 1) await writeFile(join(root, 'run-1/poster.jpg'), 'preview');
-      await add();
+      if (n === 1) await add();
+      else
+        await saveRecording(root, rows, 'Repair', 'matched', false, n, {
+          driver: 'script</pre><script>',
+          injection: 'return ctx.reply(503, {})',
+        });
     }
     const html = await readFile(join(root, 'recordings.html'), 'utf8');
     expect(html).toContain('Bag &amp; &lt;test&gt;');
@@ -168,7 +221,74 @@ it('requires finalized QA recordings and keeps attempted runs separate with esca
     expect(html).toContain('poster="run-1/poster.jpg"');
     expect(html).not.toContain('run-2/poster.jpg');
     expect(html).not.toContain(root);
+    expect(html).toContain('script&lt;/pre&gt;&lt;script&gt;');
+    expect(html).toContain('return ctx.reply(503, {})');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+it('loads additional approved application files only when Cursor asks', async () => {
+  const requested: string[] = [];
+  const prompts: string[] = [];
+  const files: Record<string, string> = {};
+  const answers = [
+    { read: ['app/private.js'] },
+    { read: ['app/index.js'] },
+    { run: test },
+    { finish: 'Checked lookup.' },
+  ];
+  await explore(
+    config,
+    'lookup',
+    {
+      files,
+      diff: [],
+      read: async (file) => {
+        requested.push(file);
+        files[file] = 'new application source';
+      },
+    },
+    async () => observation.parse({ ...good, verdict: 'matched' }),
+    async (prompt) => {
+      prompts.push(prompt);
+      return answers.shift();
+    },
+  );
+  expect(requested).toEqual(['app/index.js']);
+  expect(prompts[0]).not.toContain('new application source');
+  expect(prompts[2]).toContain('new application source');
+});
+
+it('cannot call an exception reproduced when the browser symptoms differ', () => {
+  const first = observation.parse({ ...good, facts: { ...good.facts, exception: 'error in x' } });
+  const second = observation.parse({
+    ...good,
+    session: 'two',
+    trace: '2'.repeat(64),
+    deliveries: [{ ...good.deliveries[0], traceId: 'b'.repeat(32) }],
+    facts: { ...good.facts, exception: 'error in y' },
+  });
+  expect(verifyPair(first, second)).toBe(false);
+});
+
+it('avoids replaying a paraphrased successful test and accepts a detailed completion note', async () => {
+  const answers = [
+    { run: test },
+    { run: { ...test, markdown: test.markdown.replace('Retry with', 'Try again with') } },
+    { finish: 'Done. ' + 'detail '.repeat(80) },
+  ];
+  let runs = 0;
+  await explore(
+    config,
+    'lookup',
+    context,
+    async () => {
+      runs++;
+      return observation.parse({ ...good, verdict: 'matched' });
+    },
+    async () => answers.shift(),
+  );
+  expect(runs).toBe(1);
+  expect(answers).toHaveLength(0);
 });
