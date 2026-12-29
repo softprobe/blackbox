@@ -45,7 +45,7 @@ The job summary lists each case, unmet item IDs, and links to the reviewed plan 
 
 ## Standalone GitHub App
 
-Register a private App under the organization with `twright github register --owner example --name "Example Twright" --credentials /private/location/app.json`. Follow the one-time localhost link. GitHub returns the installation signing key directly to the CLI. Install only on the suite repository. The App reads pull request metadata and revision contents, dispatches Actions jobs and writes checks. It uses outbound requests so there is no publicly exposed webhook. Keep the credentials outside any checkout, readable only by the account running the App.
+Register a private App under the organization with `twright github register --owner example --name "Example Twright" --credentials /private/location/app.json`. Follow the one-time localhost link. GitHub returns the installation signing key directly to the CLI. Install only on selected repositories. The App dispatches Actions jobs, writes checks and comments, and can open regression PRs after maintainer approval. It uses outbound requests so there is no publicly exposed webhook. Keep the credentials outside any checkout, readable only by the account running the App.
 
 Run the controller on a trusted host. Pin the runner branch and its SHA. A pull request selects a target and never supplies the App credentials or controller implementation. Keep the runner branch protected and update its pin after reviewing changes. The App publishes a check to the target commit. Manual runs use a separate check. Each run has its own request ID and isolated Actions worker. A test failure stays red even when all evidence was collected.
 
@@ -88,4 +88,19 @@ Do not treat an exploratory run as approval for a regression test. Check the tes
 
 ### Reviewing QA recordings
 
-Open `recordings.html` in the private investigation directory. Each browser run has its own video, including reproductions and failures. Expand the Playwright and Arex source under a recording and inspect its Markdown and execution evidence. The Travel OTA adapter uses `twright agent run --video` and places a finalized `video.webm` in each attempt directory. Adapters must provide this recording for completed experiments. Startup failures before a browser opens have no video. Keep these files private. The GitHub Check contains the text summary only.
+Open `recordings.html` in the private investigation directory. Each browser run has its own video, including reproductions and failures. Expand the Playwright and Arex source under a recording and inspect its Markdown and execution evidence. The Travel OTA adapter uses `twright agent run --video` and places a finalized `video.webm` in each attempt directory. Adapters must provide this recording for completed experiments. Startup failures before a browser opens have no video. Keep these files private. By default the GitHub Check contains the text summary only.
+
+### Review a PR and save a test
+
+With `--publish`, the controller publishes a GitHub Check and adds a summary comment on the tested PR. Supply `--recordings /private/publisher.json` to include signed-in playback for each recorded attempt in both the PR Check and comment. This owner-only file contains `repository`, HTTPS `origin` and `token` for the [recording service](recordings/README.md). Only finalized WebM files go to the service. Keep the publisher and viewer credentials separate and outside GitHub. Manual runs save links privately in `videos.json`. An incomplete investigation keeps any finalized recordings private to the host and never offers the failed experiment for adoption.
+
+A maintainer can check **Add as regression test** under an experiment. The running watcher verifies the comment, editor, repository permission and live PR head, then opens a separate PR against the tested branch. Review the Markdown, Playwright module, Arex injection and expected deliveries before merging. The original branch stays untouched. A changed head requires a new investigation.
+
+Use one watcher per private evidence directory. To publish an existing verified App run or check its review decisions once, run the following command. For recovery, keep the entire original investigation directory on the trusted controller.
+
+```bash
+twright github review --credentials /private/app.json --profile /trusted/qa.json --run /private/runs/investigation --recordings /private/publisher.json
+twright github qa --credentials /private/app.json --profile /trusted/qa.json --out /private/runs --ref <regression-commit> --case twright/regressions/<id>
+```
+
+The second command fetches the four saved files at one SHA and runs them through the same trusted adapter without asking Cursor to regenerate them. Reproduced defects still fail. App registration needs pull request and contents write permission. Each installation token is restricted to the configured repository. Comment publication uses PR write access. The controller requests contents write access only after a verified selection.

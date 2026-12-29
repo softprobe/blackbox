@@ -11,7 +11,7 @@ export function appManifest(name: string, callback: string) {
     public: false,
     description: 'Run reviewed Twright suites for PRs and manual revisions in isolated Actions workers.',
     redirect_url: callback,
-    default_permissions: { pull_requests: 'read', checks: 'write', actions: 'write', contents: 'read' },
+    default_permissions: { pull_requests: 'write', checks: 'write', actions: 'write', contents: 'write' },
   };
 }
 

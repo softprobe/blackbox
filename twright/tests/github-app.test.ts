@@ -5,7 +5,12 @@ it('requests a private installation with no webhook or administrative grants', (
   const m = appManifest('Softprobe Twright', 'http://127.0.0.1:1000/finish');
   expect(m.public).toBe(false);
   expect(m).not.toHaveProperty('hook_attributes');
-  expect(m.default_permissions).toEqual({ pull_requests: 'read', checks: 'write', actions: 'write', contents: 'read' });
+  expect(m.default_permissions).toEqual({
+    pull_requests: 'write',
+    checks: 'write',
+    actions: 'write',
+    contents: 'write',
+  });
   expect(m.redirect_url).toBe('http://127.0.0.1:1000/finish');
 });
 
