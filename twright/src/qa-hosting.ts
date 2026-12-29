@@ -5,17 +5,23 @@ import { z } from 'zod';
 
 export const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 
-export async function hostVideos(directory: string, repository: string, file: string) {
+export const dashboardId = (repository: string, head: string, run: string) =>
+  digest([repository, head, run].join('/')).slice(0, 32);
+
+export async function publisherConfig(repository: string, file: string) {
   const info = await lstat(file);
   if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid!())
     throw Error('Use an owner-only recording publisher file.');
-  const { origin, token } = z
+  return z
     .strictObject({
       repository: z.literal(repository),
       origin: z.string().refine((s) => URL.canParse(s) && new URL(s).protocol === 'https:' && new URL(s).origin === s),
       token: z.string().regex(/^[\w-]{32,128}$/),
     })
     .parse(JSON.parse(await readFile(file, 'utf8')));
+}
+export async function hostVideos(directory: string, repository: string, file: string) {
+  const { origin, token } = await publisherConfig(repository, file);
   const links = [];
   const manifest = join(directory, 'videos.json');
   const saved = z.array(z.object({ run: z.number(), url: z.string(), published: z.number().optional() })).parse(

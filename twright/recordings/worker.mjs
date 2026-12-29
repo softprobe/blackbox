@@ -3,7 +3,8 @@ const headers = {
   'Cache-Control': 'private, no-store',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+  'Content-Security-Policy':
+    "default-src 'none'; script-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'",
 };
 const reply = (status, extra = {}, body = null) => new Response(body, { status, headers: { ...headers, ...extra } });
 async function digest(bytes) {
@@ -26,14 +27,139 @@ function media(bytes, range, head) {
   );
 }
 
+// The build embeds Watch styles and the customer application. Data is always fetched after sign-in.
+const assets = /* dashboard assets */ null;
+const encoder = new TextEncoder();
+const ttl = 7 * 86400;
+const cookieName = '__Host-twright';
+const cookie = (value, seconds) =>
+  cookieName + '=' + value + '; Max-Age=' + seconds + '; Path=/; Secure; HttpOnly; SameSite=Lax';
+const hashText = (text) => digest(encoder.encode(text));
+const json = (value, status = 200, extra = {}) =>
+  reply(status, { 'Content-Type': 'application/json; charset=utf-8', ...extra }, JSON.stringify(value));
+const random = () => crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', '');
+
+async function sessionKey(request) {
+  const raw = request.headers
+    .get('Cookie')
+    ?.split(/;\s*/)
+    .find((s) => s.startsWith(cookieName + '='))
+    ?.slice(cookieName.length + 1);
+  return /^[a-f0-9]{64}$/.test(raw || '') ? 'session:' + (await hashText(raw)) : null;
+}
+async function viewer(request, env, auth, hash) {
+  const allowed = JSON.parse(env.VIEWER_HASHES);
+  if (auth.startsWith('Basic ') && allowed.includes(hash)) return true;
+  const key = await sessionKey(request);
+  if (!key) return false;
+  const session = await env.RECORDINGS.get(key, 'json');
+  const active = typeof session === 'string' ? JSON.parse(session) : session;
+  return !!active && active.until > Date.now() && allowed.includes(active.viewer);
+}
+async function session(request, env, url, auth, hash) {
+  if (request.method !== 'POST' || (request.headers.has('Origin') && request.headers.get('Origin') !== url.origin))
+    return reply(403);
+  const direct = auth.startsWith('Basic ') && JSON.parse(env.VIEWER_HASHES).includes(hash);
+  const kv = env.RECORDINGS;
+  if (url.pathname === '/session/logout') {
+    const key = await sessionKey(request);
+    if (key) await kv.delete(key);
+    return reply(204, { 'Set-Cookie': cookie('', 0) });
+  }
+  const approve = async (code) =>
+    kv.put('session:' + code, JSON.stringify({ viewer: hash, until: Date.now() + 14400000 }), { expirationTtl: 14400 });
+  if (url.pathname === '/session/approve') {
+    if (!direct) return reply(403);
+    const { code } = await request.json().catch(() => ({}));
+    if (!/^[0-9a-f]{64}$/.test(code) || !(await kv.get('pending:' + code))) return reply(400);
+    await approve(code);
+    await kv.delete('pending:' + code);
+    return reply(204);
+  }
+  if (!request.headers.has('Origin')) return reply(403);
+  const secret = random(),
+    code = await hashText(secret);
+  if (url.pathname === '/session/request') {
+    await kv.put('pending:' + code, '1', { expirationTtl: 180 });
+    return json({ code }, 200, { 'Set-Cookie': cookie(secret, 14400) });
+  }
+  if (url.pathname !== '/session' || !direct) return reply(401);
+  await approve(code);
+  return reply(204, { 'Set-Cookie': cookie(secret, 14400) });
+}
+async function runs(request, env, id, auth, hash) {
+  const kv = env.RECORDINGS;
+  if (request.method === 'PUT' && id) {
+    if (!auth.startsWith('Bearer ') || hash !== env.PUBLISHER_HASH) return reply(403);
+    if (Number(request.headers.get('Content-Length')) > 1500000) return reply(413);
+    const raw = await request.text();
+    if (raw.length > 1500000) return reply(413);
+    let run;
+    try {
+      run = JSON.parse(raw);
+    } catch {
+      return reply(400);
+    }
+    if (
+      !env.REPOSITORY ||
+      run?.repository !== env.REPOSITORY ||
+      run.id !== id ||
+      !/^[a-f0-9]{40}$/.test(run.head) ||
+      !Array.isArray(run.cases) ||
+      !run.cases.length ||
+      run.cases.length > 4 ||
+      !Number.isSafeInteger(run.started)
+    )
+      return reply(400);
+    const { repository, head, started, pr } = run;
+    const metadata = {
+      id,
+      repository,
+      head,
+      started,
+      pr,
+      title: String(run.cases[0].title).slice(0, 120),
+      count: run.cases.length,
+      failed: run.cases.filter((c) => c.failed).length,
+    };
+    await kv.put('run:' + id, raw, { expirationTtl: ttl, metadata });
+    return reply(201);
+  }
+  if (request.method !== 'GET') return reply(405);
+  if (!(await viewer(request, env, auth, hash))) return reply(401);
+  if (id) {
+    const body = await kv.get('run:' + id);
+    if (!body || JSON.parse(body).repository !== env.REPOSITORY) return reply(404);
+    return reply(200, { 'Content-Type': 'application/json; charset=utf-8' }, body);
+  }
+  let cursor;
+  const list = [];
+  do {
+    const page = await kv.list({ prefix: 'run:', cursor });
+    for (const item of page.keys) if (item.metadata?.repository === env.REPOSITORY) list.push(item.metadata);
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return json(list.sort((a, b) => b.started - a.started));
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const path = /^\/watch\/([a-f0-9]{64})(\.webm)?$/.exec(url.pathname);
-    if (url.protocol !== 'https:' || !path || url.search) return reply(404);
-    const key = path[1];
+    if (url.protocol !== 'https:' || url.search) return reply(404);
     const auth = request.headers.get('Authorization') ?? '';
-    const hash = await digest(new TextEncoder().encode(auth));
+    const hash = await hashText(auth);
+    if (/^\/session(?:\/|$)/.test(url.pathname)) return session(request, env, url, auth, hash);
+    const api = /^\/api\/runs(?:\/([a-f0-9]{32}))?$/.exec(url.pathname);
+    if (api) return runs(request, env, api[1], auth, hash);
+    if (request.method === 'GET' && assets) {
+      if (url.pathname === '/dashboard.js')
+        return reply(200, { 'Content-Type': 'text/javascript; charset=utf-8' }, assets.script);
+      if (url.pathname === '/' || /^\/runs(?:\/[a-f0-9]{32})?$/.test(url.pathname))
+        return reply(200, { 'Content-Type': 'text/html; charset=utf-8' }, assets.html);
+    }
+    const path = /^\/watch\/([a-f0-9]{64})(\.webm)?$/.exec(url.pathname);
+    if (!path) return reply(404);
+    const key = path[1];
     if (request.method === 'PUT' && path[2]) {
       if (!auth.startsWith('Bearer ') || hash !== env.PUBLISHER_HASH) return reply(403);
       const size = Number(request.headers.get('Content-Length'));
@@ -50,7 +176,7 @@ export default {
       return reply(201);
     }
     if (!['GET', 'HEAD'].includes(request.method)) return reply(405);
-    if (!auth.startsWith('Basic ') || !JSON.parse(env.VIEWER_HASHES).includes(hash))
+    if (!(await viewer(request, env, auth, hash)))
       return reply(401, { 'WWW-Authenticate': 'Basic realm="Twright recordings"' });
     const data = await env.RECORDINGS.get(key, 'arrayBuffer');
     if (!data) return reply(404);

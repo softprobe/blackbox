@@ -104,3 +104,11 @@ twright github qa --credentials /private/app.json --profile /trusted/qa.json --o
 ```
 
 The second command fetches the four saved files at one SHA and runs them through the same trusted adapter without asking Cursor to regenerate them. Reproduced defects still fail. App registration needs pull request and contents write permission. Each installation token is restricted to the configured repository. Comment publication uses PR write access. The controller requests contents write access only after a verified selection.
+
+### Inspect a QA run
+
+Open **View run in Twright** on the App comment. Sign in with the reviewer account for that repository. The dashboard lists published runs and lets you switch between the original and repeat, play each recording, read the Markdown, inspect the generated driver and injection, and verify the Java deliveries. A browser exception remains a failure even when the final heading appears. Open the linked GitHub review to request a regression or follow its existing PR. A viewer login grants no GitHub write access.
+
+With a trusted recording service configured, publication includes the scenario and generated test source. Only enable this for a repository whose reviewers may see those files. Twright uploads a limited view of the evidence with no HTTP bodies, session identifiers, raw trace archives or logs. The original evidence remains on the controller. See [deployment and sign-in](recordings/README.md).
+
+To publish a previously completed manual run, use `twright github dashboard --run <investigation> --recordings <publisher file>`. For a PR, repeat the `github review` command above. It preserves the original comment and any regression decisions.

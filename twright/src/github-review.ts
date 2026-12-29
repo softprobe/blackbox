@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { connect } from './github-app.js';
 import { observation, profile, validateProbe, verifyPair } from './github-qa.js';
-import { digest, hostVideos } from './qa-hosting.js';
+import { dashboardId, digest, hostVideos } from './qa-hosting.js';
 import { propose } from './qa-regression.js';
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -163,7 +163,13 @@ export async function approved(client: Client, node: string, body: string) {
   if (!['admin', 'maintain', 'write'].includes(actor.permission)) throw Error('Requires a repository maintainer.');
 }
 
-export async function review(credentials: string, repo: string, directory: string, publisher?: string): Promise<void> {
+export async function review(
+  credentials: string,
+  repo: string,
+  directory: string,
+  publisher?: string,
+  refresh = false,
+): Promise<void> {
   const raw = await json(join(directory, 'report.json'));
   const report = readReport(raw, repo);
   const fingerprint = digest(JSON.stringify(report));
@@ -191,6 +197,38 @@ export async function review(credentials: string, repo: string, directory: strin
     c.issue_url === 'https://api.github.com/repos/' + repo + '/issues/' + report.pr;
   const save = async (id: number, body: string) =>
     writeFile(path, JSON.stringify({ comment: id, report: fingerprint, body }) + '\n', { mode: 0o600 });
+  const withLink = (body: string, url: string) =>
+    body.replace('[View check](', () => '[View run in Twright](' + url + ') · [View check](');
+  async function dashboard(id: number, body: string, videos?: { run: number; url: string }[]) {
+    if (!publisher) return;
+    const { publishDashboard } = await import('./qa-dashboard.js');
+    const url = await publishDashboard(
+      directory,
+      repo,
+      publisher,
+      raw,
+      videos ?? (await hostVideos(directory, repo, publisher)),
+      { comment: id, body },
+    );
+    const link = '[View run in Twright](' + url + ')';
+    if (!body.includes(link)) {
+      const endpoint = '/issues/comments/' + id;
+      const before = comment.parse(await query(endpoint));
+      if (
+        !ours(before) ||
+        before.body !== body ||
+        !body.includes('[View check](') ||
+        body.includes('[View run in Twright](')
+      )
+        throw Error('Review changed before dashboard publication.');
+      await live(query, report);
+      const next = withLink(body, url);
+      const changed = comment.parse(await (await commentClient()).query(endpoint, 'PATCH', { body: next }));
+      if (!ours(changed) || changed.body !== next) throw Error('Could not verify dashboard link.');
+      await save(id, next);
+    }
+    process.stdout.write(url + '\n');
+  }
   if (!state) {
     await live(query, report);
     const check = z
@@ -224,8 +262,13 @@ export async function review(credentials: string, repo: string, directory: strin
         (c) => ours(c) && c.body.startsWith('<!-- twright-review ' + report.checkId + ' '),
       );
       if (existing) {
-        selected(body, existing.body, report.entries.length);
-        await save(existing.id, body);
+        // A fresh controller can recover a linked comment only for this exact run and trusted host.
+        const original =
+          videos[0] && existing.body.includes('[View run in Twright](')
+            ? withLink(body, new URL(videos[0].url).origin + '/runs/' + dashboardId(repo, report.head, report.check))
+            : body;
+        selected(original, existing.body, report.entries.length);
+        await save(existing.id, original);
         break;
       }
       if (comments.length < 100) {
@@ -233,6 +276,7 @@ export async function review(credentials: string, repo: string, directory: strin
         const created = comment.parse(await (await commentClient()).query(route, 'POST', { body }));
         if (!ours(created) || created.body !== body) throw Error('Could not verify App comment.');
         await save(created.id, body);
+        await dashboard(created.id, body, videos);
         process.stdout.write(created.html_url + '\n');
         return;
       }
@@ -242,7 +286,13 @@ export async function review(credentials: string, repo: string, directory: strin
   const endpoint = '/issues/comments/' + state.comment;
   const current = comment.parse(await query(endpoint));
   if (!ours(current)) throw Error('Unexpected review author or PR.');
-  if (current.body === state.body) return;
+  if (current.body === state.body) {
+    if (publisher && (refresh || !state.body.includes('[View run in Twright]('))) {
+      await live(query, report);
+      await dashboard(state.comment, state.body);
+    }
+    return;
+  }
   const indexes = selected(state.body, current.body.replaceAll('\r\n', '\n'), report.entries.length);
   if (!indexes.length) return;
   await live(query, report);
@@ -261,6 +311,7 @@ export async function review(credentials: string, repo: string, directory: strin
   const updated = comment.parse(await (await commentClient()).query(endpoint, 'PATCH', { body }));
   if (updated.body !== body || !ours(updated)) throw Error('Comment update failed.');
   await save(updated.id, body);
+  await dashboard(updated.id, body);
 }
 
 export async function watchReviews(
@@ -308,5 +359,5 @@ export async function runReview(args: string[]) {
     },
   });
   if (!v.credentials || !v.profile || !v.run) throw Error('Supply --credentials, --profile and --run.');
-  await review(v.credentials, profile.parse(await json(v.profile)).repository, v.run, v.recordings);
+  await review(v.credentials, profile.parse(await json(v.profile)).repository, v.run, v.recordings, true);
 }

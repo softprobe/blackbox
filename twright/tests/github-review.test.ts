@@ -43,6 +43,7 @@ beforeEach(async () => {
   vi.mocked(connect).mockReset();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   await rm(root, { recursive: true, force: true });
 });
@@ -220,4 +221,27 @@ it('refuses to upload to a public player or a different repository', async () =>
   expect(fetcher.mock.calls.map((c) => c[1].method)).toEqual(['HEAD', 'HEAD', 'HEAD', 'PUT']);
   expect(await hostVideos(folder, repository, config)).toEqual(links);
   expect(fetcher.mock.calls.filter((c) => c[1].method === 'PUT')).toHaveLength(1);
+});
+
+it('links a verified dashboard once, restores the same comment and updates regression status', async () => {
+  const state = github();
+  const host = await import('../src/qa-hosting.js');
+  const dashboard = await import('../src/qa-dashboard.js');
+  const origin = 'https://review.example';
+  const url = origin + '/runs/' + host.dashboardId(repository, head, report.check);
+  vi.spyOn(host, 'hostVideos').mockResolvedValue([{ run: 1, url: origin + '/watch/' + digest('video') }]);
+  const publish = vi.spyOn(dashboard, 'publishDashboard').mockResolvedValue(url);
+  const sync = () => review('app', repository, dir, 'publisher');
+  await sync();
+  expect(state.body).toContain('[View run in Twright](' + url + ')');
+  await rm(join(dir, 'review.json'));
+  await sync();
+  await sync();
+  expect(publish).toHaveBeenCalledTimes(1);
+  state.body = state.body.replace('[ ]', '[x]');
+  await sync();
+  expect(publish.mock.lastCall?.[5]?.body).toContain('Review regression PR #23');
+  expect(state.body.split(url)).toHaveLength(2);
+  expect(state.pr).toBe(1);
+  expect(state.comments).toBe(1);
 });

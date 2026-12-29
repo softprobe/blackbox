@@ -579,7 +579,13 @@ export async function runQA(args: string[]) {
     if (pr && v.publish) {
       const { review } = await import('./github-review.js');
       await review(v.credentials!, repo, directory, v.recordings);
-    } else if (v.recordings) await hostVideos(directory, repo, v.recordings);
+    } else if (v.recordings) {
+      const videos = await hostVideos(directory, repo, v.recordings);
+      const { publishDashboard } = await import('./qa-dashboard.js');
+      const raw = JSON.parse(await readFile(join(directory, 'report.json'), 'utf8'));
+      const url = await publishDashboard(directory, repo, v.recordings, raw, videos);
+      process.stdout.write(url + '\n');
+    }
   }
   if (v.watch) {
     do {

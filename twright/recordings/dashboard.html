@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QA runs · Twright</title>
+<link rel="icon" href="__TWRIGHT_FAVICON__">
+<!-- watch styles -->
+<style>
+:root{--ink:#192e26;--sub:#64756d;--line:#e0e7e1;--accent:#205b46;--rust:#b03e30;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:#f5f7f4}
+[hidden]{display:none!important}
+body{font-size:14px}
+button,a{color:inherit}
+a{text-decoration:none}
+a:hover{text-decoration:underline}
+button:not(.btn){background:none;border:0}
+button,input,select{font-family:inherit}
+input,select{color:var(--ink);font-size:13px;border:1px solid #dae3db;border-radius:8px;background:white;padding:9px 10px;min-width:0}
+svg{width:16px;height:16px;flex-shrink:0;vertical-align:middle}
+.topbar{height:62px;gap:17px;padding:0 25px}
+.brand{font-size:21px}
+.mark{width:27px;height:27px}
+#repo,.subnav,.tab,.btn,.link,.inline-row,.detail-head,.mode,.split,.toggle,.status{display:flex;align-items:center;gap:7px}
+.crumb{font-weight:520;color:#687a70}
+#repo{font-weight:600;font-size:13px}
+.icon-button{padding:7px;color:#67776c;border-radius:6px}
+.icon-button:hover{background:#f1f5f2}
+#main{display:grid;grid-template-columns:254px minmax(0,1fr);min-height:calc(100vh - 62px)}
+#history{background:#fff;border-right:1px solid var(--line);padding:21px 14px}
+#history h2{font-size:16px}
+.split{justify-content:space-between}
+#history .split{padding:1px 6px 0}
+#filter{display:flex;gap:5px;padding:0 4px}
+#filter button{font-size:12px;border-radius:6px;padding:6px 9px;color:#51685d;font-weight:600}
+#filter button[aria-pressed=true]{background:#e9f1ea;color:#285b47}
+.search{display:flex;align-items:center;position:relative;margin:18px 4px 10px}
+.search svg{position:absolute;left:10px;color:#718279}
+.search input{padding-left:32px;width:100%;background:#fbfcfb}
+#runs{margin-top:14px;padding-top:12px;border-top:1px solid #edf1ed}
+.run{width:100%;padding:14px 12px;border-radius:9px;text-align:left;display:block;margin-bottom:6px}
+.run:hover{background:#f5f7f4}
+.run[aria-current=true]{background:#edf5ef;box-shadow:inset 3px 0 #387b58}
+.run b{font-size:13px;line-height:1.47;display:block;overflow-wrap:anywhere;margin:8px 0;font-weight:620}
+.run .inline-row{gap:5px;font-size:12px;color:#536c5f}
+.run .inline-row strong{font-weight:650}
+.run small{font-size:11px;color:#687a70;display:block}
+.result{margin-left:auto;color:var(--rust)}
+.result.ok{color:var(--accent)}
+.shell{width:100%;padding:24px clamp(18px,2.35vw,40px) 33px;min-width:0;margin:0 auto}
+.subnav,.meta,.muted{font-size:12px;color:var(--sub)}
+.subnav{flex-wrap:wrap;gap:10px}
+.subnav a,.link{color:var(--accent);font-weight:600}
+.subnav code,.mono{font:12px var(--mono)}
+.subnav .line{height:13px;width:1px;background:#cfd9d1}
+.title{font-size:clamp(21px,2.05vw,31px);letter-spacing:-.036em;line-height:1.22;margin:10px 0 12px}
+.detail-head{justify-content:space-between;flex-wrap:wrap;margin-bottom:19px;gap:12px}
+.detail-head>div,.meta{display:flex;flex-wrap:wrap;gap:13px;align-items:center}
+.meta .inline-row{gap:6px}
+.badge{font-size:12px;text-transform:none;padding:6px 10px}
+.badge.failed{background:#fbe8e5;color:#993729}
+.badge.passed{background:#dfefe4;color:#245736}
+.btn{justify-content:center;padding:9px 13px;font-size:13px;font-weight:600;white-space:nowrap}
+.btn:hover{text-decoration:none}
+.btn svg{width:15px;height:15px}
+.workspace{box-shadow:0 2px 6px #163b2610;border-color:#dde5de}
+.workspace-head{padding:0 20px;min-height:54px}
+.tabs{gap:22px;min-height:53px;overflow:auto}
+.tab{color:#65716a;font-size:13px;font-weight:600;white-space:nowrap}
+.tab.active{color:var(--accent)}
+.tab.active:after{background:#2d7454}
+.tab:hover{color:var(--accent)}
+#attempts{margin:7px 0;font-size:12px;padding:7px 9px}
+#scenario{max-width:100%}
+#panel{padding:18px}
+.overview{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(264px,1fr);gap:20px}
+.overview>div{min-width:0}
+.screen{background:#111a1a;border-radius:9px;overflow:hidden;border:1px solid #d5ded8;box-shadow:0 1px 2px #203e2911}
+video{display:block;width:100%;aspect-ratio:1.6;object-fit:contain;min-height:0}
+.player-label{padding:10px 0 16px;font-size:12px;color:var(--sub);gap:8px}
+h3{font-size:14px;letter-spacing:-.016em;margin:0}
+.error{border:1px solid #f0d4ce;background:#fff5f2;color:#953527;padding:14px;border-radius:9px;line-height:1.5;overflow-wrap:anywhere}
+.error p{font-size:13px;margin:7px 0 0;line-height:1.52}
+.error .explanation{padding-top:9px;border-top:1px solid #efcfc8;font-weight:550}.error code{font:12px/1.5 var(--mono);display:block;margin-top:8px}
+h3.inline-row{gap:8px}
+.plan{border-left:1px solid #e6ece7;padding-left:19px}
+.plan .split{margin:2px 0 10px}
+.plan .step{padding:12px 0;cursor:default}
+.plan .step+.step{border-top:1px solid #ecf0ec}
+.dot{flex-basis:22px;height:22px;font-size:12px;background:#f1f4f1;color:#52695d}
+.step-label{letter-spacing:.055em;font-size:10px;color:var(--sub)}
+.step-text{font-size:13px;line-height:1.48;color:#314338}
+.step-copy{overflow-wrap:anywhere}
+.binding-link{padding:0;color:var(--accent);font:11px/1.4 var(--mono);margin-top:6px;overflow-wrap:anywhere;text-align:left}
+.binding-link:hover{text-decoration:underline}
+.expect{padding:12px;background:#f3f7f3;border-radius:8px;color:#3c5043;font-size:13px;line-height:1.5}
+.expect .step-label{color:#476b56;display:block}
+.traffic{padding:14px 0 0;border-top:1px solid var(--line);margin-top:16px}
+.request{display:flex;align-items:center;gap:9px;min-width:0;flex-wrap:wrap;padding:10px 0}
+.request + .request{border-top:1px solid #edf0eb}
+.request code{font:12px/1.4 var(--mono);overflow-wrap:anywhere}
+.method{font:600 11px var(--mono);color:#42654d}
+.status{font:600 11px var(--mono);background:#eaf4ec;color:#22643c;border-radius:5px;padding:4px 7px;margin-left:auto}
+.status.bad{background:#fae9e4;color:#9a3e2c}
+.status.delay{background:#fbf1db;color:#885604}
+.trace-block{padding:0 2px 18px}
+.trace-block h3{margin-bottom:8px}
+.trace-block details{padding:8px 0;border-top:1px solid #e7ece6}
+.trace-block details summary{cursor:pointer;font-weight:550;font-size:13px}
+.trace-block p{font:12px/1.6 var(--mono);overflow-wrap:anywhere;background:#f5f8f5;padding:11px;border-radius:7px}
+#code-source{max-height:65vh;min-height:200px}
+.code-tools{margin-bottom:12px}
+.code-modes{font-size:12px}
+.code-modes button[aria-pressed=true]{background:white}
+#markdown-source{font:13px/1.8 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:10px}
+.login{width:min(404px,92vw);margin:10vh auto 0;padding:30px}
+.login h1{font-size:25px;line-height:1.3;margin:14px 0 20px}
+.login input,.login button{width:100%;margin:6px 0 14px;padding:11px}
+.login label{font-weight:600;font-size:13px}
+.login .btn:not(.primary){margin-bottom:0}
+.login pre{white-space:pre-wrap;overflow-wrap:anywhere;user-select:all;background:#f1f5f1;font:12px/1.5 var(--mono);padding:10px}
+#login-error{color:#933929;font-size:13px}
+#empty{text-align:center;padding:90px 15px}
+#empty p,#no-results{line-height:1.6;color:var(--sub)}
+#no-results{font-size:13px;padding:6px}
+#menu{display:none}
+@media(min-width:1450px){.overview{grid-template-columns:minmax(0,2fr) minmax(320px,1fr)}#main{grid-template-columns:282px minmax(0,1fr)}}
+@media(max-width:1160px){.overview{grid-template-columns:minmax(0,1.55fr) minmax(238px,1fr);gap:15px}.plan{padding-left:14px}#main{grid-template-columns:224px minmax(0,1fr)}.shell{padding:20px 16px}.tabs{gap:14px}.workspace-head{padding:0 14px;flex-wrap:wrap;gap:0}.tab{font-size:12px}#panel{padding:14px}}
+@media(max-width:970px){#main{display:block}#menu{display:flex}#history{display:none;border-bottom:1px solid #ddd}#history.open{display:block}#runs{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px}.topbar{gap:10px;padding:0 15px}.topbar .crumb,.divider{display:none}}
+@media(max-width:740px){.overview{display:block}.plan{border:0;border-top:1px solid var(--line);padding:16px 0 0;margin-top:16px}.detail-head{margin-bottom:14px}.shell{padding:16px 10px}.subnav{gap:7px}.tabs{width:100%;gap:17px;min-height:46px}.tab{font-size:12px;gap:4px}.tab svg{display:none}.title{font-size:22px}.brand{font-size:17px;gap:6px}.mark{width:23px;height:23px}#repo{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex}.btn{font-size:12px}.meta{gap:9px}.code-tools{align-items:flex-start}.code-modes{max-width:100%;flex-wrap:wrap}.code-modes button{padding:7px 6px}#code-search{width:100%}.topbar{gap:8px}#panel{padding:12px}.workspace-head{padding:0 12px}.plan .step-text{font-size:14px}.request code{font-size:11px}}
+</style>
+<script src="/dashboard.js" defer></script>
+</head>
+<body>
+<header class="topbar"><button id="menu" class="icon-button" aria-label="Toggle runs" hidden></button><!-- watch brand --><span class="divider"></span><span class="crumb">QA runs</span><span class="spacer"></span><span id="repo"></span><button class="icon-button" id="logout" title="Sign out" aria-label="Sign out" hidden></button></header>
+<section id="auth" class="card login" hidden>
+<h1>Sign in to Twright QA</h1>
+<form id="login"><label>Reviewer username<input required name="user" autocomplete="username"></label><label>Password<input required name="password" type="password" autocomplete="current-password"></label>
+<button class="btn primary">Sign in</button></form>
+<button class="btn" id="pair">Sign in with Twright CLI</button>
+<div id="pairing" hidden><p>Approve this browser on your computer within three minutes.</p><pre id="command"></pre><p class="muted">Use your private reviewer file. Only approve a request you started.</p></div>
+<p id="login-error" role="alert"></p></section>
+<div id="main" hidden>
+<aside id="history"><div class="split"><h2>Test runs</h2><span class="count" id="count"></span></div>
+<label class="search"><input type="search" id="query" aria-label="Search runs" placeholder="Search runs"></label>
+<div id="filter" aria-label="Filter by result"></div><nav id="runs" aria-label="Run history"></nav></aside>
+<main class="shell"><div id="empty" hidden><h2 id="message"></h2><p id="hint"></p><a href="/runs" class="link">View all runs</a></div>
+<section id="detail" hidden><div class="subnav" id="context"></div>
+<h1 class="title" id="title"></h1>
+<div class="detail-head"><div class="meta" id="meta"></div><div class="controls" id="actions"></div></div>
+<section class="card workspace"><div class="workspace-head"><div class="tabs" role="tablist" aria-label="Run details" id="tabs"></div>
+<select id="attempts" aria-label="Attempt"></select></div>
+<div id="panel" role="tabpanel"></div></section></section>
+</main></div>
+</body></html>
