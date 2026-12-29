@@ -36,11 +36,11 @@ import { loadWorkspace } from '../src/workspace.js';
 const dirs: string[] = [];
 
 async function workspace() {
-  const root = await mkdtemp(path.join(tmpdir(), 'uwright-e2e-adapter-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'twright-e2e-adapter-'));
   dirs.push(root);
   await mkdir(path.join(root, 'flows', 'skills'), { recursive: true });
   await writeFile(
-    path.join(root, 'uwright.config.yaml'),
+    path.join(root, 'twright.config.yaml'),
     'version: "2"\ntarget:\n  baseUrl: https://example.test\nexecution:\n  runtime: e2e\n',
   );
   await writeFile(
@@ -82,10 +82,10 @@ describe('e2e runtime adapter', () => {
     });
     expect(mocks.act).not.toHaveBeenCalled();
     expect(mocks.waitFor).not.toHaveBeenCalled();
-    const runs = path.join(ws.root, '.uwright/artifacts/runs');
+    const runs = path.join(ws.root, '.twright/artifacts/runs');
     const [run] = await readdir(runs);
     const viewer = await readFile(path.join(runs, run!, 'index.html'), 'utf8');
-    expect(viewer).toContain('Uwright could not compile the test instructions.');
+    expect(viewer).toContain('Twright could not compile the test instructions.');
     expect(viewer).toContain('The requested checks were not completed.');
     expect(viewer).toContain('No schema-valid object');
     expect(viewer).toContain('rel="icon"');
@@ -141,7 +141,7 @@ describe('e2e runtime adapter', () => {
       return { modelCalls: 1 };
     });
     expect((await runE2E(ws, flow, 'heal')).passed).toBe(true);
-    const planPath = path.join(ws.root, '.uwright/lock/e2e/report.flow.md.recordings/plan.json');
+    const planPath = path.join(ws.root, '.twright/lock/e2e/report.flow.md.recordings/plan.json');
     const plan = await readFile(planPath, 'utf8');
     expect(plan).not.toContain('Record 27');
     current = 'Record 27';
@@ -215,7 +215,7 @@ describe('e2e runtime adapter', () => {
     expect(viewer).toContain('Model-assisted check after action');
     expect(viewer).toContain('The report is open.');
     const plan = JSON.parse(
-      await readFile(path.join(ws.root, '.uwright/lock/e2e/report.flow.md.recordings/plan.json'), 'utf8'),
+      await readFile(path.join(ws.root, '.twright/lock/e2e/report.flow.md.recordings/plan.json'), 'utf8'),
     );
     expect(plan.assertions['flows/report.flow.md:steps:1:after']).toContain('The report is open.');
   });
@@ -229,13 +229,13 @@ describe('e2e runtime adapter', () => {
       code: 'STEP_FAILED',
       message: expect.stringContaining('Report is closed'),
     });
-    const runs = path.join(ws.root, '.uwright/artifacts/runs');
+    const runs = path.join(ws.root, '.twright/artifacts/runs');
     const [run] = await readdir(runs);
     const viewer = await readFile(path.join(runs, run!, 'index.html'), 'utf8');
     expect(viewer).toContain('The report is open.');
     expect(viewer).toContain('Report is closed');
     await expect(
-      readFile(path.join(ws.root, '.uwright/lock/e2e/report.flow.md.recordings/plan.json')),
+      readFile(path.join(ws.root, '.twright/lock/e2e/report.flow.md.recordings/plan.json')),
     ).rejects.toMatchObject({ code: 'ENOENT' });
   });
   it('requires the follow-up assertion during strict preflight', async () => {
@@ -279,7 +279,7 @@ describe('e2e runtime adapter', () => {
     expect(mocks.act.mock.calls[0]![0]).toBe(firstAction);
     expect(mocks.waitFor.mock.calls[0]![0]).toBe(firstCheck);
     const lock = JSON.parse(
-      await readFile(path.join(ws.root, '.uwright/lock/e2e/report.flow.md.recordings/plan.json'), 'utf8'),
+      await readFile(path.join(ws.root, '.twright/lock/e2e/report.flow.md.recordings/plan.json'), 'utf8'),
     );
     expect(lock.bindings['flows/report.flow.md:steps'].calls[0].skill).toBe('daily-report');
     await writeFile(ws.flows[0]!.path, ws.flows[0]!.source.replace('Open Reports.', 'Open the reports page.'));
@@ -308,7 +308,7 @@ describe('e2e runtime adapter', () => {
     expect(options.map((option) => option.params.department)).toEqual(['finance', 'sales']);
     expect(options[0].cacheKey).not.toBe(options[1].cacheKey);
     const lock = JSON.parse(
-      await readFile(path.join(ws.root, '.uwright/lock/e2e/report.flow.md.recordings/plan.json'), 'utf8'),
+      await readFile(path.join(ws.root, '.twright/lock/e2e/report.flow.md.recordings/plan.json'), 'utf8'),
     );
     expect(
       Object.keys(lock.bindings).filter((key) => key.startsWith('flows/skills/daily-report.skill.md:steps@')),
@@ -365,7 +365,7 @@ describe('e2e runtime adapter', () => {
     expect(skillPrompt).toContain('Current skill source:');
     expect(skillPrompt).not.toContain(ws.flows[0]!.source);
     const lock = JSON.parse(
-      await readFile(path.join(ws.root, '.uwright/lock/e2e/report.flow.md.recordings/plan.json'), 'utf8'),
+      await readFile(path.join(ws.root, '.twright/lock/e2e/report.flow.md.recordings/plan.json'), 'utf8'),
     );
     const preview = flowPlan(ws, ws.flows[0]!, lock);
     expect(preview.some((item) => item.kind === 'skill' && item.text.includes('finance report'))).toBe(true);
@@ -419,7 +419,7 @@ describe('e2e runtime adapter', () => {
       expect.stringContaining('Perform only this current step: Clean up.'),
       expect.anything(),
     );
-    const runs = path.join(ws.root, '.uwright', 'artifacts', 'runs');
+    const runs = path.join(ws.root, '.twright', 'artifacts', 'runs');
     const [run] = await readdir(runs);
     const page = await readFile(path.join(runs, run!, 'index.html'), 'utf8');
     expect(page).toContain('Page unavailable');
@@ -429,7 +429,7 @@ describe('e2e runtime adapter', () => {
     const ws = await workspace();
     mocks.generateText.mockResolvedValue({ output: { calls: [] } });
     await runE2E(ws, ws.flows[0]!, 'heal');
-    const file = path.join(ws.root, '.uwright/lock/e2e/report.flow.md.recordings/plan.json');
+    const file = path.join(ws.root, '.twright/lock/e2e/report.flow.md.recordings/plan.json');
     const before = await readFile(file, 'utf8');
     mocks.waitFor.mockRejectedValueOnce(new Error('Expected report is absent'));
     await expect(runE2E(ws, ws.flows[0]!, 'heal')).rejects.toMatchObject({
@@ -441,14 +441,14 @@ describe('e2e runtime adapter', () => {
   it('reports a failed run when publication rejects a secret in the plan', async () => {
     const ws = await workspace(),
       flow = ws.flows[0]!;
-    flow.frontmatter.secrets.push('UWRIGHT_TEST_SECRET');
+    flow.frontmatter.secrets.push('TWRIGHT_TEST_SECRET');
     flow.sections.steps = [{ text: 'Open secret-value.', line: 5 }];
     flow.source += '\nOpen secret-value.\n';
-    vi.stubEnv('UWRIGHT_TEST_SECRET', 'secret-value');
+    vi.stubEnv('TWRIGHT_TEST_SECRET', 'secret-value');
     mocks.generateText.mockResolvedValue({ output: { calls: [] } });
     try {
       await expect(runE2E(ws, flow, 'heal')).rejects.toMatchObject({ code: 'SECRET_IN_LOCK' });
-      const runs = path.join(ws.root, '.uwright/artifacts/runs');
+      const runs = path.join(ws.root, '.twright/artifacts/runs');
       const [run] = await readdir(runs);
       const report = await readFile(path.join(runs, run!, 'index.html'), 'utf8');
       expect(report).toContain('Lock publication failed');
@@ -498,7 +498,7 @@ describe('e2e runtime adapter', () => {
     const ws = await workspace();
     mocks.generateText.mockResolvedValue({ output: { calls: [] } });
     await runE2E(ws, ws.flows[0]!, 'heal');
-    const directory = path.join(ws.root, '.uwright/lock/e2e/report.flow.md.recordings');
+    const directory = path.join(ws.root, '.twright/lock/e2e/report.flow.md.recordings');
     const file = path.join(directory, 'plan.json');
     const plan = JSON.parse(await readFile(file, 'utf8'));
     const key = 'flows/report.flow.md:steps:1',
@@ -529,7 +529,7 @@ describe('e2e runtime adapter', () => {
     const ws = await workspace();
     mocks.generateText.mockResolvedValue({ output: { calls: [] } });
     await runE2E(ws, ws.flows[0]!, 'heal');
-    const directory = path.join(ws.root, '.uwright/lock/e2e/report.flow.md.recordings');
+    const directory = path.join(ws.root, '.twright/lock/e2e/report.flow.md.recordings');
     const file = path.join(directory, 'plan.json');
     const plan = JSON.parse(await readFile(file, 'utf8'));
     for (const [index, key] of Object.keys(plan.actions).entries()) {
@@ -564,7 +564,7 @@ describe('e2e runtime adapter', () => {
     const ws = await workspace();
     mocks.generateText.mockResolvedValue({ output: { calls: [] } });
     await runE2E(ws, ws.flows[0]!, 'heal');
-    const directory = path.join(ws.root, '.uwright/lock/e2e/report.flow.md.recordings');
+    const directory = path.join(ws.root, '.twright/lock/e2e/report.flow.md.recordings');
     const file = path.join(directory, 'plan.json');
     const plan = JSON.parse(await readFile(file, 'utf8'));
     const key = Object.keys(plan.actions)[0]!,
@@ -592,8 +592,8 @@ describe('e2e runtime adapter', () => {
   });
   it('passes available secret references and completed steps as context without exposing the secret value', async () => {
     const ws = await workspace();
-    ws.flows[0]!.frontmatter.secrets.push('UWRIGHT_TEST_SECRET');
-    vi.stubEnv('UWRIGHT_TEST_SECRET', 'test-secret-value');
+    ws.flows[0]!.frontmatter.secrets.push('TWRIGHT_TEST_SECRET');
+    vi.stubEnv('TWRIGHT_TEST_SECRET', 'test-secret-value');
     mocks.generateText.mockResolvedValue({ output: { calls: [], checks: [] } });
     try {
       await runE2E(ws, ws.flows[0]!, 'heal');
@@ -601,7 +601,7 @@ describe('e2e runtime adapter', () => {
       expect(instruction).toContain('Successfully completed steps so far:');
       expect(instruction).toContain('Open Reports.');
       expect(instruction).not.toContain('test-secret-value');
-      expect(options.params.UWRIGHT_TEST_SECRET).toEqual({ name: 'UWRIGHT_TEST_SECRET' });
+      expect(options.params.TWRIGHT_TEST_SECRET).toEqual({ name: 'TWRIGHT_TEST_SECRET' });
       expect(JSON.stringify(mocks.generateText.mock.calls)).not.toContain('test-secret-value');
     } finally {
       vi.unstubAllEnvs();
@@ -645,7 +645,7 @@ describe('e2e runtime adapter', () => {
     expect(result.compilerCalls).toBe(2);
     expect(mocks.generateText.mock.calls[1]![0].prompt).toContain('this section has 2 steps');
     const plan = JSON.parse(
-      await readFile(path.join(ws.root, '.uwright/lock/e2e/report.flow.md.recordings/plan.json'), 'utf8'),
+      await readFile(path.join(ws.root, '.twright/lock/e2e/report.flow.md.recordings/plan.json'), 'utf8'),
     );
     expect(plan.bindings['flows/report.flow.md:steps'].checks).toEqual([]);
   });

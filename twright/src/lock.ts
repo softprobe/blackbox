@@ -82,7 +82,7 @@ async function acquire(base: string) {
     if ((e as NodeJS.ErrnoException).code === 'EEXIST')
       throw new FlowError(
         'LOCK_BUSY',
-        'Another Uwright lock operation is active, or a previous operation was interrupted. Run uwright lock recover if needed.',
+        'Another Twright lock operation is active, or a previous operation was interrupted. Run twright lock recover if needed.',
       );
     throw e;
   }
@@ -117,13 +117,13 @@ async function assertNoJournal(base: string) {
   if ((await readOptional(path.join(base, '.transaction', 'journal.json'))) !== null)
     throw new FlowError(
       'LOCK_RECOVERY_REQUIRED',
-      'An interrupted lock update needs recovery. Run uwright lock recover.',
+      'An interrupted lock update needs recovery. Run twright lock recover.',
     );
   try {
     await readdir(path.join(base, '.transaction'));
     throw new FlowError(
       'LOCK_RECOVERY_REQUIRED',
-      'An interrupted lock update needs recovery. Run uwright lock recover.',
+      'An interrupted lock update needs recovery. Run twright lock recover.',
     );
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
@@ -142,7 +142,7 @@ export async function readLocks(ws: Workspace): Promise<Record<string, Lock>> {
   try {
     await assertNoJournal(base);
     if ((await readOptional(path.join(base, 'CURRENT'))) !== null)
-      throw new FlowError('LOCK_LEGACY_FORMAT', 'Legacy generation found. Run uwright lock migrate.');
+      throw new FlowError('LOCK_LEGACY_FORMAT', 'Legacy generation found. Run twright lock migrate.');
     return await readUnlocked(ws);
   } finally {
     await release();
@@ -302,7 +302,7 @@ export async function migrateLegacyLocks(ws: Workspace) {
       throw new FlowError('LOCK_CONFLICT', `Lock already exists for ${doc.path}`);
   }
   await commitLocks(ws, updates, existing);
-  const archive = path.resolve(ws.root, '.uwright', 'legacy-locks');
+  const archive = path.resolve(ws.root, '.' + ws.projectDir, 'legacy-locks');
   await mkdir(archive, { recursive: true });
   await writeFile(path.join(archive, `${id}.json`), raw);
   await rm(path.join(base, 'CURRENT'));

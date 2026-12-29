@@ -11,7 +11,7 @@ import { createVerifiedPlanner, type VerifiedPlannerOptions, watchAgentPlan } fr
 import { loadWorkspace } from '../src/workspace.js';
 import { approveFixture } from './approved-fixture.js';
 
-const flow = 'uwright/flows/garden.flow.md';
+const flow = 'twright/flows/garden.flow.md';
 const content =
   '---\nname: Garden\nsecrets: [GARDEN_SECRET]\n---\n## Steps\n1. Water the garden.\n## Expected Outcome\n- The soil is wet. \x60{"selector":"output","visible":"Wet"}\x60\n';
 const source = `
@@ -42,10 +42,10 @@ let root: string;
 const write = (file: string, text: string) => writeFile(path.join(root, file), text);
 beforeEach(async () => {
   vi.stubEnv('GARDEN_SECRET', 'secret-garden-token');
-  root = await mkdtemp(path.join(tmpdir(), 'uwright-verify-'));
-  await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
+  root = await mkdtemp(path.join(tmpdir(), 'twright-verify-'));
+  await mkdir(path.join(root, 'twright/flows'), { recursive: true });
   await write(flow, content);
-  await write('uwright/config.yaml', 'target: {baseUrl: https://example.test}');
+  await write('twright/config.yaml', 'target: {baseUrl: https://example.test}');
   await approveFixture(root, flow, content);
 });
 afterEach(async () => {
@@ -67,7 +67,7 @@ it('explores, runs, re-inspects a renamed control and stops on a genuine failed 
   const address = app.address();
   if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
   const base = 'http://127.0.0.1:' + address.port;
-  await write('uwright/config.yaml', 'target: {baseUrl: ' + base + '}');
+  await write('twright/config.yaml', 'target: {baseUrl: ' + base + '}');
   const browser = await chromium.launch();
   const probe = await browser.newPage();
   const runs: string[] = [];

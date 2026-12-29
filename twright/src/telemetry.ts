@@ -6,7 +6,7 @@ export function startTelemetry() {
   return initVercelAiTelemetry({
     ingestionKey,
     otlp: { tracesEndpoint: 'https://explorer.softprobe.ai/api/thelake/v1/traces', protocol: 'http/protobuf' },
-    serviceName: 'Uwright',
+    serviceName: 'Twright',
     environment: 'production',
   });
 }

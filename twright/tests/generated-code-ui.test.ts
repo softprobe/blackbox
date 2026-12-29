@@ -10,9 +10,9 @@ import { loadWorkspace } from '../src/workspace.js';
 import { approveFixture } from './approved-fixture.js';
 
 it('reviews the actual plan, driver, lifecycle and imports without executing them, and clears stale code', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'uwright-review-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'twright-review-'));
   const write = (file: string, text: string) => writeFile(path.join(root, file), text);
-  const flow = 'uwright/flows/status.flow.md';
+  const flow = 'twright/flows/status.flow.md';
   const source = '---\nname: Status\n---\n## Steps\n1. Inspect\n## Expected Outcome\n- Ready\n';
   const marker = '<img src=x onerror="window.executed=true">';
   const helper = 'export const expected = "Ready";\n';
@@ -33,8 +33,8 @@ it('reviews the actual plan, driver, lifecycle and imports without executing the
   ].join('\n');
   const browser = await chromium.launch();
   try {
-    await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
-    await write('uwright/config.yaml', 'target: {baseUrl: https://example.test}');
+    await mkdir(path.join(root, 'twright/flows'), { recursive: true });
+    await write('twright/config.yaml', 'target: {baseUrl: https://example.test}');
     await write(flow, source);
     await approveFixture(root, flow, source);
     await write('helper.mjs', helper);
@@ -126,8 +126,8 @@ it('reviews the actual plan, driver, lifecycle and imports without executing the
 }, 30000);
 
 it('keeps failed edits and lets the user retry planning without exposing secrets or starting stale code', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'uwright-save-'));
-  const flow = 'uwright/flows/status.flow.md';
+  const root = await mkdtemp(path.join(tmpdir(), 'twright-save-'));
+  const flow = 'twright/flows/status.flow.md';
   const source =
     '---\nname: Status\nsecrets: [WATCH_SECRET]\n---\n## Steps\n1. Inspect\n## Expected Outcome\n- Ready\n';
   const secret = 'private-watch-value';
@@ -135,9 +135,9 @@ it('keeps failed edits and lets the user retry planning without exposing secrets
   vi.stubEnv('WATCH_SECRET', secret);
   try {
     const write = (file: string, text: string) => writeFile(path.join(root, file), text);
-    await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
+    await mkdir(path.join(root, 'twright/flows'), { recursive: true });
     await write(flow, source);
-    await write('uwright/config.yaml', 'target: {baseUrl: https://example.test}');
+    await write('twright/config.yaml', 'target: {baseUrl: https://example.test}');
     await approveFixture(root, flow, source);
     await write(
       'status.mjs',

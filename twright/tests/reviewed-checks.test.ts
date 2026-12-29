@@ -17,8 +17,8 @@ import {
 import { loadChecks } from '../src/outcome-host.js';
 import { suitePlan } from '../src/suite-files.js';
 
-const flow = 'uwright/flows/payments/retry.flow.md';
-const record = 'uwright/reviews/payments/retry.json';
+const flow = 'twright/flows/payments/retry.flow.md';
+const record = 'twright/reviews/payments/retry.json';
 const content = `---
 name: Recover from an interruption
 ---
@@ -62,10 +62,10 @@ const write = (name: string, data: string) => writeFile(file(name), data);
 const read = async (name: string) => JSON.parse(await readFile(file(name), 'utf8'));
 
 beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), 'uwright-checks-'));
-  await mkdir(file('uwright/flows/payments'), { recursive: true });
+  root = await mkdtemp(path.join(tmpdir(), 'twright-checks-'));
+  await mkdir(file('twright/flows/payments'), { recursive: true });
   await write(flow, content);
-  await write('uwright/config.yaml', 'target: {baseUrl: https://example.invalid}');
+  await write('twright/config.yaml', 'target: {baseUrl: https://example.invalid}');
   await write('test.mjs', module);
 });
 

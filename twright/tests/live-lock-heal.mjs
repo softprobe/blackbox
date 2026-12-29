@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 if (!process.env.OPENAI_API_KEY) throw new Error('Set OPENAI_API_KEY before running this live verification');
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
-const root = await mkdtemp(path.join(tmpdir(), 'uwright-live-heal-'));
+const root = await mkdtemp(path.join(tmpdir(), 'twright-live-heal-'));
 let variant = 'original';
 let clicks = 0;
 const server = createServer((request, response) => {
@@ -41,13 +41,13 @@ function requireResult(result, expected, label) {
   process.stdout.write(`${label}: ${expected ? 'passed' : 'failed as expected'}\n`);
 }
 async function lockSnapshot() {
-  const directory = path.join(root, '.uwright/lock/e2e/approval.flow.md.recordings');
+  const directory = path.join(root, '.twright/lock/e2e/approval.flow.md.recordings');
   const names = (await readdir(directory)).filter(name => name.endsWith('.json')).sort();
   return JSON.stringify(await Promise.all(names.map(async name => [name, await readFile(path.join(directory, name), 'utf8')])));
 }
 try {
   await mkdir(path.join(root, 'flows'));
-  await writeFile(path.join(root, 'uwright.config.yaml'), `version: "2"\ntarget:\n  baseUrl: http://127.0.0.1:${address.port}\n  browser: chromium\n  headless: true\nai:\n  provider: openai\n  compilerModel: gpt-6-luna\n  explorerModel: gpt-6-luna\n  judgeModel: gpt-6-luna\nexecution:\n  runtime: e2e\n  mode: heal\n`);
+  await writeFile(path.join(root, 'twright.config.yaml'), `version: "2"\ntarget:\n  baseUrl: http://127.0.0.1:${address.port}\n  browser: chromium\n  headless: true\nai:\n  provider: openai\n  compilerModel: gpt-6-luna\n  explorerModel: gpt-6-luna\n  judgeModel: gpt-6-luna\nexecution:\n  runtime: e2e\n  mode: heal\n`);
   await writeFile(path.join(root, 'flows/approval.flow.md'), '---\nname: Approve request\n---\n## Steps\n1. Click the button to approve the request.\n## Expected Outcome\n- The submission status reads "Submitted".\n- The approval policy reads "Allowed".\n');
   requireResult(await run('heal'), true, 'Record original UI');
   let replay = await run('strict');

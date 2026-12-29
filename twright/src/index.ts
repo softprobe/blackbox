@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { MaestroOptions } from './agent-maestro.js';
 import type { AgentWatchOptions } from './agent-watch.js';
 import { type FlowStep, type StartFlow, withCleanup, withLifecycle } from './lifecycle.js';
-import { FlowError } from './model.js';
+import { FlowError, projectDirs } from './model.js';
 import { requireOutcomeReview } from './outcome-review.js';
 import { validateOutcomes } from './outcomes.js';
 import { loadWorkspace, parseDocument, validateDocument } from './workspace.js';
@@ -81,7 +81,9 @@ export async function runPlaywrightFlow<P, C>(
   if (!flow.endsWith('.flow.md')) throw new FlowError('FLOW_NOT_FOUND', 'Expected a .flow.md file');
   const doc = await parseDocument(file);
   validateDocument(doc);
-  const tracked = ['uwright/reviews', 'uwright/proposals'].some((folder) => existsSync(path.join(root, folder)));
+  const tracked = projectDirs.some((dir) =>
+    ['reviews', 'proposals'].some((folder) => existsSync(path.join(root, dir, folder))),
+  );
   if (
     (tracked && (await requireOutcomeReview(await loadWorkspace(root), flow)).proof) ||
     validateOutcomes(doc.sections['expected outcome']!.map((item) => item.text)).some(Boolean)

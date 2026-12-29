@@ -7,8 +7,8 @@ import { chromium } from 'playwright';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type FlowStep, runFlow, runPlaywrightFlow, type StartFlow } from '../src/index.js';
 
-const flow = 'uwright/flows/search.flow.md';
-const skill = 'uwright/flows/read.skill.md';
+const flow = 'twright/flows/search.flow.md';
+const skill = 'twright/flows/read.skill.md';
 const markdown = '---\nname: Search\n---\n## Steps\n1. Read results.\n## Expected Outcome\n- Results appear.\n';
 const requests: string[] = [];
 let root: string;
@@ -69,9 +69,9 @@ afterAll(async () => {
 
 beforeEach(async () => {
   requests.length = 0;
-  root = await mkdtemp(path.join(tmpdir(), 'uwright-lifecycle-'));
-  lock = path.join(root, 'uwright/locks/e2e/search.flow.md.recordings/plan.json');
-  await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
+  root = await mkdtemp(path.join(tmpdir(), 'twright-lifecycle-'));
+  lock = path.join(root, 'twright/locks/e2e/search.flow.md.recordings/plan.json');
+  await mkdir(path.join(root, 'twright/flows'), { recursive: true });
   await writeFile(path.join(root, flow), markdown);
 });
 
@@ -82,7 +82,7 @@ afterEach(async () => {
 describe('managed web runs', () => {
   beforeEach(async () => {
     await writeFile(
-      path.join(root, 'uwright/config.yaml'),
+      path.join(root, 'twright/config.yaml'),
       `target:\n  baseUrl: ${baseURL}\nai:\n  defaultModel: gpt-4o\n`,
     );
     await writeFile(

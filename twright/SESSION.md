@@ -15,7 +15,7 @@ will be read.
 
 ```js
 import { createInterface } from 'node:readline/promises'
-import { forkSession, watchSuite } from 'uwright'
+import { forkSession, watchSuite } from 'twright'
 
 export async function proposeRetry(client, sessionId, paymentTraceId, author) {
   const suite = await watchSuite({ driver: 'playwright' })
@@ -30,7 +30,7 @@ export async function proposeRetry(client, sessionId, paymentTraceId, author) {
       },
       context: 'A failed authorization leaves the booking pending. Use a synthetic traveler.',
       change: 'Make the first authorization unavailable. Retry and verify exactly one payment.',
-      flow: 'uwright/flows/payments/retry.flow.md',
+      flow: 'twright/flows/payments/retry.flow.md',
       author,
       async review({ flow, change, markdown }) {
         console.log(flow, change, markdown)

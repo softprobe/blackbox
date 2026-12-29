@@ -14,7 +14,7 @@ Watch opens a local browser view where you can follow a flow, control the page, 
 
 ## How to get to it (user POV)
 
-- Run `npx uwright watch path/to/flow.flow.md`.
+- Run `npx twright watch path/to/flow.flow.md`.
 - Review the plan and choose **Start test** in the browser.
 - Pause, control the page, save a clarification, and choose **Rerun**.
 

@@ -7,8 +7,8 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { createSuiteAuthor, watchSuite } from '../dist/index.js';
 
-const root = await mkdtemp(path.join(tmpdir(), 'uwright-suite-ui-'));
-const files = 'uwright/flows/';
+const root = await mkdtemp(path.join(tmpdir(), 'twright-suite-ui-'));
+const files = 'twright/flows/';
 const test = 'payments/complete.flow.md';
 const checkout = 'payments/retry.flow.md';
 const another = 'search/available.flow.md';
@@ -82,7 +82,7 @@ try {
   app.listen(0, '127.0.0.1');
   await once(app,'listening');
   await mkdir(path.join(root,files), { recursive:true });
-  await writeFile(path.join(root,'uwright/config.yaml'), 'target: {baseUrl: http://127.0.0.1:' + app.address().port + '}');
+  await writeFile(path.join(root,'twright/config.yaml'), 'target: {baseUrl: http://127.0.0.1:' + app.address().port + '}');
   watch = await watchSuite({
     root, driver: 'playwright', authors: { First: author('first'), Second: author('second') },
     withWeb(input) {

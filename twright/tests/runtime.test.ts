@@ -15,7 +15,7 @@ afterEach(async () => {
 });
 
 async function setup() {
-  const root = await mkdtemp(path.join(tmpdir(), 'uwright-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'twright-'));
   dirs.push(root);
   await mkdir(path.join(root, 'flows'));
   let label = 'Continue';
@@ -30,7 +30,7 @@ async function setup() {
   const address = server.address();
   if (!address || typeof address === 'string') throw Error('address');
   await writeFile(
-    path.join(root, 'uwright.config.yaml'),
+    path.join(root, 'twright.config.yaml'),
     `version: '2'\ntarget:\n  baseUrl: http://127.0.0.1:${address.port}\nexecution:\n  defaultTimeoutMs: 800\n`,
   );
   await writeFile(
@@ -310,11 +310,11 @@ describe('workspace and replay', () => {
   it('redacts declared secret values from model prompts and committed locks', async () => {
     const { root } = await setup();
     const secret = 'private-secret-8abf09';
-    process.env.UWRIGHT_TEST_SECRET = secret;
+    process.env.TWRIGHT_TEST_SECRET = secret;
     try {
       await writeFile(
         path.join(root, 'flows', 'CONTEXT.md'),
-        `---\nsecrets: [UWRIGHT_TEST_SECRET]\n---\n## Test data\n- ${secret}\n`,
+        `---\nsecrets: [TWRIGHT_TEST_SECRET]\n---\n## Test data\n- ${secret}\n`,
       );
       const ws = await loadWorkspace(root);
       let opened = false;
@@ -344,7 +344,7 @@ describe('workspace and replay', () => {
       await new Runner(ws, 'record', model).run(ws.flows[0]!);
       expect(JSON.stringify(await readLocks(ws))).not.toContain(secret);
     } finally {
-      delete process.env.UWRIGHT_TEST_SECRET;
+      delete process.env.TWRIGHT_TEST_SECRET;
     }
   });
 

@@ -33,5 +33,5 @@ Preconditions:
 
 - Use fake values in verification. Never print ADC tokens or production secrets into logs.
 - Declare the environment variable name, not its value, in Markdown.
-- Full browser traces may contain form contents even when Uwright redacts its own model prompts and locks.
+- Full browser traces may contain form contents even when Twright redacts its own model prompts and locks.
 - A click coordinate alone is not a safe semantic recording.

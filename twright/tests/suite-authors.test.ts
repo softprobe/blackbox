@@ -8,7 +8,7 @@ import { cliAuthors } from '../src/suite-authors.js';
 import { loadWorkspace } from '../src/workspace.js';
 import { approveFixture } from './approved-fixture.js';
 
-const flow = 'uwright/flows/orders.flow.md';
+const flow = 'twright/flows/orders.flow.md';
 const content = '---\nname: Orders\n---\n## Steps\n1. Open orders.\n## Expected Outcome\n- Payment complete.\n';
 let root: string;
 const file = (name: string) => path.join(root, name);
@@ -17,13 +17,13 @@ function input(driver: 'playwright' | 'maestro' | 'e2e'): Parameters<SuiteAuthor
   return { root, flow, content, driver, contract: driverContract(driver), items: [], log: vi.fn(), action: vi.fn() };
 }
 beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), 'uwright-cli-test-'));
-  await mkdir(file('uwright/flows'), { recursive: true });
+  root = await mkdtemp(path.join(tmpdir(), 'twright-cli-test-'));
+  await mkdir(file('twright/flows'), { recursive: true });
   await mkdir(file('bin'));
-  await writeFile(file('uwright/config.yaml'), 'target:\n  baseUrl: https://example.test\n');
+  await writeFile(file('twright/config.yaml'), 'target:\n  baseUrl: https://example.test\n');
   await writeFile(file(flow), content);
   await approveFixture(root, flow, content);
-  await writeFile(file('uwright/flows/CONTEXT.md'), 'The payment status appears in the heading.');
+  await writeFile(file('twright/flows/CONTEXT.md'), 'The payment status appears in the heading.');
   vi.stubEnv('PATH', file('bin'));
   vi.stubEnv('PRIVATE_DATA', 'private-test-value');
 });
@@ -92,7 +92,7 @@ it('fails explicitly on unsupported, missing, unsuccessful or malformed clients'
   await expect(generate()).rejects.toThrow('invalid JSON');
   await install('codex', 'console.log(JSON.stringify({passed:true}))');
   await expect(generate()).rejects.toThrow('invalid draft');
-  expect((await readdir(root)).sort()).toEqual(['bin', 'uwright']);
+  expect((await readdir(root)).sort()).toEqual(['bin', 'twright']);
 }, 30000);
 
 it('distinguishes missing app information and rejects an out-of-order binding without publishing', async () => {
@@ -114,7 +114,7 @@ it('distinguishes missing app information and rejects an out-of-order binding wi
   };
   await expect(reply('Missing screen description')).rejects.toThrow('Missing screen description');
   await expect(reply('')).rejects.toThrow('Keep Markdown order.');
-  expect((await readdir(root)).sort()).toEqual(['bin', 'uwright']);
+  expect((await readdir(root)).sort()).toEqual(['bin', 'twright']);
 }, 30000);
 
 it('stops rejected provider attempts immediately and never falls back to Codex', async () => {
@@ -129,7 +129,7 @@ it('stops rejected provider attempts immediately and never falls back to Codex',
   await expect(clients['Claude Code']!(input('playwright'))).rejects.toThrow(
     /^Claude Code provider denied access \(HTTP 403\)\. Check sign-in and model permissions\.$/,
   );
-  expect((await readdir(root)).sort()).toEqual(['bin', 'uwright']);
+  expect((await readdir(root)).sort()).toEqual(['bin', 'twright']);
 });
 
 it('proposes exact browser evidence without executing code or approving checks', async () => {
@@ -167,5 +167,5 @@ it('proposes exact browser evidence without executing code or approving checks',
   }
   await install('codex', "console.log(JSON.stringify({checks:[],problem:'Needs payment records'}))");
   await expect(clients.Codex!.propose!(spec)).rejects.toThrow('Needs payment records');
-  expect((await readdir(root)).sort()).toEqual(['bin', 'uwright']);
+  expect((await readdir(root)).sort()).toEqual(['bin', 'twright']);
 });

@@ -13,11 +13,11 @@ afterEach(async () => {
 });
 
 async function workspace() {
-  const root = await mkdtemp(path.join(tmpdir(), 'uwright-locks-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'twright-locks-'));
   dirs.push(root);
   await mkdir(path.join(root, 'flows', 'nested'), { recursive: true });
   await writeFile(
-    path.join(root, 'uwright.config.yaml'),
+    path.join(root, 'twright.config.yaml'),
     'version: "2"\ntarget:\n  baseUrl: https://example.test\nexecution:\n  runtime: legacy\n',
   );
   for (const name of ['one', 'two'])
@@ -45,7 +45,7 @@ describe('repository locks', () => {
     const ws = await workspace();
     const updates = new Map(ws.flows.map((doc, i) => [doc, makeLock(ws, i)]));
     await commitLocks(ws, updates, {});
-    const file = path.join(ws.root, '.uwright/lock/nested/one.flow.lock.json');
+    const file = path.join(ws.root, '.twright/lock/nested/one.flow.lock.json');
     const before = await readFile(file, 'utf8');
     expect(JSON.parse(before).source).toBe('flows/nested/one.flow.md');
     expect(before).not.toContain(ws.root);
@@ -57,7 +57,7 @@ describe('repository locks', () => {
   it('fails closed and recovers an interrupted multi-file publication', async () => {
     const ws = await workspace();
     await commitLocks(ws, new Map(ws.flows.map((doc, i) => [doc, makeLock(ws, i)])), {});
-    const base = path.join(ws.root, '.uwright/lock');
+    const base = path.join(ws.root, '.twright/lock');
     const entries = [];
     for (const name of ['nested/one.flow.lock.json', 'nested/two.flow.lock.json']) {
       const before = await readFile(path.join(base, name), 'utf8');
@@ -76,7 +76,7 @@ describe('repository locks', () => {
     const ws = await workspace();
     const doc = ws.flows[0]!;
     await commitLocks(ws, new Map([[doc, makeLock(ws, 0)]]), {});
-    const base = path.join(ws.root, '.uwright/lock');
+    const base = path.join(ws.root, '.twright/lock');
     const file = path.join(base, 'nested/one.flow.lock.json');
     const before = await readFile(file, 'utf8');
     const after = JSON.stringify({ ...JSON.parse(before), steps: [] }, null, 2) + '\n';
@@ -104,7 +104,7 @@ describe('repository locks', () => {
     const git = (...args: string[]) => execFileSync('git', args, { cwd: ws.root, stdio: 'ignore' });
     git('init');
     git('add', '.');
-    git('-c', 'user.name=Uwright Test', '-c', 'user.email=test@example.test', 'commit', '-m', 'fixture');
+    git('-c', 'user.name=Twright Test', '-c', 'user.email=test@example.test', 'commit', '-m', 'fixture');
     const { diffLocks } = await import('../src/diff.js');
     expect(await diffLocks(ws)).toEqual([]);
     const current = await readLocks(ws);

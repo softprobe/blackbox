@@ -12,7 +12,7 @@ import {
 } from '../src/index.js';
 import { approveFixture } from './approved-fixture.js';
 
-const flow = 'uwright/flows/pump.flow.md';
+const flow = 'twright/flows/pump.flow.md';
 const content = '---\nname: Pump\n---\n## Steps\n1. Start the pump.\n## Expected Outcome\n- Status is On.\n';
 const device = 'sim-1955';
 const injection = `import type { Context } from '@test/pump';
@@ -33,10 +33,10 @@ const draft = (items: { id: string }[], label = 'Start') => ({
 let root: string;
 // CLI test double. The record shape mirrors Maestro's native commands.json.
 beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), 'uwright-maestro-'));
-  await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
+  root = await mkdtemp(path.join(tmpdir(), 'twright-maestro-'));
+  await mkdir(path.join(root, 'twright/flows'), { recursive: true });
   await writeFile(path.join(root, flow), content);
-  await writeFile(path.join(root, 'uwright/config.yaml'), 'target: {baseUrl: https://example.test}');
+  await writeFile(path.join(root, 'twright/config.yaml'), 'target: {baseUrl: https://example.test}');
   await approveFixture(root, flow, content);
   await writeFile(
     path.join(root, 'maestro'),

@@ -4,7 +4,15 @@ import matter from 'gray-matter';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import { parse as parseYaml } from 'yaml';
-import { configSchema, type Document, FlowError, frontmatterSchema, type Item, type Workspace } from './model.js';
+import {
+  configSchema,
+  type Document,
+  FlowError,
+  frontmatterSchema,
+  type Item,
+  projectDirs,
+  type Workspace,
+} from './model.js';
 import { validateOutcomes } from './outcomes.js';
 
 async function files(dir: string): Promise<string[]> {
@@ -92,38 +100,49 @@ export function validateDocument(d: Document) {
   return d.frontmatter.name;
 }
 
-export async function loadWorkspace(root = process.cwd()): Promise<Workspace> {
-  const legacyPath = path.join(root, 'uwright.config.yaml');
-  const newPath = path.join(root, 'uwright', 'config.yaml');
-  async function readConfig(file: string): Promise<string | undefined> {
-    try {
-      return await readFile(file, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-      throw error;
+// Paths are part of lock fingerprints and approved reviews. Keep existing projects in place.
+export async function workspaceConfig(root: string) {
+  let found: { projectDir: Workspace['projectDir']; file: string; nested: boolean; source: string } | undefined;
+  for (const projectDir of projectDirs) {
+    for (const nested of [true, false]) {
+      const file = projectDir + (nested ? '/config.yaml' : '.config.yaml');
+      try {
+        const source = await readFile(path.join(root, file), 'utf8');
+        if (found)
+          throw new FlowError(
+            'CONFIG_ERROR',
+            `Both ${found.file} and ${file} exist. Keep one workspace configuration.`,
+          );
+        found = { projectDir, file, nested, source };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
     }
   }
-  const [legacy, current] = await Promise.all([readConfig(legacyPath), readConfig(newPath)]);
-  if (legacy !== undefined && current !== undefined)
-    throw new FlowError(
-      'CONFIG_ERROR',
-      'Both uwright.config.yaml and uwright/config.yaml exist; remove the ambiguity.',
-    );
-  if (legacy === undefined && current === undefined)
-    throw new FlowError('CONFIG_ERROR', 'Cannot find uwright/config.yaml or uwright.config.yaml; run uwright init.');
+  return found;
+}
+
+export async function loadWorkspace(root = process.cwd()): Promise<Workspace> {
+  const config = await workspaceConfig(root);
+  if (!config)
+    throw new FlowError('CONFIG_ERROR', 'Cannot find twright/config.yaml or twright.config.yaml. Run twright init.');
+  const { projectDir, nested, source } = config;
   let raw: unknown;
   try {
-    raw = parseYaml(current ?? legacy ?? '');
+    raw = parseYaml(source);
   } catch (error) {
     throw new FlowError('CONFIG_ERROR', `Cannot parse configuration: ${String(error)}`);
   }
   const parsed = configSchema.safeParse(raw);
   if (!parsed.success) throw new FlowError('CONFIG_ERROR', parsed.error.message);
-  if (current !== undefined) {
-    const configured = raw && typeof raw === 'object' ? raw : {};
-    if (!('flowsDir' in configured)) parsed.data.flowsDir = './uwright/flows';
-    if (!('lockDir' in configured)) parsed.data.lockDir = './uwright/locks';
-    if (!('artifactsDir' in configured)) parsed.data.artifactsDir = './uwright/local/artifacts';
+  const configured = raw && typeof raw === 'object' ? raw : {};
+  if (nested) {
+    if (!('flowsDir' in configured)) parsed.data.flowsDir = `./${projectDir}/flows`;
+    if (!('lockDir' in configured)) parsed.data.lockDir = `./${projectDir}/locks`;
+    if (!('artifactsDir' in configured)) parsed.data.artifactsDir = `./${projectDir}/local/artifacts`;
+  } else if (projectDir === 'uwright') {
+    if (!('lockDir' in configured)) parsed.data.lockDir = './.uwright/lock';
+    if (!('artifactsDir' in configured)) parsed.data.artifactsDir = './.uwright/artifacts';
   }
   const dir = path.resolve(root, parsed.data.flowsDir);
   try {
@@ -150,7 +169,7 @@ export async function loadWorkspace(root = process.cwd()): Promise<Workspace> {
       names.add(name);
     }
   }
-  return { root, config: parsed.data, flows, skills, contexts };
+  return { root, projectDir, config: parsed.data, flows, skills, contexts };
 }
 
 export function contextsFor(ws: Workspace, doc: Document): Document[] {

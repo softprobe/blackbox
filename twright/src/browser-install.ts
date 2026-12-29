@@ -18,10 +18,10 @@ export async function ensureBrowserInstalled(browser: BrowserName) {
     await access(executablePath);
     return;
   } catch {
-    // Install the configured browser on demand so `npx uwright` works in a fresh project.
+    // Install the configured browser on demand so `npx twright` works in a fresh project.
   }
 
-  process.stderr.write(`Downloading ${browser} for Uwright's first run...\n`);
+  process.stderr.write(`Downloading ${browser} for Twright's first run...\n`);
   const playwrightCli = path.join(path.dirname(require.resolve('playwright')), 'cli.js');
   await execFileAsync(process.execPath, [playwrightCli, 'install', browser], { maxBuffer: 10 * 1024 * 1024 });
   await access(executablePath);

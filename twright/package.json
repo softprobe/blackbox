@@ -1,12 +1,12 @@
 {
-  "name": "uwright",
+  "name": "twright",
   "version": "0.1.4",
   "description": "Markdown-first UI end-to-end testing",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "uwright": "dist/cli.js"
+    "twright": "dist/cli.js"
   },
   "files": [
     "dist",
@@ -59,11 +59,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/softprobe/uwright.git"
+    "url": "git+https://github.com/softprobe/blackbox.git",
+    "directory": "twright"
   },
-  "homepage": "https://github.com/softprobe/uwright#readme",
+  "homepage": "https://github.com/softprobe/blackbox/tree/main/twright#readme",
   "bugs": {
-    "url": "https://github.com/softprobe/uwright/issues"
+    "url": "https://github.com/softprobe/blackbox/issues"
   },
   "publishConfig": {
     "access": "public"

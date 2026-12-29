@@ -6,8 +6,8 @@ import { createSuiteAuthor, type SuiteWatchOptions, watchSuite } from '../src/in
 import type { SuiteSession } from '../src/suite-watch.js';
 
 const markdown = '---\nname: Booking\n---\n## Steps\n1. Book a flight.\n## Expected Outcome\n- Confirmed.\n';
-const first = 'uwright/flows/orders/booking.flow.md';
-const second = 'uwright/flows/orders/booking-copy.flow.md';
+const first = 'twright/flows/orders/booking.flow.md';
+const second = 'twright/flows/orders/booking-copy.flow.md';
 type State = { suite: SuiteSession['state']; status: string; ready: boolean; logs: string[] };
 
 async function snapshot(url: string): Promise<State> {
@@ -27,9 +27,9 @@ async function snapshot(url: string): Promise<State> {
 }
 
 async function open(options: SuiteWatchOptions = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), 'uwright-suites-'));
-  await mkdir(path.join(root, 'uwright/flows/orders'), { recursive: true });
-  await writeFile(path.join(root, 'uwright/config.yaml'), 'target:\n  baseUrl: https://example.test\n');
+  const root = await mkdtemp(path.join(tmpdir(), 'twright-suites-'));
+  await mkdir(path.join(root, 'twright/flows/orders'), { recursive: true });
+  await writeFile(path.join(root, 'twright/config.yaml'), 'target:\n  baseUrl: https://example.test\n');
   const session = await watchSuite({ ...options, root });
   const { url } = session;
   onTestFinished(async () => {
@@ -73,11 +73,11 @@ it('creates and forks nested cases without clobbering files, accepting cross-ori
   await send('run', { flows: [first, first] }, 409);
   await send('run', { flows: ['../outside'] }, 409);
   await send('start', {}, 409);
-  await send('create', { flow: 'uwright/flows/../outside.flow.md', content: markdown }, 409);
+  await send('create', { flow: 'twright/flows/../outside.flow.md', content: markdown }, 409);
   expect(await readFile(path.join(root, first), 'utf8')).toBe(markdown + '\n');
   expect(await readFile(path.join(root, second), 'utf8')).toBe(markdown);
-  await session.createCase('uwright/flows/new.flow.md', markdown);
-  await writeFile(path.join(root, 'uwright/flows/external.flow.md'), markdown);
+  await session.createCase('twright/flows/new.flow.md', markdown);
+  await writeFile(path.join(root, 'twright/flows/external.flow.md'), markdown);
   await session.refresh();
   expect((await state()).suite.cases).toHaveLength(4);
 });
@@ -188,16 +188,16 @@ it('checks the selected context and target before sharing a spec or publishing a
     authors: {
       trusted: async (input) => {
         calls++;
-        await writeFile(path.join(input.root, 'uwright/flows/CONTEXT.md'), 'Edited during generation.');
+        await writeFile(path.join(input.root, 'twright/flows/CONTEXT.md'), 'Edited during generation.');
         return make(input);
       },
     },
   });
   await session.createCase(first, guarded);
-  await writeFile(path.join(root, 'uwright/flows/CONTEXT.md'), 'New instructions.');
+  await writeFile(path.join(root, 'twright/flows/CONTEXT.md'), 'New instructions.');
   expect(await send('generate', { flow: first }, 409)).toContain('changed');
   await session.refresh();
-  await writeFile(path.join(root, 'uwright/config.yaml'), 'target: {baseUrl: https://other.example}');
+  await writeFile(path.join(root, 'twright/config.yaml'), 'target: {baseUrl: https://other.example}');
   expect(await send('generate', { flow: first }, 409)).toContain('changed');
   expect(calls).toBe(0);
   await session.refresh();
@@ -228,7 +228,7 @@ it.each([
   await send('configure', { driver: 'playwright', author: 'B' });
   expect((await state()).suite.run?.status).toBe('passed');
 
-  if (change === 'added') await writeFile(path.join(root, 'uwright/flows/new.flow.md'), guarded);
+  if (change === 'added') await writeFile(path.join(root, 'twright/flows/new.flow.md'), guarded);
   else if (change === 'removed') await rm(path.join(root, first));
   else await writeFile(path.join(root, first), guarded + '\n');
   await send('select', { flow: second });

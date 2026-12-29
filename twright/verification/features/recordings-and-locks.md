@@ -1,6 +1,6 @@
 # Recordings and locks
 
-Uwright stores accepted browser actions and bindings in reviewable lock files so a flow can replay them and report when its source or UI has changed.
+Twright stores accepted browser actions and bindings in reviewable lock files so a flow can replay them and report when its source or UI has changed.
 
 ## Sub-features
 
@@ -13,11 +13,11 @@ Uwright stores accepted browser actions and bindings in reviewable lock files so
 
 ## How to get to it (user POV)
 
-- Run `npx uwright run --mode record` to create or refresh a recording.
-- Run `npx uwright run --mode strict` to replay it.
-- Run `npx uwright lock status` and `npx uwright lock diff` to inspect it.
-- Run `npx uwright lock recover` if publication recovery is required.
-- Run `npx uwright lock migrate` to migrate legacy locks.
+- Run `npx twright run --mode record` to create or refresh a recording.
+- Run `npx twright run --mode strict` to replay it.
+- Run `npx twright lock status` and `npx twright lock diff` to inspect it.
+- Run `npx twright lock recover` if publication recovery is required.
+- Run `npx twright lock migrate` to migrate legacy locks.
 
 ## Driving it with Vitest and the CLI
 

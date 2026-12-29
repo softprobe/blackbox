@@ -11,9 +11,9 @@ import { promisify } from 'node:util';
 
 // Run with "maestro" to include the locally installed Maestro web CLI.
 const drivers = process.argv[2] === 'maestro' ? ['maestro'] : ['playwright', 'e2e'];
-const root = await mkdtemp(path.join(tmpdir(), 'uwright-native-'));
+const root = await mkdtemp(path.join(tmpdir(), 'twright-native-'));
 const cli = path.resolve('dist/cli.js');
-const flow = 'uwright/flows/status.flow.md';
+const flow = 'twright/flows/status.flow.md';
 let healthy = true;
 const server = createServer((_request, response) => {
   response.setHeader('content-type', 'text/html');
@@ -34,8 +34,8 @@ try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const url = 'http://127.0.0.1:' + server.address().port;
-  await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
-  await write('uwright/config.yaml', 'target: { baseUrl: ' + url + ' }');
+  await mkdir(path.join(root, 'twright/flows'), { recursive: true });
+  await write('twright/config.yaml', 'target: { baseUrl: ' + url + ' }');
   await write(flow, '---\nname: Status\n---\n## Steps\n1. Inspect the status.\n## Expected Outcome\n- The heading shows Ready.');
   await approveOutcomes(await loadWorkspace(root),flow,outcomeRevision(flow,['The heading shows Ready.']));
   await write('status.yaml', `url: ${url}\n---\n- launchApp\n- tapOn: Inspect\n- assertVisible: Ready\n`);
@@ -116,7 +116,7 @@ try {
     }
   }
   if (drivers.includes('playwright')) {
-    const cleanupFlow = 'uwright/flows/cleanup.flow.md';
+    const cleanupFlow = 'twright/flows/cleanup.flow.md';
     await write(cleanupFlow, '---\nname: Cleanup\nsecrets: [TEST_AGENT_TOKEN]\n---\n## Steps\n1. Run tool.\n## Expected Outcome\n- Result.\n## Teardown\n- Release.');
   await approveOutcomes(await loadWorkspace(root),cleanupFlow,outcomeRevision(cleanupFlow,['Result.']));
     process.env.TEST_AGENT_TOKEN = 'private-credential';
@@ -142,7 +142,7 @@ try {
     assert.ok(!saved.includes(process.env.TEST_AGENT_TOKEN));
     assert.ok(saved.includes('[REDACTED:TEST_AGENT_TOKEN]'));
   }
-  await write('uwright/flows/CONTEXT.md', 'Only check the status page.');
+  await write('twright/flows/CONTEXT.md', 'Only check the status page.');
   for (const plan of plans) assert.match(await command(3, 'run', plan), /STALE_PLAN/);
 } finally {
   server.close();

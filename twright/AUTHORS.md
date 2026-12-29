@@ -3,7 +3,7 @@
 Start from a trusted project. Install and sign in to the local coding agents you want to use. Pass each agent explicitly.
 
 ~~~sh
-npx uwright watch --driver playwright --author codex --author claude
+npx twright watch --driver playwright --author codex --author claude
 ~~~
 
 Pick a saved case and a driver, then select Codex or Claude Code. For plain Markdown with visible web outcomes, choose **Propose checks** in Test plan. Inspect the exact visible text, selector and timing. If the proposed checks match the intent, choose **Approve checks**, then **Generate**. A proposal cannot approve itself. Changes to the case require a new review.
@@ -12,7 +12,7 @@ For server state, injections or other outcomes requiring trusted observations, a
 
 The same agents can author Playwright, e2e and Maestro. Selecting another agent leaves existing implementations available. Selecting a different driver opens that driver's plan. The built-in compiler remains independent.
 
-Review the plan, generated source and any injection module before pressing Run. Execution uses your account permissions. A failed generation leaves the previous plan in place. Missing sign-in, unavailable clients and generation errors surface in Watch. Uwright never retries with another provider. You can always run a reviewed plan without an agent.
+Review the plan, generated source and any injection module before pressing Run. Execution uses your account permissions. A failed generation leaves the previous plan in place. Missing sign-in, unavailable clients and generation errors surface in Watch. Twright never retries with another provider. You can always run a reviewed plan without an agent.
 
 ## Data and permissions
 

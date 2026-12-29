@@ -34,7 +34,7 @@ const outcomes: Record<RunOutcome['cause'], RunOutcome> = {
   compilation: {
     verdict: 'inconclusive',
     cause: 'compilation',
-    summary: 'Uwright could not compile the test instructions.',
+    summary: 'Twright could not compile the test instructions.',
     guidance: 'The requested checks were not completed. Review the compiler diagnostics and retry.',
   },
   check: {
@@ -46,7 +46,7 @@ const outcomes: Record<RunOutcome['cause'], RunOutcome> = {
   execution: {
     verdict: 'inconclusive',
     cause: 'execution',
-    summary: 'Uwright could not complete the test.',
+    summary: 'Twright could not complete the test.',
     guidance: 'Review the failed step and diagnostics; the app result is unknown.',
   },
   value_mismatch: {
@@ -58,7 +58,7 @@ const outcomes: Record<RunOutcome['cause'], RunOutcome> = {
   cleanup: {
     verdict: 'inconclusive',
     cause: 'cleanup',
-    summary: 'The checks completed, but Uwright could not finish the run.',
+    summary: 'The checks completed, but Twright could not finish the run.',
     guidance: 'Review the run diagnostics and retry.',
   },
 };

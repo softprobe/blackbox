@@ -30,7 +30,7 @@ export function outcomeRevision(flow: string, outcomes: string[], sourceHash?: s
 
 export function reviewFile(ws: Workspace, flow: string, proposal = false) {
   const name = relative(path.resolve(ws.root, ws.config.flowsDir), path.resolve(ws.root, flow));
-  return (proposal ? 'uwright/proposals/' : 'uwright/reviews/') + name.replace(/\.flow\.md$/, '.json');
+  return ws.projectDir + (proposal ? '/proposals/' : '/reviews/') + name.replace(/\.flow\.md$/, '.json');
 }
 
 function current(ws: Workspace, name: string) {
@@ -145,7 +145,7 @@ export async function requireOutcomeReview(ws: Workspace, flow: string, generate
   if (review.changed || (generate && review.required))
     throw new FlowError(
       'OUTCOME_REVIEW_REQUIRED',
-      review.reason + ' Review the goals in Watch or use uwright review ' + review.flow + ' before proceeding.',
+      review.reason + ' Review the goals in Watch or use twright review ' + review.flow + ' before proceeding.',
     );
   return review;
 }

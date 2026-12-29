@@ -7,15 +7,15 @@ import { createSuiteAuthor, watchAgentPlan, watchSuite } from '../src/index.js';
 import { reviewOutcomes } from '../src/outcome-review.js';
 import { loadWorkspace } from '../src/workspace.js';
 
-const flow = 'uwright/flows/receipt.flow.md';
+const flow = 'twright/flows/receipt.flow.md';
 const source =
   '---\nname: Payment\n---\n## Steps\n1. Pay.\n## Expected Outcome\n- Receipt visible. `{"visible":"Approved","selector":"h1"}`\n';
 
 async function workspace() {
-  const root = await mkdtemp(path.join(tmpdir(), 'uwright-outcome-watch-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'twright-outcome-watch-'));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
-  await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
-  await writeFile(path.join(root, 'uwright/config.yaml'), 'target: {baseUrl: https://example.test}');
+  await mkdir(path.join(root, 'twright/flows'), { recursive: true });
+  await writeFile(path.join(root, 'twright/config.yaml'), 'target: {baseUrl: https://example.test}');
   await writeFile(path.join(root, flow), source);
   return root;
 }

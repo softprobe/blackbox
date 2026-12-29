@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { type AgentGenerator, createAgentPlanner, watchAgentPlan } from '../src/index.js';
 import { approveFixture } from './approved-fixture.js';
 
-const flow = 'uwright/flows/theme.flow.md';
+const flow = 'twright/flows/theme.flow.md';
 const content = `---
 name: Color scheme
 secrets: [THEME_SECRET]
@@ -43,13 +43,13 @@ export async function inspect({page}) {
 let root: string;
 const write = (file: string, value: string) => writeFile(path.join(root, file), value);
 beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), 'uwright-author-'));
+  root = await mkdtemp(path.join(tmpdir(), 'twright-author-'));
   vi.stubEnv('THEME_SECRET', 'secret-for-theme-only');
-  await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
+  await mkdir(path.join(root, 'twright/flows'), { recursive: true });
   await write(flow, content);
-  await write('uwright/config.yaml', 'target: {baseUrl: https://example.test}');
+  await write('twright/config.yaml', 'target: {baseUrl: https://example.test}');
   await approveFixture(root, flow, content);
-  await write('uwright/flows/CONTEXT.md', context);
+  await write('twright/flows/CONTEXT.md', context);
   await write(
     'settings.mjs',
     `
@@ -66,7 +66,7 @@ afterEach(async () => {
 
 it('generates from the current spec, then runs the reviewed module and local import on Start', async () => {
   const generate: AgentGenerator = ({ spec }) => {
-    expect(spec.contexts).toEqual([{ path: 'uwright/flows/CONTEXT.md', source: context }]);
+    expect(spec.contexts).toEqual([{ path: 'twright/flows/CONTEXT.md', source: context }]);
     expect(spec.items.map((item) => item.text)).toContain('Enable dark mode.');
     return {
       driver: 'playwright',
@@ -94,7 +94,7 @@ it('generates from the current spec, then runs the reviewed module and local imp
     };
     const first = await save();
     const plan = await save();
-    expect(plan.module).toMatch(/^uwright-[a-f0-9-]+\.mjs$/);
+    expect(plan.module).toMatch(/^twright-[a-f0-9-]+\.mjs$/);
     expect(plan.module).not.toBe(first.module);
     expect(await readFile(path.join(root, plan.module), 'utf8')).toBe(source);
     expect(await readdir(root)).not.toContain('loaded');
@@ -138,13 +138,13 @@ it('rejects incomplete, reordered, secret-bearing or stale drafts without leavin
   ).rejects.toThrow('declared secret');
   await expect(
     attempt(async ({ spec }) => {
-      await write('uwright/flows/CONTEXT.md', 'Changed while generating');
+      await write('twright/flows/CONTEXT.md', 'Changed while generating');
       return { ...draft, bindings: bindings(spec.items) };
     }),
   ).rejects.toThrow('dependencies changed');
-  await write('uwright/flows/CONTEXT.md', 'secret-for-theme-only');
+  await write('twright/flows/CONTEXT.md', 'secret-for-theme-only');
   const generate = vi.fn();
   await expect(attempt(generate)).rejects.toThrow('project context');
   expect(generate).not.toHaveBeenCalled();
-  expect((await readdir(root)).sort()).toEqual(['settings.mjs', 'uwright']);
+  expect((await readdir(root)).sort()).toEqual(['settings.mjs', 'twright']);
 });

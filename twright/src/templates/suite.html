@@ -507,7 +507,7 @@
           $("#case-problem").textContent = "The Markdown changed. Propose new checks for this draft before generating.";
           $("#status").textContent = "Checks outdated";
         }
-        $("#edit-hint").textContent = native ? "Uwright uses the built-in compiler and locks when you run this case." :
+        $("#edit-hint").textContent = native ? "Twright uses the built-in compiler and locks when you run this case." :
           "Saving updates the file. Review the implementation before running.";
       } else $("#case-problem").textContent = "";
       if (revealFailure && revealFailure === state.selected) {

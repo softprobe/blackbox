@@ -9,7 +9,7 @@ import { driverContract, runSuite, suitePlan } from './suite.js';
 import { ensureParent } from './suite-files.js';
 import { loadWorkspace } from './workspace.js';
 
-export const agentHelp = `uwright agent <command>
+export const agentHelp = `twright agent <command>
   drivers
   spec <flow>
   propose <flow> --proof <proof.json>

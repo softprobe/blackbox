@@ -74,12 +74,12 @@ function packageVersion(entry: string, name: string): string {
   }
 }
 
-function engineIdentity() {
+function engineIdentity(ws: Workspace) {
   return {
     core: packageVersion('@e2e-dev/core/agent', '@e2e-dev/core'),
     web: packageVersion('@e2e-dev/web/engine', '@e2e-dev/web'),
     playwright: packageVersion('playwright', 'playwright'),
-    protocol: 'uwright-e2e-v6',
+    protocol: ws.projectDir + '-e2e-v6',
   };
 }
 const actionSchema = z
@@ -152,7 +152,7 @@ export function newE2EPlan(ws: Workspace, flow: Document): E2EPlan {
   }
   dependencies.sort((a, b) => compare(a.source, b.source));
   const config = { target: ws.config.target, execution: ws.config.execution, ai: ws.config.ai };
-  const engine = engineIdentity(),
+  const engine = engineIdentity(ws),
     policy = { ...defaultPolicy };
   return {
     version: 1,
@@ -234,7 +234,7 @@ async function assertNoTransaction(directory: string) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw error;
   }
-  throw new FlowError('LOCK_RECOVERY_REQUIRED', `Interrupted lock update in ${directory}; run uwright lock recover`);
+  throw new FlowError('LOCK_RECOVERY_REQUIRED', `Interrupted lock update in ${directory}; run twright lock recover`);
 }
 
 async function applyJournal(directory: string, journal: Journal) {

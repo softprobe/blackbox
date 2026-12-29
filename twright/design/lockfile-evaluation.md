@@ -2,7 +2,7 @@
 
 ## Strict replay and healing update
 
-On 2026-11-30, a serial `uwright run --mode strict` passed all four flows using the published locks. The reports show zero navigation model calls for every action. Strict mode also forbids compilation and model-selected navigation; assertions and no-action state checks are evaluated afresh with a model.
+On 2026-11-30, a serial `twright run --mode strict` passed all four flows using the published locks. The reports show zero navigation model calls for every action. Strict mode also forbids compilation and model-selected navigation; assertions and no-action state checks are evaluated afresh with a model.
 
 | Flow | Result | Run ID |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ The session-details recording may select a previously recorded session rather th
 
 ## Earlier exploratory runs
 
-Evaluated on 2026-11-30 against the staging Explorer application with four Markdown flows. Each flow first passed while compiling its plan. The table records a subsequent successful run using the published plan, after the POC's stale-recording isolation change. Compiler calls are calls to Uwright's binding compiler, not all model calls. Checks are model-assisted checks, not a count of judge model calls.
+Evaluated on 2026-11-30 against the staging Explorer application with four Markdown flows. Each flow first passed while compiling its plan. The table records a subsequent successful run using the published plan, after the POC's stale-recording isolation change. Compiler calls are calls to Twright's binding compiler, not all model calls. Checks are model-assisted checks, not a count of judge model calls.
 
 | Flow | Result | Compiler calls | Navigation model calls | Checks | Run ID |
 | --- | --- | ---: | ---: | ---: | --- |
@@ -30,7 +30,7 @@ Evaluated on 2026-11-30 against the staging Explorer application with four Markd
 | Empty TraceQL result | Pass | 0 | 7 | 5 | `0eace6b6-3eef-4bd8-a361-31cbd54dfddb` |
 | Trace filters | Pass | 0 | 3 | 6 | `f3253ac3-44b1-4239-8a53-78c5f6249a68` |
 
-Reports and full Playwright traces for these runs are in the Explorer workspace under `.uwright/artifacts/runs/<run-id>/` and `.uwright/artifacts/traces/<run-id>.zip`. These local files may contain credentials and application data.
+Reports and full Playwright traces for these runs are in the Explorer workspace under `.twright/artifacts/runs/<run-id>/` and `.twright/artifacts/traces/<run-id>.zip`. These local files may contain credentials and application data.
 
 The Trace filters flow also passed from a separate temporary workspace containing copies of the Markdown, configuration and published locks. It used zero compiler calls and three navigation model calls. This demonstrates one copied-workspace replay, not all four in a fresh Git clone.
 

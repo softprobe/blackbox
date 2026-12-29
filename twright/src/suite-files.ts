@@ -38,7 +38,7 @@ export function selectCases(ws: Workspace, scope?: string) {
 }
 
 export function suitePlan(ws: Workspace, flow: string, driver: AgentPlan['driver']) {
-  return 'uwright/plans/' + caseStem(ws, flow) + '/' + driverSchema.parse(driver) + '.plan.json';
+  return ws.projectDir + '/plans/' + caseStem(ws, flow) + '/' + driverSchema.parse(driver) + '.plan.json';
 }
 
 // Create one directory at a time. Recursive mkdir would follow a symlink before

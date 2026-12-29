@@ -27,8 +27,8 @@ const aiConfigSchema = z
 export const configSchema = z.object({
   version: z.coerce.string().default('2'),
   flowsDir: z.string().default('./flows'),
-  lockDir: z.string().default('./.uwright/lock'),
-  artifactsDir: z.string().default('./.uwright/artifacts'),
+  lockDir: z.string().default('./.twright/lock'),
+  artifactsDir: z.string().default('./.twright/artifacts'),
   target: z.object({
     platform: z.literal('web').default('web'),
     baseUrl: z.string().url(),
@@ -79,7 +79,15 @@ export type RunArtifacts = {
   traceFile?: string;
   stats?: { modelCalls?: number; compilerCalls?: number; navigationModelCalls?: number; judgments?: number };
 };
-export type Workspace = { root: string; config: Config; flows: Document[]; skills: Document[]; contexts: Document[] };
+export const projectDirs = ['twright', 'uwright'] as const;
+export type Workspace = {
+  projectDir: (typeof projectDirs)[number];
+  root: string;
+  config: Config;
+  flows: Document[];
+  skills: Document[];
+  contexts: Document[];
+};
 export class FlowError extends Error {
   artifacts?: RunArtifacts;
   constructor(

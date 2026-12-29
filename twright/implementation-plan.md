@@ -1,6 +1,6 @@
-# Uwright implementation plan
+# Twright implementation plan
 
-This plan proposes the work needed to make Uwright's test intent and actual UI inspectable, preserve accepted actions and assertion bindings, and heal recordings when the application changes. The experimental e2e adapter is not yet the target implementation. It uses a local cache, runs model judgments for checks, and does not produce reviewable e2e locks or a source-aligned viewer.
+This plan proposes the work needed to make Twright's test intent and actual UI inspectable, preserve accepted actions and assertion bindings, and heal recordings when the application changes. The experimental e2e adapter is not yet the target implementation. It uses a local cache, runs model judgments for checks, and does not produce reviewable e2e locks or a source-aligned viewer.
 
 P0 is to make the Explorer tests work and let users inspect their runs. Keep e2e's local action cache and model-assisted checks for the proof of concept. Cost optimization, deterministic assertion compilation, and a shareable lock format are P1. Do not block the viewer on settling the lock format.
 
@@ -20,7 +20,7 @@ On November 30, 2026, the configured OpenAI account returned a valid structured 
 
 ## Stage 1. Prove the lock and runtime boundary
 
-- [ ] Compare the public `@e2e-dev/core` cache store with the requirements for source-aligned, reviewable action and assertion bindings. The installed `trace-1` cache stores digest-keyed action traces; it is not currently the complete Uwright lock. Test two options: a Uwright-owned lock with supported upstream trace payloads or references, and upstream entries with a Uwright review manifest. Do not use private imports.
+- [ ] Compare the public `@e2e-dev/core` cache store with the requirements for source-aligned, reviewable action and assertion bindings. The installed `trace-1` cache stores digest-keyed action traces; it is not currently the complete Twright lock. Test two options: a Twright-owned lock with supported upstream trace payloads or references, and upstream entries with a Twright review manifest. Do not use private imports.
 - [ ] Choose one authority for each recorded action. Prove how it is replayed, correlated to Markdown and skills, verified, updated, diffed, shared across checkouts, migrated across versions, and protected from secret leakage. Include source and context drift, platform and browser identity, dynamic values, and relative targets. If upstream entries cannot satisfy the contract through public APIs, retain the evidence and implement the smallest supported adapter.
 - [ ] Define the versioned lock's action bindings, assertion claims and executable bindings, source and dependency identity, and verification provenance. Treat a model-only assertion as a locked instruction that still receives a fresh judgment, not as a cached pass result. Define what changes invalidate which bindings without locking in an unverified upstream representation.
 - [ ] Exercise `gpt-6-luna` through the actual configured provider for structured output, tool use, navigation, and judgment. Record account or API limitations and compare against the current Explorer flows. Do not assume a model name in the SDK proves account access.

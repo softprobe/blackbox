@@ -8,7 +8,7 @@ import { Watch } from '../src/watch.js';
 
 describe('watch', () => {
   it('uses the Softprobe icon in the tab and brand mark', async () => {
-    const root = await mkdtemp(path.join(tmpdir(), 'uwright-watch-icon-'));
+    const root = await mkdtemp(path.join(tmpdir(), 'twright-watch-icon-'));
     const source = path.join(root, 'flow.md');
     await writeFile(source, 'Flow');
     const browser = await chromium.launch({ headless: true });
@@ -24,7 +24,7 @@ describe('watch', () => {
       const svg = decodeURIComponent(favicon!.slice('data:image/svg+xml,'.length));
       expect(svg).toContain('aria-label="Softprobe"');
       expect(svg).toContain('M30 13h40c9.326 0 17 7.674 17 17v40');
-      expect(await page.locator('.brand').textContent()).toContain('uwright');
+      expect(await page.locator('.brand').textContent()).toContain('twright');
       expect(svg).toBe((await readFile(new URL('../src/templates/favicon.svg', import.meta.url), 'utf8')).trim());
     } finally {
       await page.close();
@@ -35,7 +35,7 @@ describe('watch', () => {
   }, 30000);
 
   it('groups skill steps and actions under their authored step and shows status colors', async () => {
-    const root = await mkdtemp(path.join(tmpdir(), 'uwright-watch-group-'));
+    const root = await mkdtemp(path.join(tmpdir(), 'twright-watch-group-'));
     const source = path.join(root, 'flow.md');
     await writeFile(source, 'Flow');
     const browser = await chromium.launch({ headless: true });
@@ -86,7 +86,7 @@ describe('watch', () => {
   }, 30000);
 
   it('streams the page, pauses for manual input, and protects Markdown edits', async () => {
-    const root = await mkdtemp(path.join(tmpdir(), 'uwright-watch-'));
+    const root = await mkdtemp(path.join(tmpdir(), 'twright-watch-'));
     const source = path.join(root, 'flow.md');
     await writeFile(source, 'Original assertion');
     const browser = await chromium.launch({ headless: true });

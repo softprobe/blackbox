@@ -55,7 +55,7 @@ export class RunViewer {
       tracePath: this.tracePath,
     }).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
     const template = await readFile(new URL('./templates/run-viewer.html', import.meta.url), 'utf8');
-    const html = await withFavicon(template.replace('__UWRIGHT_REPORT_DATA_JSON__', data));
+    const html = await withFavicon(template.replace('__TWRIGHT_REPORT_DATA_JSON__', data));
     const temporary = path.join(this.directory, 'index.tmp');
     await writeFile(temporary, html);
     await rename(temporary, this.file);

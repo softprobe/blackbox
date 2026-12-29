@@ -68,7 +68,7 @@ export async function saveDraft(ws: Workspace, spec: Awaited<ReturnType<typeof r
   if (source !== redact(source) || (policy && policy !== redact(policy)))
     throw new FlowError('INVALID_BINDING', 'Remove declared secret values from the generated module.');
 
-  const name = 'uwright-' + randomUUID();
+  const name = 'twright-' + randomUUID();
   const module = name + (driver === 'maestro' ? '.yaml' : '.mjs');
   const out = name + '.plan.json';
   let injection: string | undefined;

@@ -1,4 +1,4 @@
-# Uwright execution locks: POC specification
+# Twright execution locks: POC specification
 
 ## Purpose and scope
 
@@ -6,13 +6,13 @@ Markdown and skills are the requirements. The execution lock records their compi
 
 ## Storage and identity
 
-For `flows/X.flow.md`, the POC stores `.uwright/lock/e2e/X.flow.md.recordings/plan.json` and upstream e2e JSON recording files in the same directory. Paths inside the plan are relative to the workspace. Temporary staging, traces, screenshots and run reports are local artifacts. Credentials are supplied through environment variables, never intentionally persisted.
+For `flows/X.flow.md`, the POC stores `.twright/lock/e2e/X.flow.md.recordings/plan.json` and upstream e2e JSON recording files in the same directory. Paths inside the plan are relative to the workspace. Temporary staging, traces, screenshots and run reports are local artifacts. Credentials are supplied through environment variables, never intentionally persisted.
 
 `plan.json` has version `1` and the following members:
 
 - `flow`: workspace-relative flow path.
 - `dependencies`: relative path and SHA-256 digest for the flow, skill catalog, contexts and files in applicable asset directories. Asset bytes are not copied into the plan.
-- `config`: effective target, execution and AI configuration. `policy` captures the initial path, action and check deadlines, visual-check setting and teardown policy. `engine` captures installed e2e core, web and Playwright versions and the Uwright protocol. The `fingerprint` hashes all of these and the dependency digests. A mismatch clears the staged plan and recordings for that run and requires recompilation; old published files remain until the new run passes.
+- `config`: effective target, execution and AI configuration. `policy` captures the initial path, action and check deadlines, visual-check setting and teardown policy. `engine` captures installed e2e core, web and Playwright versions and the Twright protocol. The `fingerprint` hashes all of these and the dependency digests. A mismatch clears the staged plan and recordings for that run and requires recompilation; old published files remain until the new run passes.
 - `documents`: source-aligned Markdown sections, with item text and line number, including setup, steps, teardown, expected outcomes and skill postconditions.
 - `bindings`: maps each relative source, section and skill-invocation identity to the compiler's numbered skill calls, input bindings and check numbers. A skill input is either a literal or a secret environment key. All other numbered steps are actions. Different call sites have separate identities.
 - `assertions`: maps each reached assertion to its model instruction. That instruction is reused, but its verdict is not.
@@ -26,11 +26,11 @@ Each action recording remains an upstream e2e payload; the plan references it in
 
 The runtime copies the published recording directory to an isolated staging directory. It loads the matching plan and executes the test against staged recordings. After the flow passes, browser shutdown settles upstream recordings, then the runtime writes the plan and publishes changed files. It rejects a changed file containing a declared secret value. A failed test discards staged updates. Teardown failure is reported but does not change the primary result.
 
-Publication uses a directory mutex, checks the full input snapshot for concurrent changes, and writes a recovery journal before replacing files. Each file replacement is atomic; Uwright readers fail closed while a journal is present. `uwright lock recover` completes an interrupted transaction only when files match the journal's before or after values. External Git readers can still observe an intermediate state. A secret scan is not proof that all sensitive material has been removed; review lock diffs and protect traces.
+Publication uses a directory mutex, checks the full input snapshot for concurrent changes, and writes a recovery journal before replacing files. Each file replacement is atomic; Twright readers fail closed while a journal is present. `twright lock recover` completes an interrupted transaction only when files match the journal's before or after values. External Git readers can still observe an intermediate state. A secret scan is not proof that all sensitive material has been removed; review lock diffs and protect traces.
 
 ## Replay and healing
 
-`heal` loads matching bindings and tries e2e replay for each action. A missing or stale recording can lead to model navigation. `strict` preflights all reachable bindings, assertions and action references before opening the application, fails when any are absent or stale, permits fresh model-assisted checks, and blocks model-selected browser actions before execution. Preflight uses the installed e2e trace reader to reject malformed or truncated recordings and rejects model-tool gaps. It also checks that plan metadata matches the current fingerprint inputs. The same Markdown check is re-evaluated against the live UI. The test fails if execution or a check fails, rather than accepting a previous verdict. A successful replacement can be published. The user sees cache outcomes in run logs, and `uwright lock status` reports structural coverage; it cannot establish that a live UI will still support replay.
+`heal` loads matching bindings and tries e2e replay for each action. A missing or stale recording can lead to model navigation. `strict` preflights all reachable bindings, assertions and action references before opening the application, fails when any are absent or stale, permits fresh model-assisted checks, and blocks model-selected browser actions before execution. Preflight uses the installed e2e trace reader to reject malformed or truncated recordings and rejects model-tool gaps. It also checks that plan metadata matches the current fingerprint inputs. The same Markdown check is re-evaluated against the live UI. The test fails if execution or a check fails, rather than accepting a previous verdict. A successful replacement can be published. The user sees cache outcomes in run logs, and `twright lock status` reports structural coverage; it cannot establish that a live UI will still support replay.
 
 The POC does not guarantee an action recording exists for every step, semantic equivalence of healed actions, or deterministic model judgments. A plan can therefore be reproducible at the binding level while action execution or checks still use a model. The model can fail, the target and data can change, and an unchanged plan does not guarantee a passing result.
 

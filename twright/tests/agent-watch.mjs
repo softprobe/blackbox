@@ -11,8 +11,8 @@ import { createPlan } from '../dist/agent-plan.js';
 import { approveOutcomes, outcomeRevision } from '../dist/outcome-review.js';
 import { loadWorkspace } from '../dist/workspace.js';
 
-const root = await mkdtemp(path.join(tmpdir(), 'uwright-watch-plan-'));
-const flow = 'uwright/flows/status.flow.md';
+const root = await mkdtemp(path.join(tmpdir(), 'twright-watch-plan-'));
+const flow = 'twright/flows/status.flow.md';
 const markdown = '---\nname: Status\nsecrets: [WATCH_SECRET]\n---\n## Steps\n1. Open the status page.\n## Expected Outcome\n- Ready.';
 const write = (file, content) => writeFile(path.join(root, file), content);
 const read = (file) => readFile(path.join(root, file), 'utf8');
@@ -91,8 +91,8 @@ try {
   process.env.WATCH_SECRET = 'watch-token-do-not-expose';
   app.listen(0, '127.0.0.1');
   await once(app, 'listening');
-  await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
-  await write('uwright/config.yaml', 'target: {baseUrl: http://127.0.0.1:' + app.address().port + '}');
+  await mkdir(path.join(root, 'twright/flows'), { recursive: true });
+  await write('twright/config.yaml', 'target: {baseUrl: http://127.0.0.1:' + app.address().port + '}');
   await write(flow, markdown);
   await approveOutcomes(await loadWorkspace(root), flow, outcomeRevision(flow, ['Ready.']));
   await write('bindings.json', '[{"use":"open"},{"use":"read"}]');

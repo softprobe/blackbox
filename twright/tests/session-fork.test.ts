@@ -10,7 +10,7 @@ import { forkSession, type SessionForkOptions, watchSuite } from '../src/index.j
 
 const sessionId = 'private-session';
 const traceId = 'a'.repeat(32);
-const flow = 'uwright/flows/pay/retry.flow.md';
+const flow = 'twright/flows/pay/retry.flow.md';
 const markdown =
   '---\nname: Payment retry\n---\n## Steps\n1. Retry the same booking.\n## Expected Outcome\n- Paid once.\n';
 const override = { operation: 'authorize', attempt: 1, outcome: 503 };
@@ -18,9 +18,9 @@ const sample = { build: 'abc', service: 'payments', sessionId, traceId, coveredL
 const summary = (data: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data) }] });
 
 async function project() {
-  const root = await mkdtemp(path.join(tmpdir(), 'uwright-session-'));
-  await mkdir(path.join(root, 'uwright/flows'), { recursive: true });
-  await writeFile(path.join(root, 'uwright/config.yaml'), 'target:\n  baseUrl: https://example.test\n');
+  const root = await mkdtemp(path.join(tmpdir(), 'twright-session-'));
+  await mkdir(path.join(root, 'twright/flows'), { recursive: true });
+  await writeFile(path.join(root, 'twright/config.yaml'), 'target:\n  baseUrl: https://example.test\n');
   const suite = await watchSuite({ root, driver: 'playwright' });
   const client = new Client({ name: 'host', version: '1' });
   const server = new McpServer({ name: 'local-blackbox-contract', version: '1' });

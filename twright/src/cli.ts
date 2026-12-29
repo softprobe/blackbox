@@ -11,7 +11,7 @@ import { assertFresh, getLock, migrateLegacyLocks, readLocks, recoverLocks } fro
 import { FlowError } from './model.js';
 import { checkHost, hostFlags, loadChecks } from './outcome-host.js';
 import type { Mode } from './runner.js';
-import { loadWorkspace } from './workspace.js';
+import { loadWorkspace, workspaceConfig } from './workspace.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -29,9 +29,9 @@ async function openWatch(url: string) {
   }
 }
 
-const help = `Uwright
+const help = `Twright
 
-Usage: uwright <command>
+Usage: twright <command>
 
   agent --help          Author, validate and run driver-native plans
   init                  Create a starter workspace
@@ -52,21 +52,18 @@ Use --headed to open a visible browser for the application under test.
 `;
 
 async function init() {
-  try {
-    await readFile('uwright.config.yaml');
+  const existingConfig = await workspaceConfig(process.cwd());
+  if (existingConfig && existingConfig.file !== 'twright/config.yaml')
     throw new FlowError(
       'CONFIG_ERROR',
-      'An existing uwright.config.yaml workspace was found; it has not been changed.',
+      `An existing ${existingConfig.file} workspace was found. Run twright validate to use it in place.`,
     );
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-  await mkdir('uwright/flows', { recursive: true });
+  await mkdir('twright/flows', { recursive: true });
   const files: Record<string, string> = {
-    'uwright/config.yaml': `version: "2"\ntarget:\n  platform: web\n  baseUrl: https://demoair.softprobe.ai/\n  browser: chromium\n  headless: true\n`,
-    'uwright/flows/flight-search.flow.md': `---\nname: Search London to Paris flights\n---\n\n## Steps\n1. Open the flight search home page at \`/\`.\n2. Select \`London Heathrow (LHR)\` as the departure airport and \`Paris Charles de Gaulle (CDG)\` as the arrival airport. Keep the default departure date.\n3. Click the Search button.\n\n## Expected Outcome\n- The flight search results page shows at least one button named \`Select →\`.\n`,
+    'twright/config.yaml': `version: "2"\ntarget:\n  platform: web\n  baseUrl: https://demoair.softprobe.ai/\n  browser: chromium\n  headless: true\n`,
+    'twright/flows/flight-search.flow.md': `---\nname: Search London to Paris flights\n---\n\n## Steps\n1. Open the flight search home page at \`/\`.\n2. Select \`London Heathrow (LHR)\` as the departure airport and \`Paris Charles de Gaulle (CDG)\` as the arrival airport. Keep the default departure date.\n3. Click the Search button.\n\n## Expected Outcome\n- The flight search results page shows at least one button named \`Select →\`.\n`,
   };
-  const ignorePath = 'uwright/.gitignore';
+  const ignorePath = 'twright/.gitignore';
   const ignore = [
     '/local/',
     '/locks/**/.write-lock/',
@@ -99,7 +96,7 @@ async function init() {
     }
   }
   process.stdout.write(
-    'Commit uwright/ and review generated recordings for sensitive data. Local files are ignored.\n',
+    'Commit twright/ and review generated recordings for sensitive data. Local files are ignored.\n',
   );
 }
 
@@ -134,7 +131,7 @@ async function main() {
     });
     const flow = positionals[0];
     if (!flow || positionals.length !== 1)
-      throw new FlowError('CONFIG_ERROR', 'Use uwright review <flow> [--approve revision].');
+      throw new FlowError('CONFIG_ERROR', 'Use twright review <flow> [--approve revision].');
     const { reviewOutcomes, approveOutcomes } = await import('./outcome-review.js');
     const { redactor } = await import('./agent-plan.js');
     if (values.approve !== undefined) await approveOutcomes(ws, flow, values.approve);

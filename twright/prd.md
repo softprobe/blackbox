@@ -1,10 +1,10 @@
-# Product Requirements Document & Technical Specification: **Uwright**
+# Product Requirements Document & Technical Specification: **Twright**
 **Markdown-First UI End-to-End Testing with Composable Skills & Reviewable Recordings**
 
 * **Document Version:** 2.0 (Complete Standalone Specification)
 * **Status:** Proposed changes; runtime and storage decisions require validation
 * **Target Audience:** Full-Stack / Tooling Engineers, QA Infrastructure Engineers, Developer Experience (DX) Teams
-* **Distribution:** Open-Source CLI, MCP Server & Local Web Studio (`npm` package: `uwright`)
+* **Distribution:** Open-Source CLI, MCP Server & Local Web Studio (`npm` package: `twright`)
 
 > This document describes the target product. The current prototype still enforces stricter navigation and lock-update behavior in some modes. The reuse evaluation in the implementation plan must establish the migration path before these revised policies are considered shipped.
 
@@ -22,12 +22,12 @@ Engineering teams building web and mobile applications currently face a frustrat
 2. **Code-first agentic runners (e.g., `e2e-inc/e2e`, Stagehand)** handle dynamic UIs via LLM exploration and replay caching, but still force developers to write, review, and maintain imperative TypeScript files, SDK imports, locator abstractions, and `async`/`await` boilerplate.
 
 ### 1.2 Product Vision
-**Uwright** combines **natural Markdown authoring (`FLOW.md`) and folder-based composable skills (`SKILL.md`)** with **cache-first execution, model-assisted exploration, and reviewable recordings (`.lock.json`)**:
+**Twright** combines **natural Markdown authoring (`FLOW.md`) and folder-based composable skills (`SKILL.md`)** with **cache-first execution, model-assisted exploration, and reviewable recordings (`.lock.json`)**:
 * **Authoring feels like writing documentation or AI Agent Skills:** Tests (`*.flow.md`), reusable sub-flows (`*.skill.md`), and shared suite context (`CONTEXT.md`) are written in plain, human-readable Markdown with tiny YAML frontmatter—zero CSS/XPath selectors and zero `${vars.foo}` template syntax.
-* **Cache-first execution:** Uwright replays useful recorded actions, calls a model when navigation or verification needs help, and reports model use and cache decisions. CI may call a model. Recordings remain human-reviewable under `.uwright/lock/`; replay does not promise zero model calls or a fixed latency.
+* **Cache-first execution:** Twright replays useful recorded actions, calls a model when navigation or verification needs help, and reports model use and cache decisions. CI may call a model. Recordings remain human-reviewable under `.twright/lock/`; replay does not promise zero model calls or a fixed latency.
 
 ### 1.3 "Don't Reinvent the Wheel" Reuse Architecture
-Uwright is intentionally designed so a mid-level TypeScript engineer can build and maintain it without reinventing browsers, mobile accessibility drivers, trace viewers, or LLM SDKs. Evaluate maintained open-source packages before implementing runtime components:
+Twright is intentionally designed so a mid-level TypeScript engineer can build and maintain it without reinventing browsers, mobile accessibility drivers, trace viewers, or LLM SDKs. Evaluate maintained open-source packages before implementing runtime components:
 
 | Subsystem | Open-Source Package Reused | Why Reuse Instead of Reinventing |
 | :--- | :--- | :--- |
@@ -57,10 +57,10 @@ Uwright is intentionally designed so a mid-level TypeScript engineer can build a
 | **US-2** | Product Engineer | As an engineer, I want to define reusable workflows like login or tax-document upload as `*.skill.md` files in folders and invoke them in plain English across any flow. | P0 |
 | **US-3** | Product Engineer | As an engineer, I want recordings saved only when an appropriate check verifies them. A later flow failure may retain independently verified earlier recordings. | P0 |
 | **US-4** | QA Lead | As a QA lead, I want CI to reuse valid recordings, report model calls and cache decisions, and surface drift without silently masking failures. Model-assisted navigation and assertions are allowed. | P0 |
-| **US-5** | Product Engineer | As an engineer running locally (`--mode heal`), when a UI label or step changes mid-flow, I want Uwright to replay the valid locked prefix, hand off to the LLM at the exact point of divergence, and retain recordings when their corresponding checks pass. | P0 |
-| **US-6** | Product Engineer | As an engineer, I want secrets declared in frontmatter (`secrets: [STRIPE_TEST_CARD]`) redacted from Uwright-controlled text, prompts, logs, and lockfiles. Full traces and screenshots can contain credentials. | P0 |
+| **US-5** | Product Engineer | As an engineer running locally (`--mode heal`), when a UI label or step changes mid-flow, I want Twright to replay the valid locked prefix, hand off to the LLM at the exact point of divergence, and retain recordings when their corresponding checks pass. | P0 |
+| **US-6** | Product Engineer | As an engineer, I want secrets declared in frontmatter (`secrets: [STRIPE_TEST_CARD]`) redacted from Twright-controlled text, prompts, logs, and lockfiles. Full traces and screenshots can contain credentials. | P0 |
 | **US-7** | AI Coding Agent | As an AI coding agent connected via MCP, I want to inspect the relevant authenticated UI, help resolve ambiguous test intent, propose checks, and review lockfile diffs. | P0 |
-| **US-8** | Product Engineer | As an engineer with a local Claude Code or Codex subscription, I want Uwright (`provider: acp`) to delegate local compilation and healing through ACP without requiring separate LLM API keys. | P1 |
+| **US-8** | Product Engineer | As an engineer with a local Claude Code or Codex subscription, I want Twright (`provider: acp`) to delegate local compilation and healing through ACP without requiring separate LLM API keys. | P1 |
 | **US-9** | Mobile Engineer | As a mobile engineer, I want to execute the exact same `*.flow.md` and `*.skill.md` specs against iOS Simulators and Android Emulators via `agent-device`. | P1 |
 | **US-10** | Product Engineer | As an engineer, I want to see what each test checks alongside the actual UI and its result, including during debugging and review. | P0 |
 | **US-11** | Product Engineer | As an engineer, I want applicable recordings reused so unchanged tests need fewer model calls. | P1 |
@@ -73,7 +73,7 @@ Uwright is intentionally designed so a mid-level TypeScript engineer can build a
 Markdown flows, skills, context, and fixtures
                     |
                     v
-       Uwright parser and skill catalog
+       Twright parser and skill catalog
                     |
                     v
      Cache-first execution and verification
@@ -90,20 +90,20 @@ Markdown flows, skills, context, and fixtures
               Web and mobile engines
 ```
 
-The runtime and its cache policy are evaluated through public APIs before adoption. Uwright owns Markdown authoring, skill composition, user-facing reports, and the repository contract. A model judgment may use a redacted semantic observation, with a screenshot only when permitted and safe to send.
+The runtime and its cache policy are evaluated through public APIs before adoption. Twright owns Markdown authoring, skill composition, user-facing reports, and the repository contract. A model judgment may use a redacted semantic observation, with a screenshot only when permitted and safe to send.
 
 ---
 
 ## 4. Filesystem Convention & Authoring Specification
 
-### 4.1 Project Configuration (`uwright.config.yaml`)
+### 4.1 Project Configuration (`twright.config.yaml`)
 Placed at the repository root and validated via Zod on startup.
 
 ```yaml
 version: "2"
 flowsDir: "./flows"
-lockDir: "./.uwright/lock"
-artifactsDir: "./.uwright/artifacts"
+lockDir: "./.twright/lock"
+artifactsDir: "./.twright/artifacts"
 
 target:
   platform: web                      # "web" | "ios" | "android"
@@ -129,10 +129,10 @@ execution:
   defaultTimeoutMs: 5000
 ```
 
-OpenAI lists [`gpt-6-luna`](https://developers.openai.com/api/docs/models/gpt-6-luna) as a Responses API model with function calling and structured outputs. Verify account access and Uwright's real navigation and judgment behavior before treating the proposed default as supported.
+OpenAI lists [`gpt-6-luna`](https://developers.openai.com/api/docs/models/gpt-6-luna) as a Responses API model with function calling and structured outputs. Verify account access and Twright's real navigation and judgment behavior before treating the proposed default as supported.
 
 ### 4.2 Suite Folder Hierarchy
-Uwright discovers context rules, reusable skills, executable flows, and uploadable test assets purely by directory convention—requiring zero `import` paths or central registries:
+Twright discovers context rules, reusable skills, executable flows, and uploadable test assets purely by directory convention—requiring zero `import` paths or central registries:
 
 ```text
 flows/
@@ -158,7 +158,7 @@ flows/
 ### 4.3 The Three Markdown File Specifications
 
 #### A. `CONTEXT.md` (Hierarchical Suite & Folder Context)
-Uwright walks from `flowsDir` down to a target flow's directory and merges all `CONTEXT.md` files in root-to-leaf order.
+Twright walks from `flowsDir` down to a target flow's directory and merges all `CONTEXT.md` files in root-to-leaf order.
 
 ````markdown
 ---
@@ -236,7 +236,7 @@ timeout_sec: 90
 ````
 
 ### 4.4 Formal Markdown AST Rules & Conventions
-`uwright validate` parses Markdown files with `gray-matter` and `remark-parse` in under $50\text{ ms}$ and enforces these exact structural rules:
+`twright validate` parses Markdown files with `gray-matter` and `remark-parse` in under $50\text{ ms}$ and enforces these exact structural rules:
 
 1. **Required H2 Sections:**
    * `*.skill.md`: Must contain `## Steps` (ordered Markdown list `1.`, `2.`) and `## Postconditions` (unordered Markdown list `-`). Optional: `## Guardrails`.
@@ -384,24 +384,24 @@ export interface UIEngineDriver {
 ```
 
 ### 5.4 Lockfile Schemas (`*.flow.lock.json` & `*.skill.lock.json`)
-Committed to git under `.uwright/lock/` mirroring the `flows/` directory tree.
+Committed to git under `.twright/lock/` mirroring the `flows/` directory tree.
 
 #### Repository contract
 - A lock records the source-aligned action plan, reusable skill bindings, assertion intent and executable assertion bindings, and any supported replay data needed to execute them. A lock records a model judgment's instructions and inputs, never its previous pass verdict as proof of the current UI. Preserve links to the source lines and relevant dependencies so changes are reviewable.
-- Uwright can write a verified binding automatically when it satisfies the stated intent and configured policy. Such a write is a proposed repository change, not a claim that a human reviewed it. Users review the lock diff through the normal Git workflow. If intent is unresolved, keep the proposal unverified and ask for clarification instead of promoting it.
+- Twright can write a verified binding automatically when it satisfies the stated intent and configured policy. Such a write is a proposed repository change, not a claim that a human reviewed it. Users review the lock diff through the normal Git workflow. If intent is unresolved, keep the proposal unverified and ask for clarification instead of promoting it.
 - Reuse an accepted deterministic binding until its source, dependencies, target, or UI no longer supports it. Re-evaluate each assertion against the current UI on every run. Deterministic checks should not call a model. A model-only check can call a model each time and must be labeled as such.
 - When a locked action or binding is stale, replay the valid prefix and, in heal mode, use the UI and model or a coding agent to propose a replacement. Preserve the original user intent. Execute and verify the replacement before promoting it, show a semantic diff, and report any accepted or retained partial changes. If the original intent cannot be satisfied or established, fail or request clarification; do not change an expected outcome just to make a run pass.
-- The upstream e2e cache is a candidate replay-data format, not yet the complete lock contract. Its public `CacheStore` interface can host action traces, but the installed `trace-1` entries are digest-keyed action records with a timestamp and do not by themselves preserve Uwright's source-aligned assertions and review decisions. Prototype either a versioned Uwright lock containing or referencing supported upstream traces, or direct use of upstream entries plus a reviewable manifest. Choose direct reuse only after proving portable replay, verification and publication semantics, meaningful diffs, migration, and secret handling. Do not import upstream private APIs or maintain two independent authorities for the same recorded action.
-- Commit `uwright.config.yaml`, flows, skills, contexts, non-sensitive fixtures, and the corresponding per-source lockfiles. Commit lock changes with their Markdown changes. Never commit credentials or `.env` files.
+- The upstream e2e cache is a candidate replay-data format, not yet the complete lock contract. Its public `CacheStore` interface can host action traces, but the installed `trace-1` entries are digest-keyed action records with a timestamp and do not by themselves preserve Twright's source-aligned assertions and review decisions. Prototype either a versioned Twright lock containing or referencing supported upstream traces, or direct use of upstream entries plus a reviewable manifest. Choose direct reuse only after proving portable replay, verification and publication semantics, meaningful diffs, migration, and secret handling. Do not import upstream private APIs or maintain two independent authorities for the same recorded action.
+- Commit `twright.config.yaml`, flows, skills, contexts, non-sensitive fixtures, and the corresponding per-source lockfiles. Commit lock changes with their Markdown changes. Never commit credentials or `.env` files.
 - Store source paths relative to the workspace root. Use deterministic JSON formatting and omit timestamps, machine paths, and generated transaction IDs from committed locks.
 - Store full traces, screenshots, reports, temporary caches, writer coordination, and recovery journals outside version control. Reviewed replay data chosen as part of the lock is committed under the lock contract above. Full traces are retained by default and can contain credentials and other sensitive data. Users control access and retention.
 - Validate lock schema version, source and context hashes, and referenced skill locks. Report missing or stale dependencies and apply the selected cache policy. Platform and browser variants must have explicit identities before support for multiple variants is shipped; one variant must never overwrite another.
-- A failed flow may retain independently verified recordings from earlier steps when supported by the chosen runtime. Never promote an unverified recording as verified. Report retained, updated, and evicted entries. When publishing multiple Uwright-managed files, stage verified updates and create an ignored recovery journal before replacing any committed file. A writer lock excludes other Uwright writers and causes readers to fail closed during publication. If publication is interrupted, `uwright lock recover` checks the journal and completes the verified update. It must refuse to overwrite files modified outside the interrupted transaction. Git and other external readers can observe an intermediate state; the filesystem does not offer atomic multi-file replacement.
-- `uwright init` creates safe ignore rules without overwriting user entries. Lock status reports missing and stale flow locks. Orphan reporting, variant support, and semantic lock diffs are acceptance requirements for the complete product, not claims about the first implementation.
+- A failed flow may retain independently verified recordings from earlier steps when supported by the chosen runtime. Never promote an unverified recording as verified. Report retained, updated, and evicted entries. When publishing multiple Twright-managed files, stage verified updates and create an ignored recovery journal before replacing any committed file. A writer lock excludes other Twright writers and causes readers to fail closed during publication. If publication is interrupted, `twright lock recover` checks the journal and completes the verified update. It must refuse to overwrite files modified outside the interrupted transaction. Git and other external readers can observe an intermediate state; the filesystem does not offer atomic multi-file replacement.
+- `twright init` creates safe ignore rules without overwriting user entries. Lock status reports missing and stale flow locks. Orphan reporting, variant support, and semantic lock diffs are acceptance requirements for the complete product, not claims about the first implementation.
 
 The examples below illustrate the target v2 schema. The early implementation writes version 1 locks with the same per-source layout; it does not yet implement all v2 fields or lock variants.
 
-#### Flow Lockfile Example (`.uwright/lock/checkout/b2b-tax-exempt-order.flow.lock.json`)
+#### Flow Lockfile Example (`.twright/lock/checkout/b2b-tax-exempt-order.flow.lock.json`)
 ```json
 {
   "lockfileVersion": "2.0",
@@ -490,7 +490,7 @@ The examples below illustrate the target v2 schema. The early implementation wri
 }
 ```
 
-#### Skill Lockfile Example (`.uwright/lock/skills/billing/apply-tax-exemption.skill.lock.json`)
+#### Skill Lockfile Example (`.twright/lock/skills/billing/apply-tax-exemption.skill.lock.json`)
 ```json
 {
   "lockfileVersion": "2.0",
@@ -540,17 +540,17 @@ $$\text{Hash}(x) = \text{SHA256}(\text{trim}(\text{normalizeWhitespace}(x)))[0..
 
 #### Cache and drift policy
 
-Uwright checks the applicable source and context hashes before reusing a recording. For a cache hit, replay the valid prefix and report the result. For a miss, source drift, or stale UI, apply the configured policy: run the agent to continue or fail with a clear diagnostic. CI may use the agent. A strict stale-cache policy can be offered, but it does not imply that all model calls are disabled. Report the reason for each cache decision and any recording changes.
+Twright checks the applicable source and context hashes before reusing a recording. For a cache hit, replay the valid prefix and report the result. For a miss, source drift, or stale UI, apply the configured policy: run the agent to continue or fail with a clear diagnostic. CI may use the agent. A strict stale-cache policy can be offered, but it does not imply that all model calls are disabled. Report the reason for each cache decision and any recording changes.
 
 ### 6.2 `SecretVault` Redaction & Runtime Value Resolution
 1. At startup, `SecretVault` loads every key in `secrets` frontmatter from `process.env`. Missing variables abort with exit code `2` (`CONFIG_SECRET_MISSING`).
 2. Each secret is assigned a symbolic token `{{slot:SECRET_<KEY>}}`.
-3. **Outbound Scrubbing:** Before Uwright-controlled text (`CONTEXT.md`, `obs.treeText`, error messages) is sent to an LLM or written to logs or lockfiles, `SecretVault.redact(str)` replaces any accidental plaintext occurrence of a registered secret value with `[REDACTED:<KEY>]`.
+3. **Outbound Scrubbing:** Before Twright-controlled text (`CONTEXT.md`, `obs.treeText`, error messages) is sent to an LLM or written to logs or lockfiles, `SecretVault.redact(str)` replaces any accidental plaintext occurrence of a registered secret value with `[REDACTED:<KEY>]`.
 4. **Driver-Boundary Unmasking:** When the Explorer LLM or Lock Executor fills an input with `{ type: "secret", envKey: "STRIPE_TEST_CARD" }`, `ValueResolver` passes the plaintext string exclusively to `driver.executeByRef(..., isSecret = true)` / `driver.executeLockedAction(..., isSecret = true)`, while noting that full Playwright traces can contain secrets.
 5. **Pure-TS Generator Resolution:** On every run (including cached CI runs), `{ type: "generator", fn: "unique_email" }` executes purely in TypeScript (`fp-${Date.now().toString(36)}-${randomHex(4)}@example.test`), ensuring fresh collision-free data per test run.
 
 ### 6.3 Pre-Flight Compilation (`IntentBinder`)
-Triggered when the selected runtime and cache policy need to interpret a new or changed flow. Reuse supported runtime capabilities rather than assuming Uwright must own a separate binder.
+Triggered when the selected runtime and cache policy need to interpret a new or changed flow. Reuse supported runtime capabilities rather than assuming Twright must own a separate binder.
 * **Inputs:** Merged `CONTEXT.md` (redacted), parsed `FLOW.md` AST, Skill Catalog summaries (`name`, `description`, `inputs[]`), and list of built-in `GeneratorFn` names.
 * **Output:** Validated via Vercel AI SDK `generateObject()` into `CompilationPlan`:
   * Maps prose test data (e.g., *"fresh unique contact email"*, *"promo code `B2B15`"*) into named `slots: Record<string, ValueSource>`.
@@ -564,7 +564,7 @@ When executing an uncached step or healing a broken locked step at action index 
    * `await driver.waitForSettled()` and capture `obs = await driver.observe()`.
    * Build Explorer prompt containing:
      * Step goal + merged `guardrails` (`avoid` rules).
-     * Available semantic `slots` formatted as `{{slot:<name>}}` tokens (so the LLM emits `{{slot:contact_email}}` rather than inventing literal data, allowing Uwright to persist `{ type: "generator", fn: "unique_email" }` in the lockfile!).
+     * Available semantic `slots` formatted as `{{slot:<name>}}` tokens (so the LLM emits `{{slot:contact_email}}` rather than inventing literal data, allowing Twright to persist `{ type: "generator", fn: "unique_email" }` in the lockfile!).
      * If healing from index $i > 0$: summary of already-executed prefix actions $0 \dots (i-1)$ with instruction: *"Actions above already ran on the live session. Continue from the current screen; inspect state before clicking submit buttons to avoid duplicate side effects."*
      * Current `obs.routeOrScreenId` and `obs.treeText` (viewport elements prioritized; offscreen elements summarized).
      * Screenshot PNG attached **only** if the previous turn returned `decision: "request_screenshot"`.
@@ -611,29 +611,29 @@ A model judge receives the claim, relevant parameters, and a redacted current ob
 
 ---
 
-## 8. CLI, Terminal UX & Local Web Studio (`uwright studio`)
+## 8. CLI, Terminal UX & Local Web Studio (`twright studio`)
 
 ### 8.1 CLI Reference & Exit Codes
 
 ```bash
-# Scaffold uwright.config.yaml, flows/CONTEXT.md, sample skill/flow, and .mcp.json
-npx uwright init
+# Scaffold twright.config.yaml, flows/CONTEXT.md, sample skill/flow, and .mcp.json
+npx twright init
 
 # Fast (<50ms) AST, frontmatter, asset, secret, and circular-skill linter
-npx uwright validate [glob]
+npx twright validate [glob]
 
 # Execute flows with the configured cache and model policy
-npx uwright run [glob] [--mode strict|heal|record|off] [--headed] [--platform web|ios|android] [--shard 1/4]
+npx twright run [glob] [--mode strict|heal|record|off] [--headed] [--platform web|ios|android] [--shard 1/4]
 
 # Inspect lockfile coverage, prose drift, or human-readable locator diffs
-npx uwright lock status
-npx uwright lock diff [flow]
+npx twright lock status
+npx twright lock diff [flow]
 
 # Open local Web Studio (FLOW.md + Lock Diff + embedded Playwright Trace Viewer)
-npx uwright studio [--port 4400]
+npx twright studio [--port 4400]
 
 # Start Model Context Protocol (MCP) stdio server for AI coding agents
-npx uwright mcp
+npx twright mcp
 ```
 
 #### Standardized Exit Codes
@@ -653,13 +653,13 @@ npx uwright mcp
   ⚡ 6. Enter unique contact email and test credit card...  [LOCKED · 4 actions]               (290ms)  0 LLM
   ✓ Outcome: Current URL contains `/checkout/review`       [DOM ASSERT]                       (8ms)    0 LLM
   ✓ Outcome: "Place Order" button is visible and enabled   [DOM ASSERT]                       (11ms)   0 LLM
-  💾 Updated lockfile: .uwright/lock/skills/billing/apply-tax-exemption.skill.lock.json
+  💾 Updated lockfile: .twright/lock/skills/billing/apply-tax-exemption.skill.lock.json
 
 Summary: 1 passed · 2 LLM calls · 1 shared skill healed
-Studio:  npx uwright studio .uwright/artifacts/run-20261129-1745
+Studio:  npx twright studio .twright/artifacts/run-20261129-1745
 ```
 
-### 8.3 Local Web Studio (`uwright studio`)
+### 8.3 Local Web Studio (`twright studio`)
 The ability to inspect the test and the actual UI together is P0. A minimal local viewer can use the Playwright Trace Viewer and a source-aligned report; a larger custom dashboard is not required for the first release. Support live or paused inspection locally and a replayable view of headless CI runs. The viewer must work for failures and show model-only checks as such.
 Serves a lightweight single-page React dashboard on `http://localhost:4400` without reinventing browser timeline tooling:
 * **Left Pane (`FLOW.md` & Skill Call Tree):** Displays the rendered Markdown steps with color-coded status pills (`Locked`, `Healed`, `Compiled`, `Visual Judge`, `Failed`), expandable nested skill steps, and a **Human-Readable Lock Diff** viewer (e.g., `button "Submit Tax Form" -> button "Verify Exemption"`).
@@ -669,27 +669,27 @@ Serves a lightweight single-page React dashboard on `http://localhost:4400` with
 
 ## 9. Mainstream AI Coding Agent Integrations
 
-### 9.1 Native MCP Server (`npx uwright mcp`)
+### 9.1 Native MCP Server (`npx twright mcp`)
 Built on `@modelcontextprotocol/sdk` over stdio, compatible with **Claude Code, Cursor, Windsurf, OpenAI Codex CLI, Cline, and GitHub Copilot**. Exposes 6 focused, token-efficient tools:
 
 | MCP Tool Name | Inputs | Purpose & Returned Payload |
 | :--- | :--- | :--- |
-| `uwright_get_catalog` | `{ flowsDir?: string }` | Returns merged `CONTEXT.md` rules and all indexed `*.skill.md` signatures (`name`, `description`, `inputs[]`) so coding agents reuse existing skills instead of duplicating setup steps. |
-| `uwright_inspect_screen` | `{ urlOrDeepLink: string, useSkillSetup?: string }` | Optionally replays a setup skill (like `login-customer`), navigates to target URL/screen, and returns the compact `treeText` ARIA/AX snapshot so the agent writes accurate `FLOW.md` steps. |
-| `uwright_validate` | `{ path?: string }` | Runs the $<50\text{ ms}$ AST/frontmatter/secret/asset linter and returns line-mapped diagnostics. |
-| `uwright_run` | `{ flowPath: string, mode: "strict" \| "heal" \| "record" }` | Executes the flow and returns structured JSON step results, failure screenshots, current `treeText` on failure, and updated lockfile paths. |
-| `uwright_diff_lock` | `{ lockPath?: string }` | Summarizes semantic changes in `.uwright/lock/**/*.lock.json` against `HEAD` so the agent verifies healed selectors align with intentional PR changes rather than masking an app regression. |
-| `uwright_extract_skill` | `{ skillName: string, sourceFlow: string, stepRange: [number, number] }` | Extracts repeated steps from a `.flow.md` + `.flow.lock.json` into a reusable `*.skill.md` + `*.skill.lock.json`. |
+| `twright_get_catalog` | `{ flowsDir?: string }` | Returns merged `CONTEXT.md` rules and all indexed `*.skill.md` signatures (`name`, `description`, `inputs[]`) so coding agents reuse existing skills instead of duplicating setup steps. |
+| `twright_inspect_screen` | `{ urlOrDeepLink: string, useSkillSetup?: string }` | Optionally replays a setup skill (like `login-customer`), navigates to target URL/screen, and returns the compact `treeText` ARIA/AX snapshot so the agent writes accurate `FLOW.md` steps. |
+| `twright_validate` | `{ path?: string }` | Runs the $<50\text{ ms}$ AST/frontmatter/secret/asset linter and returns line-mapped diagnostics. |
+| `twright_run` | `{ flowPath: string, mode: "strict" \| "heal" \| "record" }` | Executes the flow and returns structured JSON step results, failure screenshots, current `treeText` on failure, and updated lockfile paths. |
+| `twright_diff_lock` | `{ lockPath?: string }` | Summarizes semantic changes in `.twright/lock/**/*.lock.json` against `HEAD` so the agent verifies healed selectors align with intentional PR changes rather than masking an app regression. |
+| `twright_extract_skill` | `{ skillName: string, sourceFlow: string, stepRange: [number, number] }` | Extracts repeated steps from a `.flow.md` + `.flow.lock.json` into a reusable `*.skill.md` + `*.skill.lock.json`. |
 
 P0 agent support also needs access to the relevant authenticated live or saved run, source-aligned check evidence, proposed bindings, and a way to run and review a verified proposal. The precise MCP tools and session lifecycle must be defined and tested with a real coding agent. ACP is a separate transport and is not required for the initial MCP workflow.
 
 ### 9.2 Zero-API-Key Local Delegation via ACP (`provider: acp`)
-When `ai.provider: acp` is configured in `uwright.config.yaml`, Uwright connects to the developer's already-authenticated local coding agent CLI (such as `claude` or `codex`) via `@agentclientprotocol/sdk` JSON-RPC over stdio. This allows engineers to compile new `FLOW.md` files and heal stale locks locally using their existing coding agent subscription—with zero separate `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` setup.
+When `ai.provider: acp` is configured in `twright.config.yaml`, Twright connects to the developer's already-authenticated local coding agent CLI (such as `claude` or `codex`) via `@agentclientprotocol/sdk` JSON-RPC over stdio. This allows engineers to compile new `FLOW.md` files and heal stale locks locally using their existing coding agent subscription—with zero separate `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` setup.
 
-### 9.3 Auto-Generated Coding Agent Rules (`uwright init`)
-`npx uwright init` writes:
-1. `.mcp.json` registering the `uwright` stdio MCP server.
-2. `.claude/skills/uwright/SKILL.md` and `.cursor/rules/uwright.mdc` (~30 lines) instructing coding agents on Uwright's folder conventions, reusing `flows/skills/*.skill.md`, using backticks for exact identifiers, and never running `--mode heal` to overwrite a legitimate product bug without checking `uwright_diff_lock`.
+### 9.3 Auto-Generated Coding Agent Rules (`twright init`)
+`npx twright init` writes:
+1. `.mcp.json` registering the `twright` stdio MCP server.
+2. `.claude/skills/twright/SKILL.md` and `.cursor/rules/twright.mdc` (~30 lines) instructing coding agents on Twright's folder conventions, reusing `flows/skills/*.skill.md`, using backticks for exact identifiers, and never running `--mode heal` to overwrite a legitimate product bug without checking `twright_diff_lock`.
 
 ---
 
@@ -701,10 +701,10 @@ When `ai.provider: acp` is configured in `uwright.config.yaml`, Uwright connects
 4. **AC-4 (Prose drift):** Editing a flow, skill, or applicable context makes affected recordings ineligible for silent reuse. The configured policy either re-evaluates the affected work with model assistance or reports drift.
 5. **AC-5 (Prefix replay and shared skills):** When an action becomes stale, the runtime reuses any safe prefix and can hand off to the agent. A verified shared-skill recording can be reused by later flows. Report misses, handoffs, model calls, and updates without guaranteeing a fixed call count.
 
-6. **AC-6 (Secret handling):** Given a declared secret, verify that its value does not occur in outbound LLM text requests, Uwright-controlled stdout/stderr, or lockfiles. Full traces and screenshots can contain secrets and are retained by default. Restrict their access and retention.
+6. **AC-6 (Secret handling):** Given a declared secret, verify that its value does not occur in outbound LLM text requests, Twright-controlled stdout/stderr, or lockfiles. Full traces and screenshots can contain secrets and are retained by default. Restrict their access and retention.
 7. **AC-7 (Isolated model judgment):** Verify a judgment sees the claim and redacted current observation without prior explorer reasoning. A screenshot is optional and requires approved secret handling. Failed or inconclusive judgments fail the outcome.
-8. **AC-8 (Static validation):** `uwright validate` reports deterministic structural errors with file and line information. Natural-language references are checked on a best-effort basis. Resolve and check actual skill calls, cycles, assets, and secret bindings before use. Measure validation on a documented fixture against the 100 ms target.
-9. **AC-9 (MCP & Studio Integration):** `npx uwright mcp` passes `@modelcontextprotocol/inspector` schema validation, and `npx uwright studio` renders run artifacts alongside an interactive Playwright Trace Viewer iframe.
+8. **AC-8 (Static validation):** `twright validate` reports deterministic structural errors with file and line information. Natural-language references are checked on a best-effort basis. Resolve and check actual skill calls, cycles, assets, and secret bindings before use. Measure validation on a documented fixture against the 100 ms target.
+9. **AC-9 (MCP & Studio Integration):** `npx twright mcp` passes `@modelcontextprotocol/inspector` schema validation, and `npx twright studio` renders run artifacts alongside an interactive Playwright Trace Viewer iframe.
 10. **AC-10 (Inspect and clarify):** A user can inspect a live or paused run and a saved headless run, see the actual UI alongside each source step and check, identify the check method, target, expected condition, actual evidence, and result, then clarify the Markdown or work with a coding agent to propose and verify a corrected binding.
 11. **AC-11 (Stable replay, P1):** After an accepted recording is locked, repeat a deterministic flow against an unchanged UI. Verify the same action and check bindings run against the current UI without compiler, navigation, or judge model calls for that deterministic path. Run a negative control with the asserted condition absent and require failure. A model-only assertion remains explicitly labeled and may call a model.
 12. **AC-12 (Safe healing):** Change a locator without changing the user intent. Verify prefix replay, model-assisted healing, the original assertion against the changed UI, and a reviewable lock diff. Separately introduce a genuine failing outcome and verify it cannot become a pass by changing the expected condition. Verify missing, corrupt, stale, concurrent, and interrupted lock updates are reported without silently losing accepted data.
@@ -719,7 +719,7 @@ Report calls and available token usage separately for compilation, navigation, a
 ### Phase 1: Markdown Compiler, Web Engine & Lockfile Core (Weeks 1–3)
 * **Scope:**
   * Project setup (`tsup`, `vitest`, `zod`, `gray-matter`, `unified`, `remark-parse`, `playwright-core`, `ai`).
-  * Workspace loader (`CONTEXT.md` inheritance chain, `*.skill.md` catalog indexer, asset cascade, cycle detection) and `uwright validate`.
+  * Workspace loader (`CONTEXT.md` inheritance chain, `*.skill.md` catalog indexer, asset cascade, cycle detection) and `twright validate`.
   * `SecretVault` masking/unmasking + `ValueResolver` pure-TS generators.
   * `WebDriverAdapter` (Playwright ARIA snapshots, `StableLocator` cascade, file uploads, `trace.zip` recording).
   * `IntentBinder`, `Explorer` (bounded ARIA loop + on-demand vision), `OutcomeCompiler`, and Context-Isolated `Judge`.
@@ -728,14 +728,14 @@ Report calls and available token usage separately for compilation, navigation, a
 
 ### Phase 2: AI Coding Agent Ecosystem and extended Web Studio
 * **Scope:**
-  * `uwright mcp` stdio server (`@modelcontextprotocol/sdk`) implementing all 6 tools + `uwright init` agent rule generators (`.mcp.json`, Claude `SKILL.md`, Cursor `.mdc`).
+  * `twright mcp` stdio server (`@modelcontextprotocol/sdk`) implementing all 6 tools + `twright init` agent rule generators (`.mcp.json`, Claude `SKILL.md`, Cursor `.mdc`).
   * `provider: acp` bridge (`@agentclientprotocol/sdk`) for zero-API-key delegation to local Claude Code / Codex sessions.
   * Extend the P0 viewer with richer lock diffs and JUnit XML or GitHub PR Markdown reports.
 
 ### Phase 3: Mobile Engine (`agent-device`) & CI Scaling (Weeks 6–8)
 * **Scope:**
   * `MobileDriverAdapter` wrapping Callstack's `agent-device` for iOS Simulators and Android Emulators under the identical `UIEngineDriver` contract.
-  * `uwright_extract_skill` automated skill refactoring tool.
+  * `twright_extract_skill` automated skill refactoring tool.
   * Parallel worker sharding (`--shard k/N`) and git-diff-aware flow selection (`--changed-since origin/main`).
 
 ---
@@ -743,7 +743,7 @@ Report calls and available token usage separately for compilation, navigation, a
 ## 12. Complete Reference Repository Structure
 
 ```text
-uwright/
+twright/
 ├── package.json
 ├── tsconfig.json
 ├── tsup.config.ts

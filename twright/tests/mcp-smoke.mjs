@@ -2,14 +2,14 @@ import {approveOutcomes,outcomeRevision} from '../dist/outcome-review.js';
 import { loadWorkspace } from '../dist/workspace.js';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-const dir = await mkdtemp(path.join(tmpdir(), 'uwright-mcp-'));
+const dir = await mkdtemp(path.join(tmpdir(), 'twright-mcp-'));
 const cli = path.resolve('dist/cli.js');
 const server = createServer((_req, res) => {
   res.setHeader('content-type', 'text/html');
@@ -28,57 +28,60 @@ try {
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Could not start the local MCP inspection page.');
   await writeFile(
-    path.join(dir, 'uwright/config.yaml'),
+    path.join(dir, 'twright/config.yaml'),
     `version: "2"\ntarget:\n  platform: web\n  baseUrl: http://127.0.0.1:${address.port}\n  browser: chromium\n  headless: true\n`,
   );
 
   execFileSync('git', ['init', '-q'], { cwd: dir });
-  execFileSync('git', ['config', 'user.name', 'Uwright smoke'], { cwd: dir });
-  execFileSync('git', ['config', 'user.email', 'uwright-smoke@example.test'], { cwd: dir });
-  execFileSync('git', ['add', 'uwright'], { cwd: dir });
+  execFileSync('git', ['config', 'user.name', 'Twright smoke'], { cwd: dir });
+  execFileSync('git', ['config', 'user.email', 'twright-smoke@example.test'], { cwd: dir });
+  execFileSync('git', ['add', 'twright'], { cwd: dir });
   execFileSync('git', ['commit', '-qm', 'Create smoke workspace'], { cwd: dir });
 
   await writeFile(path.join(dir,'reviewed.mjs'),"export const checks={caption:async({page})=>page.innerText('h1')};");
   const transport = new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp','--checks','reviewed.mjs'], cwd: dir, stderr: 'pipe' });
   await client.connect(transport);
   connected = true;
+  const { name, version } = JSON.parse(await readFile('package.json', 'utf8'));
+  assert.deepEqual(client.getServerVersion(), { name, version });
   const tools = await client.listTools();
+  assert.ok(tools.tools.every((tool) => tool.name.startsWith('twright_')));
   const names = tools.tools.map((tool) => tool.name);
   for (const name of [
-    'uwright_get_catalog',
-    'uwright_validate',
-    'uwright_run',
-    'uwright_diff_lock',
-    'uwright_inspect_screen',
+    'twright_get_catalog',
+    'twright_validate',
+    'twright_run',
+    'twright_diff_lock',
+    'twright_inspect_screen',
   ]) {
     if (!names.includes(name)) throw new Error(`Missing ${name}`);
   }
 
-  const catalog = await client.callTool({ name: 'uwright_get_catalog', arguments: {} });
+  const catalog = await client.callTool({ name: 'twright_get_catalog', arguments: {} });
   if (catalog.isError || !JSON.parse(catalog.content[0].text).flows.length)
     throw new Error(`Catalog tool failed: ${JSON.stringify(catalog)}`);
-  const validation = await client.callTool({ name: 'uwright_validate', arguments: {} });
+  const validation = await client.callTool({ name: 'twright_validate', arguments: {} });
   if (validation.isError || !JSON.parse(validation.content[0].text).valid)
     throw new Error(`Validation tool failed: ${JSON.stringify(validation)}`);
-  const diff = await client.callTool({ name: 'uwright_diff_lock', arguments: {} });
+  const diff = await client.callTool({ name: 'twright_diff_lock', arguments: {} });
   if (diff.isError || JSON.parse(diff.content[0].text).length !== 0)
     throw new Error(`Lock diff tool failed: ${JSON.stringify(diff)}`);
   const run = await client.callTool({
-    name: 'uwright_run',
+    name: 'twright_run',
     arguments: { flowPath: 'Search London to Paris flights', mode: 'strict' },
   });
-  if (!run.isError || !run.content.some((item) => item.text.includes('No execution plan for uwright/flows/flight-search.flow.md')))
+  if (!run.isError || !run.content.some((item) => item.text.includes('No execution plan for twright/flows/flight-search.flow.md')))
     throw new Error(`Run tool did not report the missing lock: ${JSON.stringify(run)}`);
-  const inspection = await client.callTool({ name: 'uwright_inspect_screen', arguments: { urlOrDeepLink: '/' } });
+  const inspection = await client.callTool({ name: 'twright_inspect_screen', arguments: { urlOrDeepLink: '/' } });
   if (inspection.isError || !JSON.parse(inspection.content[0].text).treeText.includes('Inspection ready'))
     throw new Error(`Screen inspection failed: ${JSON.stringify(inspection)}`);
 
   async function agent(name, args = {}, failed = false) {
-    const response = await client.callTool({ name: 'uwright_agent_' + name, arguments: args });
+    const response = await client.callTool({ name: 'twright_agent_' + name, arguments: args });
     assert.equal(!!response.isError, failed, JSON.stringify(response));
     return JSON.parse(response.content[0].text);
   }
-  const flow = 'uwright/flows/inspection.flow.md';
+  const flow = 'twright/flows/inspection.flow.md';
   const module = 'inspection.mjs';
   const bindings = 'inspection.json';
   const plan = 'inspection.plan.json';
@@ -110,7 +113,7 @@ try {
   assert.equal(first.items[1].evidence, 'Inspection ready');
   assert.deepEqual(await agent('evidence', {evidenceFile: first.evidenceFile}), first);
 
-  const proposed = 'uwright/flows/heading.flow.md';
+  const proposed = 'twright/flows/heading.flow.md';
   await writeFile(path.join(dir, proposed), '---\nname: Heading\n---\n## Steps\n1. Open the app.\n## Expected Outcome\n- Inspection ready.');
   await writeFile(path.join(dir, 'proposal.json'), JSON.stringify({
     checks: [{id:'heading', outcomes:[1], description:'Read the visible heading.', assertion:{selector:'h1', visible:'Inspection ready'}}],
@@ -126,7 +129,7 @@ try {
   assert.ok(proven.passed);
   assert.equal((await agent('evidence',{evidenceFile:proven.evidenceFile})).items[1].outcome.observed,'Inspection ready');
 
-  const independent='uwright/flows/independent.flow.md';
+  const independent='twright/flows/independent.flow.md';
   await writeFile(path.join(dir,independent),'---\nname: Independent\n---\n## Steps\n1. Open the app.\n## Expected Outcome\n- Read the heading. \x60{"check":"caption"}\x60');
   await agent('plan',{...input,flow:independent});
   const checked=(await agent('suite',{scope:independent,driver:'playwright'})).results[0];

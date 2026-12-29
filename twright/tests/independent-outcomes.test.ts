@@ -13,7 +13,7 @@ import { publishPlan, runSuite } from '../src/suite.js';
 import { loadWorkspace } from '../src/workspace.js';
 
 let root: string;
-const flow = 'uwright/flows/checkout.flow.md';
+const flow = 'twright/flows/checkout.flow.md';
 const file = (p: string) => path.join(root, p);
 const guard = 'The receipt is approved. \x60{"selector":"#receipt","visible":"Approved"}\x60';
 const ledger = 'One payment settled. \x60{"check":"ledger","args":{"count":1}}\x60';
@@ -57,8 +57,8 @@ async function generate(expectation: string, html: string, paired = false) {
 }
 beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'independent-outcome-'));
-  await mkdir(file('uwright/flows'), { recursive: true });
-  await write('uwright/config.yaml', 'target: {baseUrl: https://example.test}');
+  await mkdir(file('twright/flows'), { recursive: true });
+  await write('twright/config.yaml', 'target: {baseUrl: https://example.test}');
 });
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
@@ -167,7 +167,7 @@ it('requires a separate explicit review before a prose-only author turn and labe
   const author = createAgentPlanner(generate);
   await expect(author(saved)).rejects.toMatchObject({ code: 'OUTCOME_REVIEW_REQUIRED' });
   expect(generate).not.toHaveBeenCalled();
-  expect(await readdir(root)).toEqual(['uwright']);
+  expect(await readdir(root)).toEqual(['twright']);
   const ws = await loadWorkspace(root);
   const review = await reviewOutcomes(ws, flow);
   await approveOutcomes(ws, flow, review.revision);

@@ -8,11 +8,11 @@ import { runE2E } from '../src/e2e-runner.js';
 import { configSchema } from '../src/model.js';
 import { loadWorkspace } from '../src/workspace.js';
 
-const liveAI = process.env.UWRIGHT_LIVE_AI;
+const liveAI = process.env.TWRIGHT_LIVE_AI;
 
 describe.skipIf(!liveAI)('live AI flows', () => {
   async function fixture(body: () => string, flow: string, run: (root: string) => Promise<void>) {
-    const root = await mkdtemp(path.join(tmpdir(), 'uwright-live-test-'));
+    const root = await mkdtemp(path.join(tmpdir(), 'twright-live-test-'));
     const server = createServer((_request, response) => {
       response.setHeader('content-type', 'text/html');
       response.end(body());
@@ -25,11 +25,11 @@ describe.skipIf(!liveAI)('live AI flows', () => {
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Fixture server did not start');
       const target = { baseUrl: `http://127.0.0.1:${address.port}` };
-      if (!liveAI) throw new Error('Set UWRIGHT_LIVE_AI to run live AI tests');
+      if (!liveAI) throw new Error('Set TWRIGHT_LIVE_AI to run live AI tests');
       const ai = configSchema.parse({ target, ai: JSON.parse(liveAI) }).ai;
       await mkdir(path.join(root, 'flows'));
       await writeFile(
-        path.join(root, 'uwright.config.yaml'),
+        path.join(root, 'twright.config.yaml'),
         stringify({
           version: '2',
           flowsDir: './flows',

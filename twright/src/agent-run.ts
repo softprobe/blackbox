@@ -32,7 +32,7 @@ type RunOptions = MaestroOptions & OutcomeOptions & { planFile?: string; withWeb
 // Isolate transitive user modules as well as the entry point. A later case
 // can reuse the very same implementation without sharing its module state.
 export async function runFresh(ws: Workspace, plan: AgentPlan, watch: Watch | undefined, options: RunOptions) {
-  const revision = '?uwright=' + randomUUID();
+  const revision = '?twright=' + randomUUID();
   const hooks = registerHooks({
     resolve(specifier, context, next) {
       const result = next(specifier, context);

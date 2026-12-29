@@ -21,8 +21,8 @@ import { approveFixture } from './approved-fixture.js';
 
 const content = '---\nname: Status\n---\n## Steps\n1. Inspect\n## Expected Outcome\n- Ready\n';
 const config = 'target:\n  baseUrl: https://example.test\n';
-const flow = 'uwright/flows/billing/checkout/status.flow.md';
-const second = 'uwright/flows/orders/status.flow.md';
+const flow = 'twright/flows/billing/checkout/status.flow.md';
+const second = 'twright/flows/orders/status.flow.md';
 const source =
   "export async function inspect({page}) { await page.setContent('<h1>Ready</h1>'); return page.innerText('h1'); }";
 const injection = "throw Error('Only the host can interpret this'); export function handle(ctx:unknown){return 503}";
@@ -30,9 +30,9 @@ let root: string;
 const file = (name: string) => path.join(root, name);
 
 beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), 'uwright-suite-'));
-  await mkdir(file('uwright'));
-  await writeFile(file('uwright/config.yaml'), config);
+  root = await mkdtemp(path.join(tmpdir(), 'twright-suite-'));
+  await mkdir(file('twright'));
+  await writeFile(file('twright/config.yaml'), config);
 });
 
 afterEach(async () => {
@@ -63,9 +63,9 @@ it('keeps a stable case path across edits and forks only the Markdown', async ()
   await expect(readFile(file(suitePlan(ws, second, 'playwright')))).rejects.toMatchObject({ code: 'ENOENT' });
   const current = await loadWorkspace(root);
   expect(listCases(current).map((item) => item.flow)).toEqual([flow, second]);
-  expect(selectCases(current, 'uwright/flows/billing')).toEqual([{ flow, name: 'Status', revision: rev }]);
-  expect(() => selectCases(current, 'uwright/flows/bill')).toThrow('No test cases');
-  expect(suitePlan(current, flow, 'e2e')).toBe('uwright/plans/billing/checkout/status/e2e.plan.json');
+  expect(selectCases(current, 'twright/flows/billing')).toEqual([{ flow, name: 'Status', revision: rev }]);
+  expect(() => selectCases(current, 'twright/flows/bill')).toThrow('No test cases');
+  expect(suitePlan(current, flow, 'e2e')).toBe('twright/plans/billing/checkout/status/e2e.plan.json');
   const changed = content.replace('Inspect', 'Open');
   await expect(saveCase(ws, flow, 'invalid', rev)).rejects.toThrow('name is required');
   await saveCase(ws, flow, changed, rev);
@@ -80,30 +80,30 @@ it('keeps a stable case path across edits and forks only the Markdown', async ()
 });
 
 it('derives plan paths from the configured legacy root', async () => {
-  await rm(file('uwright/config.yaml'));
-  await writeFile(file('uwright.config.yaml'), 'flowsDir: ./specs\n' + config);
+  await rm(file('twright/config.yaml'));
+  await writeFile(file('twright.config.yaml'), 'flowsDir: ./specs\n' + config);
   const ws = await loadWorkspace(root);
   await createCase(ws, 'specs/order/status.flow.md', content);
-  expect(suitePlan(ws, 'specs/order/status.flow.md', 'maestro')).toBe('uwright/plans/order/status/maestro.plan.json');
+  expect(suitePlan(ws, 'specs/order/status.flow.md', 'maestro')).toBe('twright/plans/order/status/maestro.plan.json');
   expect(listCases(await loadWorkspace(root))[0]?.flow).toBe('specs/order/status.flow.md');
 });
 
 it('rejects path escapes through missing or symlinked parents and invalid revisions', async () => {
   const ws = await loadWorkspace(root);
   await mkdir(file('elsewhere'));
-  await mkdir(file('uwright/flows'));
-  await symlink(file('elsewhere'), file('uwright/flows/link'));
+  await mkdir(file('twright/flows'));
+  await symlink(file('elsewhere'), file('twright/flows/link'));
   for (const name of ['link/a/b', '../outside', '../../x', 'a/../../x', '..', '.', 'a\\b', 'a//b'])
-    await expect(createCase(ws, 'uwright/flows/' + name + '.flow.md', content)).rejects.toThrow();
+    await expect(createCase(ws, 'twright/flows/' + name + '.flow.md', content)).rejects.toThrow();
   await createCase(ws, flow, content);
   await approveFixture(root, flow, content);
   const candidate = await author(input(flow));
   await expect(publishPlan(ws, flow, 'playwright', candidate, 'wrong')).rejects.toThrow('after verification');
   await expect(publishPlan(ws, second, 'playwright', candidate)).rejects.toThrow('different case');
-  await symlink(file('elsewhere'), file('uwright/plans'));
+  await symlink(file('elsewhere'), file('twright/plans'));
   await expect(publishPlan(ws, flow, 'playwright', candidate)).rejects.toThrow('directory');
   expect(await readdir(file('elsewhere'))).toEqual([]);
-  await writeFile(file('uwright/config.yaml'), 'flowsDir: ../\n' + config);
+  await writeFile(file('twright/config.yaml'), 'flowsDir: ../\n' + config);
   await expect(loadWorkspace(root)).rejects.toThrow('inside the workspace');
 });
 
@@ -183,7 +183,7 @@ it('runs paired plans in fresh browsers, always tears down, and records per-case
       return {
         verify() {},
         stop() {
-          return writeFile(file('uwright/config.yaml'), config.replace('example', 'other'));
+          return writeFile(file('twright/config.yaml'), config.replace('example', 'other'));
         },
       };
     },

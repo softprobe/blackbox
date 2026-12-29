@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -30,9 +31,10 @@ async function agent(...args: string[]) {
 }
 
 export async function startMcp(hostArgs: string[] = []) {
-  const server = new McpServer({ name: 'uwright', version: '0.1.0' });
+  const { name, version } = createRequire(import.meta.url)('../package.json');
+  const server = new McpServer({ name, version });
   server.registerTool(
-    'uwright_get_catalog',
+    'twright_get_catalog',
     { description: 'List flows and reusable skills', inputSchema: {} },
     async () => {
       const ws = await loadWorkspace();
@@ -48,7 +50,7 @@ export async function startMcp(hostArgs: string[] = []) {
       });
     },
   );
-  server.registerTool('uwright_validate', { description: 'Validate the workspace', inputSchema: {} }, async () => {
+  server.registerTool('twright_validate', { description: 'Validate the workspace', inputSchema: {} }, async () => {
     const ws = await loadWorkspace();
     return result({
       valid: true,
@@ -58,7 +60,7 @@ export async function startMcp(hostArgs: string[] = []) {
     });
   });
   server.registerTool(
-    'uwright_run',
+    'twright_run',
     { description: 'Run a flow', inputSchema: { flowPath: z.string(), mode: z.enum(['strict', 'heal', 'record']) } },
     async ({ flowPath, mode }) => {
       const ws = await loadWorkspace();
@@ -69,12 +71,12 @@ export async function startMcp(hostArgs: string[] = []) {
       );
     },
   );
-  server.registerTool('uwright_diff_lock', { description: 'Read lock generation', inputSchema: {} }, async () => {
+  server.registerTool('twright_diff_lock', { description: 'Read lock generation', inputSchema: {} }, async () => {
     const ws = await loadWorkspace();
     return result(await diffLocks(ws));
   });
   server.registerTool(
-    'uwright_inspect_screen',
+    'twright_inspect_screen',
     { description: 'Inspect accessibility tree at a URL', inputSchema: { urlOrDeepLink: z.string() } },
     async ({ urlOrDeepLink }) => {
       const ws = await loadWorkspace();
@@ -99,17 +101,17 @@ export async function startMcp(hostArgs: string[] = []) {
   );
   const file = z.string().min(1);
   server.registerTool(
-    'uwright_agent_drivers',
+    'twright_agent_drivers',
     { description: 'Discover native plan drivers, bindings and requirements', inputSchema: {} },
     () => agent('drivers'),
   );
   server.registerTool(
-    'uwright_agent_spec',
+    'twright_agent_spec',
     { description: 'Read a Markdown flow, its contexts, skills and ordered items', inputSchema: { flow: file } },
     ({ flow }) => agent('spec', flow),
   );
   server.registerTool(
-    'uwright_agent_propose',
+    'twright_agent_propose',
     {
       description:
         'Propose independent checks from a proof JSON file. A reviewer must approve the revision separately.',
@@ -118,7 +120,7 @@ export async function startMcp(hostArgs: string[] = []) {
     ({ flow, proof }) => agent('propose', flow, '--proof', proof),
   );
   server.registerTool(
-    'uwright_agent_plan',
+    'twright_agent_plan',
     {
       description:
         'Bind ordered JSON entries to a native module and write a new .plan.json file. Does not execute handlers.',
@@ -146,7 +148,7 @@ export async function startMcp(hostArgs: string[] = []) {
       ),
   );
   server.registerTool(
-    'uwright_agent_suite',
+    'twright_agent_suite',
     {
       description:
         'Execute reviewed, trusted suite plans for one driver. Omit scope for the entire suite. Executes code with your account permissions.',
@@ -156,7 +158,7 @@ export async function startMcp(hostArgs: string[] = []) {
       agent('suite', ...hostArgs, '--driver', driver, ...(scope !== undefined ? ['--', scope] : [])),
   );
   server.registerTool(
-    'uwright_agent_validate',
+    'twright_agent_validate',
     {
       description: 'Check every binding and plan dependency without executing handlers',
       inputSchema: { plans: z.array(file).min(1) },
@@ -164,7 +166,7 @@ export async function startMcp(hostArgs: string[] = []) {
     ({ plans }) => agent('validate', ...plans),
   );
   server.registerTool(
-    'uwright_agent_diff',
+    'twright_agent_diff',
     {
       description: 'Compare a plan with the workspace or a previous plan',
       inputSchema: { plan: file, previous: file.optional() },
@@ -172,7 +174,7 @@ export async function startMcp(hostArgs: string[] = []) {
     ({ plan, previous }) => agent('diff', plan, ...(previous ? [previous] : [])),
   );
   server.registerTool(
-    'uwright_agent_run',
+    'twright_agent_run',
     {
       description:
         'Run reviewed, trusted plans only. Executes native code with your environment, network and filesystem permissions.',
@@ -181,7 +183,7 @@ export async function startMcp(hostArgs: string[] = []) {
     ({ plans }) => agent('run', ...hostArgs, '--', ...plans),
   );
   server.registerTool(
-    'uwright_agent_evidence',
+    'twright_agent_evidence',
     { description: 'Read saved agent run evidence by evidenceFile', inputSchema: { evidenceFile: file } },
     ({ evidenceFile }) => agent('evidence', evidenceFile),
   );

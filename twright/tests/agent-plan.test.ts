@@ -6,7 +6,7 @@ import { agentSpec, createPlan, diffPlan, implementationSnapshot, validatePlan }
 import { loadWorkspace } from '../src/workspace.js';
 import { approveFixture } from './approved-fixture.js';
 
-const flow = 'uwright/flows/status.flow.md';
+const flow = 'twright/flows/status.flow.md';
 const out = 'status.plan.json';
 const moduleFile = 'status.mjs';
 const bindings = 'bindings.json';
@@ -18,13 +18,13 @@ let root: string;
 const write = (name: string, content: string) => writeFile(path.join(root, name), content);
 
 beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), 'uwright-agent-'));
-  await mkdir(path.join(root, 'uwright/flows/assets'), { recursive: true });
-  await write('uwright/config.yaml', 'target: {baseUrl: https://example.test}');
+  root = await mkdtemp(path.join(tmpdir(), 'twright-agent-'));
+  await mkdir(path.join(root, 'twright/flows/assets'), { recursive: true });
+  await write('twright/config.yaml', 'target: {baseUrl: https://example.test}');
   await write(flow, steps);
   await approveFixture(root, flow, steps);
-  await write('uwright/flows/CONTEXT.md', 'Read the active heading');
-  await write('uwright/flows/assets/data.txt', 'example');
+  await write('twright/flows/CONTEXT.md', 'Read the active heading');
+  await write('twright/flows/assets/data.txt', 'example');
   await write(moduleFile, "import './helper.mjs'; throw new Error('must not execute'); export async function run() {}");
   await write('helper.mjs', 'export const expected = 1;');
   await write(bindings, JSON.stringify(entries));
@@ -37,7 +37,7 @@ afterEach(async () => {
 it('includes inherited context and disambiguates repeated steps by source line without executing imports', async () => {
   const ws = await loadWorkspace(root);
   const spec = agentSpec(ws, flow);
-  expect(spec.contexts).toEqual([{ path: 'uwright/flows/CONTEXT.md', source: 'Read the active heading' }]);
+  expect(spec.contexts).toEqual([{ path: 'twright/flows/CONTEXT.md', source: 'Read the active heading' }]);
   const { plan } = await createPlan(ws, options);
   expect(plan.items.map((i) => i.id)).toEqual([5, 7, 8, 10, 12].map((line) => flow + ':' + line));
   expect(plan.items[3]?.kind).toBe('check');
@@ -48,8 +48,8 @@ it('includes inherited context and disambiguates repeated steps by source line w
 
 it.each([
   flow,
-  'uwright/flows/CONTEXT.md',
-  'uwright/flows/assets/data.txt',
+  'twright/flows/CONTEXT.md',
+  'twright/flows/assets/data.txt',
   moduleFile,
   'helper.mjs',
 ])('rejects stale %s', async (file) => {
@@ -163,10 +163,10 @@ it('pins package dependencies and rejects untrackable imports', async () => {
 it.each([
   'helper.mjs',
   flow,
-  'uwright/flows/CONTEXT.md',
-  'uwright/flows/assets/data.txt',
+  'twright/flows/CONTEXT.md',
+  'twright/flows/assets/data.txt',
 ])('rejects changes to %s between validation, execution and verification', async (name) => {
-  const asset = 'uwright/flows/assets/fixture.bin';
+  const asset = 'twright/flows/assets/fixture.bin';
   await writeFile(path.join(root, asset), Buffer.from([0xff, 0x01]));
   const ws = await loadWorkspace(root);
   await createPlan(ws, options);
