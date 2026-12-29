@@ -1,0 +1,43 @@
+name: Twright CI
+
+on:
+  pull_request:
+    paths: ['twright/**', '.github/workflows/twright-*.yml']
+  push:
+    branches: [main]
+    paths: ['twright/**', '.github/workflows/twright-*.yml']
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: twright
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /twright/
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: twright/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run verify
+      - run: npm pack
+        if: github.ref_type == 'tag'
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: twright-package
+          path: twright/twright-*.tgz
+          if-no-files-found: error
+          retention-days: 1

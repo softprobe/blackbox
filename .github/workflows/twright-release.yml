@@ -1,0 +1,43 @@
+name: Twright release
+
+on:
+  push:
+    tags: ['twright-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: ./.github/workflows/twright-ci.yml
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: twright-package
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - name: Check the release tag against the packed package
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_REF_NAME" =~ ^twright-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected a tag like twright-v1.2.3"
+            exit 1
+          fi
+          tar -xOf twright-*.tgz package/package.json | node -e '
+            const pkg = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+            if (pkg.name !== "twright" || "twright-v" + pkg.version !== process.env.GITHUB_REF_NAME) {
+              throw Error("Tag must match the packed twright package name and version")
+            }
+          '
+      - run: npm publish twright-*.tgz --ignore-scripts --access public --provenance

@@ -6,6 +6,8 @@ Your business runs on software. How much of what happens inside it can you go ba
 
 It’s the flight recorder for your business. It keeps a record of what customers do, what models see and generate, which tools agents call, and what your services send back. Keep that record affordably at scale and learn which workflows succeed, where customers get stuck, and how your agents handle real requests.
 
+For Markdown end-to-end tests, see [Twright](twright/README.md). Twright runs on Node.js and can use Blackbox sessions and Arex injection when a test needs them. You can install and run either product on its own.
+
 [![Blackbox Explorer follows a flight search from browser replay through the agent’s travel_search tool to the airline’s HTTP response.](docs/images/flight-search.gif)](https://docs.softprobe.ai/en/blackbox/#watch-a-session-in-explorer)
 
 - **Inspect the full session in [Softprobe Explorer](https://blackbox.softprobe.ai/explorer).** Replay the browser session, read model inputs and outputs, and trace tool calls into backend traces with full HTTP request and response bodies. Trajectory shows what happened in order. Session Graph shows how the calls connect.
@@ -111,6 +113,15 @@ Pull request CI reuses Rust build outputs from successful runs of the same PR. D
 | SQLite | Isolated |
 | PostgreSQL | Isolated |
 | PostgreSQL | Shared |
+
+## Build and release each product
+
+| Product | Build from source | Install | Release |
+| --- | --- | --- | --- |
+| Blackbox | Run `make bundle` at the repository root. It builds Explorer and the Rust server. | Unpack the [native archive](https://github.com/softprobe/blackbox/releases) and run `bin/blackbox up`. | [Blackbox release](.github/workflows/release.yml) handles `v*` tags and publishes GitHub Releases. |
+| [Twright](twright/README.md) | Run `npm ci` and `npm run build` in `twright/`. | Run `npm install -D twright` in a test project after the [first npm publication](twright/RELEASING.md). | [Twright release](.github/workflows/twright-release.yml) publishes to npm when `twright-vX.Y.Z` matches the package version. |
+
+[Twright CI](.github/workflows/twright-ci.yml) checks changes under `twright/` and its workflows. Blackbox and Arex CI skip changes confined to those paths. A pull request that changes both products runs both sets of checks.
 
 ## Download CI builds
 

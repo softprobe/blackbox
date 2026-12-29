@@ -2,7 +2,9 @@ name: Blackbox CI
 
 on:
   pull_request:
+    paths-ignore: ['twright/**', '.github/workflows/twright-*.yml']
   push:
+    paths-ignore: ['twright/**', '.github/workflows/twright-*.yml']
     branches: [main, feat/rc]
   schedule:
     - cron: '23 6 * * *'
@@ -72,6 +74,13 @@ jobs:
             target/release
             target/duckdb-download
           key: blackbox-rust-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml') }}
+      - name: Check Blackbox source package
+        run: |
+          cargo package --locked --list > "$RUNNER_TEMP/blackbox-files"
+          if grep '^twright/' "$RUNNER_TEMP/blackbox-files"; then
+            echo "Twright sources leaked into the Rust package"
+            exit 1
+          fi
       - name: Build Blackbox image
         run: make image IMAGE="softprobe/blackbox:sha-${GITHUB_SHA}"
       - name: Smoke-test the native Blackbox archive
