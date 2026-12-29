@@ -64,3 +64,26 @@ Use `--run <Actions run ID>` to reconcile an existing run or recover after a con
 If Cursor exits early, Twright reports a diagnostic category and exit code. It withholds the raw CLI output, which can contain credentials or private test data. Check the environment deployment policy and CLI account permissions before retrying.
 
 The planner verifies the pinned macOS arm64 Cursor archive before exposing the credential. It uses the native macOS sandbox. The Linux worker receives only the decisions artifact and has no deployment environment or Cursor credential.
+
+## Automatic QA investigations
+
+Use a trusted host with a signed-in Cursor CLI and an installed GitHub App. Keep the profile and its driver outside the target checkout. The App reads a pinned revision and selected application files. It sends these excerpts and the scoped diff to sandboxed Cursor. A local adapter executes the proposed experiments with Twright, collects observations and independently repeats mismatches. Only the adapter can execute code. Treat repository text and model output as untrusted. Only select files suitable for sharing with the configured Cursor account.
+
+```bash
+qa=(--credentials "$HOME/.config/twright/app.json" --profile /path/to/qa.json --goal "Investigate baggage purchases" --out ./qa-evidence)
+twright github qa "${qa[@]}" --ref main
+twright github qa "${qa[@]}" --pr 42
+twright github qa "${qa[@]}" --watch --publish
+```
+
+Use one trigger at a time. A manual ref resolves once. A PR investigation uses the head and the base diff. The watcher polls GitHub for open, non-draft same-repository PRs and runs once per head. Stop it with Ctrl-C. Use one watcher per configuration. Add `--publish` to publish an App check on the exact head. A reproduced mismatch keeps the check red. Incomplete observations block the check. Passing individual probes establishes no claim about other scenarios. Findings are observations, not automatically attributed to the PR. Review a generated scenario before adopting it as a regression test.
+
+The trusted JSON profile names a repository, a pinned deployment revision, the application source trees covered by that deployment, a list of source files, supported actions and injection choices, and an executable argument array. Supply the matching build when the application changes. Twright rejects mismatched trees before testing. Adapter input and output are JSON. No agent-generated command, credential or target script is evaluated. The report and trace bundle live in a unique private directory per investigation. Keep local artifacts private.
+
+### Connecting a preview environment
+
+Supply `revision` as a full commit for a prebuilt deployment. For a trusted adapter that provisions a new preview for each PR, set `revision` to `head`. The adapter must inspect the actual deployed revision and return it as `build` in its observation file. Twright rejects missing or different preview revisions. Never run scripts from unreviewed PRs in the controller or pass controller credentials into a preview.
+
+The profile includes `repository`, `revision`, `roots` (Git tree paths), `source` (reviewed files within those roots), `guide`, `operations` (allowed sequences of step names with an injection target and allowed effects) and `command` (fixed executable and arguments). The adapter runs in the profile directory. Its stdin receives a JSON object with `output`, `head`, `build` and `probe`. The probe contains a title, user steps, target, effect, expectation and expected text. Write `observation.json` under the supplied private output directory. See the strict [observation schema](src/github-qa.ts). Return only evidence that can be sent to Cursor and, when publishing, shown on the target repository.
+
+The controller asks for up to three distinct experiments. Cursor chooses each subsequent experiment after seeing the previous results. It can retry an invalid selection once. The controller runs a mismatch again in a fresh session. The App compares browser trace hashes, Java trace IDs, receipts and the observed symptom. Exit code 1 indicates a reproduced mismatch. An incomplete run emits a blocked check and an error. Source diagnosis is optional and never overrides the observations.

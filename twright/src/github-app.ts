@@ -41,7 +41,7 @@ async function api(token: string, path: string, method = 'GET', body?: unknown) 
   return response.json() as Promise<unknown>;
 }
 
-async function connect(file: string, repository: string) {
+export async function connect(file: string, repository: string, permissions?: Record<string, string>) {
   const info = await lstat(file);
   if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid!())
     throw Error('Use a private App credentials file owned by this account (mode 0600).');
@@ -52,6 +52,7 @@ async function connect(file: string, repository: string) {
   const granted = z.object({ token: z.string() }).parse(
     await api(jwt(app), '/app/installations/' + installation.id + '/access_tokens', 'POST', {
       repositories: [repository.split('/')[1]],
+      permissions,
     }),
   );
   return {
