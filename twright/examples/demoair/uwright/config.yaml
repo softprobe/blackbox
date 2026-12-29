@@ -1,0 +1,17 @@
+version: "2"
+flowsDir: ./uwright/flows
+lockDir: ./uwright/locks
+artifactsDir: ./uwright/local/artifacts
+target:
+  platform: web
+  baseUrl: https://demoair.softprobe.ai/
+  browser: chromium
+  headless: true
+ai:
+  provider: openai
+  defaultModel: gpt-4.1-mini
+  maxStepsPerExplore: 10
+  maxModelCallsPerFlow: 40
+execution:
+  runtime: legacy
+  defaultTimeoutMs: 10000

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+**/.uwright/artifacts/
+**/.uwright/lock/.write-lock/
+**/.uwright/lock/e2e/**/.write-lock/
+**/.uwright/lock/e2e/**/.transaction/
+**/.uwright/lock/.transaction/
+**/.uwright/lock/**/*.tmp-*
+**/.uwright/lock/generations/
+**/.uwright/legacy-locks/
+*.tgz
+.env
+.env.*
+!.env.example

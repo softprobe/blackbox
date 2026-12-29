@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "source": "uwright/flows/flight-search.flow.md",
+  "sourceHash": "a3b8deb49b0a7b660b21286678cbbc4c37de6bc05ed8655bcf00e8ac92a4f938",
+  "contextHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "steps": [
+    {
+      "kind": "actions",
+      "text": "Open the flight search home page at `/`.",
+      "actions": [
+        {
+          "kind": "open",
+          "url": "https://demoair.softprobe.ai/"
+        }
+      ]
+    },
+    {
+      "kind": "actions",
+      "text": "Select `London Heathrow (LHR)` as the departure airport and `Paris Charles de Gaulle (CDG)` as the arrival airport. Keep the default departure date.",
+      "actions": [
+        {
+          "kind": "select",
+          "locator": {
+            "role": "combobox",
+            "name": "Departure Airport"
+          },
+          "valueSource": {
+            "type": "literal",
+            "value": "London Heathrow (LHR)"
+          }
+        },
+        {
+          "kind": "select",
+          "locator": {
+            "role": "combobox",
+            "name": "Arrival Airport"
+          },
+          "valueSource": {
+            "type": "literal",
+            "value": "Paris Charles de Gaulle (CDG)"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "actions",
+      "text": "Click the Search button.",
+      "actions": [
+        {
+          "kind": "click",
+          "locator": {
+            "role": "button",
+            "name": " Search"
+          }
+        }
+      ]
+    }
+  ],
+  "setup": [],
+  "teardown": [],
+  "outcomes": [
+    {
+      "kind": "locator_state",
+      "locator": {
+        "role": "button",
+        "name": "Select →",
+        "nth": 0
+      },
+      "state": "visible"
+    }
+  ]
+}

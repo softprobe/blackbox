@@ -1,0 +1,5 @@
+/local/
+/locks/**/.write-lock/
+/locks/**/.transaction/
+/locks/**/*.tmp-*
+/locks/generations/
