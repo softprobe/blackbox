@@ -25,6 +25,8 @@ jobs:
             target: darwin-arm64
           - runner: macos-15-intel
             target: darwin-amd64
+            # The 26.7.0 Intel SEA binary crashes before running its entry point.
+            node: '26.15.1'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     defaults:
@@ -39,7 +41,7 @@ jobs:
           sparse-checkout: /twright/
       - uses: actions/setup-node@v6
         with:
-          node-version: 26.7.x
+          node-version: ${{ matrix.node || '26.7.x' }}
           cache: npm
           cache-dependency-path: twright/package-lock.json
       - name: Check Twright version

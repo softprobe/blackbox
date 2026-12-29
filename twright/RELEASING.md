@@ -17,7 +17,7 @@ Run `twright init` and `twright watch` from your project. The executable unpacks
 
 ## Build locally
 
-From this repository's `twright/` directory with Node.js 26.7.x and npm, run the commands below. The build only needs this directory.
+Use Node.js 26.15.1 for Intel Macs and 26.7.x for Apple Silicon and Linux. Intel executables built with Node.js 26.7.0 crash during startup. Run these commands in `twright/` with npm. The build only needs this directory.
 
 ```sh
 npm ci

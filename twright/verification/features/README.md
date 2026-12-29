@@ -5,7 +5,7 @@ Use this map to choose the user path and its focused regression checks. The full
 ## Baseline
 
 - Run commands from the `twright/` package directory.
-- Use Node.js 26.7.x and install project dependencies with `npm ci`.
+- Choose the [Node.js version for your platform](../../RELEASING.md#build-locally) and install project dependencies with `npm ci`.
 - Install Chromium with `npx playwright install chromium` before the first browser check.
 - Tests start local pages and temporary workspaces. Do not point them at a customer's app or data.
 - Most model behavior tests stub the provider boundary. Follow the [live AI instructions](../README.md#drive) when you need a real ADC request through all three e2e model roles.

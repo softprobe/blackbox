@@ -22,7 +22,7 @@ The CLI creates and validates workspaces, runs flows, and manages locks. The MCP
 
 Preconditions:
 
-- Build the CLI with `npm run build`. To test the executable, run `npm run build:binary` with Node.js 26.7.x.
+- Build the CLI with `npm run build`. To test the executable, run `npm run build:binary` with the [Node.js version for your platform](../../RELEASING.md#build-locally).
 - The smoke tests create and remove their own temporary workspace.
 
 - **Installed executable.** Run `npm run build:binary && npm run test:binary`. It opens the embedded UI with a fresh home and empty PATH, runs `init` and `validate`, and checks strict-run reporting.
