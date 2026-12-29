@@ -104,6 +104,7 @@ export type RunSuiteOptions = MaestroOptions &
     driver: Driver;
     headed?: boolean;
     withWeb?: WebHost;
+    onResult?: (flow: string, passed: boolean, inconclusive?: boolean) => void;
   };
 
 export async function runSuite(options: RunSuiteOptions) {
@@ -169,6 +170,8 @@ export async function runSuite(options: RunSuiteOptions) {
         error: redact(error instanceof Error ? error.message : String(error)),
       });
     }
+    const last = results.at(-1)!;
+    options.onResult?.(flow, last.passed, last.inconclusive);
   }
   return { passed: results.every((result) => result.passed), results };
 }
