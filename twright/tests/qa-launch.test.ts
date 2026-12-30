@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest';
-import worker, { QaControl } from '../recordings/worker.mjs';
+import site from '../recordings/site.mjs';
 import { validateProbe } from '../src/github-qa.js';
 import { digest } from '../src/qa-hosting.js';
-import { targets } from '../src/qa-runner.js';
+import { QaController, targets } from '../src/qa-runner.js';
+import { QaStore } from '../src/qa-store.js';
 import { planSuite } from '../src/qa-suite.js';
 
 const repository = 'owner/shop',
@@ -14,33 +15,38 @@ const operator = 'Basic ' + btoa('operator:' + crypto.randomUUID());
 const publisher = 'Bearer ' + crypto.randomUUID();
 const task = { repository, kind: 'pr', ref: '8', head, goal: 'Test retry', strategy: 'extend' };
 function setup() {
-  const store = new Map();
-  const control = new QaControl(
-    {
-      blockConcurrencyWhile: (f: () => Promise<unknown>) => f(),
-      storage: {
-        get: async (k: string) => store.get(k),
-        put: async (k: string, v: unknown) => store.set(k, v),
-        setAlarm: async () => {},
-      },
+  const store = new QaStore(':memory:');
+  const control = new QaController(store.db, {
+    repository,
+    goal: task.goal,
+    webhookSecret: crypto.randomUUID(),
+    current: async () => {
+      throw Error();
     },
-    { REPOSITORY: repository },
-  );
+    catalog: async () => [target],
+    recover: async () => {},
+    async execute(_job, live) {
+      live.update({ message: 'starting' });
+      await new Promise((resolve) => live.signal.addEventListener('abort', resolve, { once: true }));
+      live.signal.throwIfAborted();
+    },
+  });
   const env = {
     REPOSITORY: repository,
     VIEWER_HASHES: JSON.stringify([digest(operator), digest(viewer)]),
     OPERATOR_HASHES: JSON.stringify([digest(operator)]),
     PUBLISHER_HASH: digest(publisher),
-    CONTROL: { get: () => control, idFromName: () => 0 },
+    CONTROL: control,
+    RECORDINGS: store,
   };
-  const call = (path: string, authorization: string, data?: unknown, site = origin) => {
+  const call = (path: string, authorization: string, data?: unknown, source = origin) => {
     const body = JSON.stringify(data);
-    return worker.fetch(
+    return site.fetch(
       new Request(origin + '/api/qa' + path, {
         method: body ? 'POST' : 'GET',
         headers: {
           Authorization: authorization,
-          Origin: site,
+          Origin: source,
           'Content-Type': 'application/json',
           'Content-Length': String(body?.length ?? 0),
         },
@@ -49,34 +55,30 @@ function setup() {
       env,
     );
   };
-  const runner = crypto.randomUUID();
-  const poll = (data = {}) =>
-    call('/runner', publisher, { runner, catalog: [{ repository, targets: [target] }], ...data });
-  return { call, poll };
+  return { call, control, store };
 }
-it('requires a trusted runner and a same-origin operator, then binds one job to its selected revision', async () => {
-  const { call, poll } = setup();
+it('requires an online controller and same-origin operator, then binds one job to its selected revision', async () => {
+  const { call, control, store } = setup();
   expect((await call('/start', operator, task)).status).toBe(503);
-  expect((await poll()).status).toBe(200);
+  await control.tick();
   for (const role of ['', viewer, publisher]) expect((await call('/start', role, task)).status).toBe(403);
-  expect((await call('/runner', operator, {})).status).toBe(403);
+  expect((await call('/runner', publisher, {})).status).toBe(404);
   expect((await call('/start', operator, task, 'https://other.test')).status).toBe(403);
   expect((await call('/start', operator, { ...task, head: 'b'.repeat(40) })).status).toBe(400);
   expect((await call('/start', operator, { ...task, repository: 'outside/demo' })).status).toBe(400);
   const { id } = await (await call('/start', operator, { ...task, command: 'never' })).json();
   expect(id).toBeTruthy();
   expect((await call('/start', operator, task)).status).toBe(409);
-  const { job } = await (await poll()).json();
+  const tick = control.tick();
+  const { job } = await (await call('', operator)).json();
   expect(job).toMatchObject({ ...task, id, status: 'running' });
   expect(job.command).toBeUndefined();
-  expect((await poll({ runner: crypto.randomUUID() })).status).toBe(409);
-  await poll({ id, progress: { message: 'starting' } });
   expect((await (await call('', operator)).json()).progress.message).toBe('starting');
   expect((await call('/stop', operator, { id: 'wrong' })).status).toBe(409);
   expect((await call('/stop', operator, { id })).status).toBe(200);
-  expect((await (await poll()).json()).job.status).toBe('stopping');
-  await poll({ id, status: 'stopped' });
+  await tick;
   expect((await (await call('', operator)).json()).job.status).toBe('stopped');
+  store.db.close();
 });
 it('lists same-repository pull requests and branch SHAs only', async () => {
   const pr = { number: 8, draft: false, title: 'Retry', head: { sha: head, repo: { full_name: repository } } };
@@ -141,20 +143,4 @@ it('reads committed regression bundles and Markdown at the chosen SHA, without l
     ['twright/flows/checkout/pay.flow.md', false],
   ]);
   expect(found[0]?.probe?.driver).toEqual(values['driver.mjs']);
-});
-it('blocks a disconnected owner and refuses to transfer a running sandbox to another controller', async () => {
-  const { call, poll } = setup();
-  await poll();
-  const { id } = await (await call('/start', operator, task)).json();
-  expect((await (await poll()).json()).job.id).toBe(id);
-  const now = Date.now();
-  const time = vi.spyOn(Date, 'now').mockReturnValue(now + 95000);
-  try {
-    const state = await (await call('', operator)).json();
-    expect(state.online).toBe(false);
-    expect(state.job.status).toBe('blocked');
-    expect((await (await poll({ runner: crypto.randomUUID() })).json()).job).toBeNull();
-  } finally {
-    time.mockRestore();
-  }
 });

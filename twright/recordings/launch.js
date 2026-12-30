@@ -26,13 +26,13 @@ function strategyChanged() {
 function availability() {
   const online = controlState?.online && controlState.catalog?.length > 0;
   $('availability').classList.toggle('offline', !online);
-  $('availability').textContent = online ? 'Runner online' : 'Runner offline';
+  $('availability').textContent = online ? 'Cloud online' : 'Cloud offline';
   const target = revision();
   $('commit-label').textContent = target
     ? 'Commit ' + target.head.slice(0, 12) + ' · Verified again at launch'
     : online
       ? 'No matching targets.'
-      : 'Start a connected Twright runner to continue.';
+      : 'The cloud controller is unavailable.';
   $('submit-run').disabled = !online || !target || activeJob(controlState?.job);
 }
 function updateTargets(prefer) {
@@ -76,7 +76,7 @@ function liveShell() {
   $('live').hidden = false;
   $('panel').replaceChildren();
   $('live-title').textContent = 'Starting QA run';
-  $('activity').textContent = 'Connecting to the runner…';
+  $('activity').textContent = 'Connecting to Twright…';
   if (activityId !== liveId()) {
     activities = [];
     activityId = liveId();
@@ -148,10 +148,10 @@ function renderLive({ job, progress: p, online }) {
   const elapsed = timeLabel(Math.max(0, Math.floor((Date.now() - job.started) / 1000)));
   const message =
     !online && active
-      ? 'Waiting for runner connection'
+      ? 'Waiting for Twright'
       : stopping
         ? 'Stopping after the current operation…'
-        : job.message || p.message || 'Waiting for the runner';
+        : job.message || p.message || 'Waiting for Twright';
   document.title = (active ? 'Live · ' : '') + job.repository + ' · Twright QA';
   $('repo').replaceChildren(icon('folder'), document.createTextNode(job.repository));
   $('live-title').textContent = job.label;
@@ -183,7 +183,7 @@ function renderLive({ job, progress: p, online }) {
       ? 'Preparing the sandbox'
       : job.strategy === 'saved'
         ? 'Loading saved tests'
-        : 'Cursor QA'
+        : 'Cursor Cloud Agent'
     : 'Investigation ended';
   $('waiting-note').textContent = active ? 'The live browser will appear when Playwright starts.' : message;
   $('live-caption').textContent = 'Playwright sandbox' + (p.attempt ? ' · Attempt ' + p.attempt : '');

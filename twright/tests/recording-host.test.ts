@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import worker from '../recordings/worker.mjs';
+import site from '../recordings/site.mjs';
 import { digest } from '../src/qa-hosting.js';
 
 it('enforces separate publisher and viewer rights on HTML, ranges and raw bytes', async () => {
@@ -23,9 +23,9 @@ it('enforces separate publisher and viewer rights on HTML, ranges and raw bytes'
     },
   };
   const get = (suffix: string, auth: string, range = '') =>
-    worker.fetch(new Request(url + suffix, { headers: { Authorization: auth, Range: range } }), env);
+    site.fetch(new Request(url + suffix, { headers: { Authorization: auth, Range: range } }), env);
   const put = (auth: string, bytes: Buffer) =>
-    worker.fetch(
+    site.fetch(
       new Request(url + '.webm', {
         method: 'PUT',
         body: new Uint8Array(bytes),

@@ -1,11 +1,11 @@
 import { lstat, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { z } from 'zod';
 import { connect } from './github-app.js';
 import { observation, profile, validateProbe, verifyPair } from './github-qa.js';
 import { dashboardId, digest, hostVideos } from './qa-hosting.js';
-import { propose } from './qa-regression.js';
+import { loadCase, propose, regressionFiles } from './qa-regression.js';
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const number = z.number().int().positive();
@@ -44,6 +44,8 @@ export function readReport(raw: unknown, repo: string) {
       pr: number,
       head: sha,
       build: sha,
+      base: sha.optional(),
+      origins: z.array(z.string()).optional(),
       check: z.string(),
       entries: z
         .array(
@@ -51,13 +53,14 @@ export function readReport(raw: unknown, repo: string) {
             probe: z.object({ title: z.string(), steps: z.array(z.string()) }).passthrough(),
             first: observation,
             repeat: observation.optional(),
+            baseline: observation.optional(),
           }),
         )
         .min(1)
         .max(4),
     })
     .parse(raw);
-  const entries = parsed.entries.map(({ probe, first, repeat }) => {
+  const entries = parsed.entries.map(({ probe, first, repeat, baseline }) => {
     const { title, steps, ...source } = probe;
     const validated = validateProbe(source);
     if ((first.verdict === 'mismatch') !== Boolean(repeat) || (repeat && !verifyPair(first, repeat)))
@@ -69,7 +72,16 @@ export function readReport(raw: unknown, repo: string) {
           JSON.stringify(run.facts.upstream) !== JSON.stringify(validated.deliveries))
       )
         throw Error('Evidence does not match the proposed test.');
-    return { probe: validated, first, repeat };
+    if (
+      baseline &&
+      (!repeat ||
+        !parsed.base ||
+        parsed.base !== baseline.build ||
+        !isDeepStrictEqual(baseline.facts.upstream, validated.deliveries) ||
+        (baseline.verdict === 'mismatch' && !verifyPair(first, baseline)))
+    )
+      throw Error('Unverified base comparison.');
+    return { probe: validated, first, repeat, baseline };
   });
   const prefix = 'https://github.com/' + repo + '/runs/';
   if (!parsed.check.startsWith(prefix) || !/^\d+$/.test(parsed.check.slice(prefix.length)))
@@ -88,7 +100,7 @@ function playback(videos: { run: number; url: string }[]) {
   ].join('\n');
 }
 
-export function summary(report: Report, videos: { run: number; url: string }[]) {
+export function summary(report: Report, videos: { run: number; url: string }[], testPR?: number) {
   const cleaned = (text: string) =>
     text
       .replace(/[^a-zA-Z0-9 .,:$()_-]/g, ' ')
@@ -104,9 +116,11 @@ export function summary(report: Report, videos: { run: number; url: string }[]) 
       report.check +
       ') · Tested `' +
       report.head.slice(0, 12) +
-      '` · Observations may predate this change.',
+      (testPR
+        ? '` · Compared with base `' + report.base!.slice(0, 12) + '`'
+        : '` · Observations may predate this change.'),
   ];
-  for (const [i, { probe, first, repeat }] of report.entries.entries()) {
+  for (const [i, { probe, first, repeat, baseline }] of report.entries.entries()) {
     const { facts } = first;
     lines.push(
       '',
@@ -123,18 +137,37 @@ export function summary(report: Report, videos: { run: number; url: string }[]) 
     );
     if (facts.exception) lines.push('', 'Uncaught browser exception · ' + cleaned(facts.exception));
     else if (repeat) lines.push('', 'Observed · ' + cleaned(facts.modal));
-    lines.push('', choice(i));
+    if (baseline)
+      lines.push(
+        '',
+        baseline.verdict === 'matched'
+          ? '**New regression** · The same test passed on the base.'
+          : '**Pre-existing failure** · The base reproduced the same symptom.',
+      );
+    if (!testPR) lines.push('', choice(i));
   }
   if (videos.length) lines.push('', playback(videos));
-  lines.push('', 'Maintainers can select a test above to open a separate regression PR against this branch.');
+  if (testPR)
+    lines.push(
+      '',
+      '[Review regression PR #' +
+        testPR +
+        '](https://github.com/' +
+        report.repository +
+        '/pull/' +
+        testPR +
+        ') · Select its branch in **Saved regressions** to replay without generating tests.',
+    );
+  else lines.push('', 'Maintainers can select a test above to open a separate regression PR against this branch.');
   return lines.join('\n');
 }
 
-async function live(query: Client['query'], report: Report) {
+async function live(query: Client['query'], report: Report, compareBase = false) {
   const result = z
     .object({
       state: z.literal('open'),
       draft: z.literal(false),
+      ...(compareBase ? { base: z.object({ sha: z.literal(report.base!) }) } : {}),
       head: z.object({
         sha: z.literal(report.head),
         ref: z.string(),
@@ -144,6 +177,61 @@ async function live(query: Client['query'], report: Report) {
     .safeParse(await query('/pulls/' + report.pr));
   if (!result.success) throw Error('Stale review. Run QA on the current same-repository head.');
   return result.data.head.ref;
+}
+
+export async function automaticReview(
+  credentials: string,
+  repository: string,
+  raw: unknown,
+  dashboard: string,
+  signal: AbortSignal,
+) {
+  const report = readReport(raw, repository);
+  const generated = report.entries.filter((_, i) => report.origins?.[i] === 'Cursor').map((e) => e.probe);
+  if (
+    !report.base ||
+    report.origins?.length !== report.entries.length ||
+    generated.length < 2 ||
+    report.entries.some((e) => !!e.repeat !== !!e.baseline)
+  )
+    throw Error('Incomplete cloud investigation.');
+  signal.throwIfAborted();
+  const writer = await connect(credentials, repository, { pull_requests: 'write', contents: 'write' });
+  const query: Client['query'] = async (path, method, body) => {
+    signal.throwIfAborted();
+    return writer.query(path, method, body);
+  };
+  const base = await live(query, report, true);
+  const testPR = await propose(query, repository, report.pr, report.head, base, generated, dashboard);
+  const saved = z
+    .object({
+      state: z.literal('open'),
+      base: z.object({ ref: z.literal(base), sha: z.literal(report.head) }),
+      head: z.object({ sha, repo: z.object({ full_name: z.literal(repository) }) }),
+    })
+    .parse(await query('/pulls/' + testPR));
+  z.object({ parents: z.array(z.object({ sha: z.literal(report.head) })).length(1) }).parse(
+    await query('/git/commits/' + saved.head.sha),
+  );
+  for (const probe of generated) {
+    const id = digest(JSON.stringify(regressionFiles(probe))).slice(0, 16);
+    const actual = validateProbe(await loadCase(query, saved.head.sha, 'twright/regressions/' + id));
+    if (!isDeepStrictEqual(actual, probe)) throw Error('Test PR did not preserve the executed case.');
+  }
+  await live(query, report, true);
+  const body = summary(report, [], testPR).replace(
+    '[View check](',
+    '[View run in Twright](' + dashboard + ') · [View check](',
+  );
+  const comment = z
+    .object({
+      id: number,
+      body: z.literal(body),
+      user: z.object({ login: z.literal(writer.app.slug + '[bot]') }),
+      issue_url: z.literal('https://api.github.com/repos/' + repository + '/issues/' + report.pr),
+    })
+    .parse(await query('/issues/' + report.pr + '/comments', 'POST', { body }));
+  return { comment: comment.id, testPR };
 }
 
 export async function approved(client: Client, node: string, body: string) {

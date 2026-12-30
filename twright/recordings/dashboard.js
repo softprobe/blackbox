@@ -262,7 +262,10 @@ function render() {
       el('span', '', 'line'),
       github('App build ' + current.build.slice(0, 8), '/commit/' + current.build),
     );
-  const status = el('span', c.failed ? 'Failure reproduced' : 'Passed', 'badge ' + (c.failed ? 'failed' : 'passed'));
+  const verdict = r.base ? (r.matched ? 'Base passed' : 'Base failed') :
+    c.comparison === 'matched' ? 'New regression' : c.comparison === 'mismatch' ? 'Pre-existing failure' :
+    c.failed ? 'Failure reproduced' : 'Passed';
+  const status = el('span', verdict, 'badge ' + (r.matched ? 'passed' : 'failed'));
   $('meta').replaceChildren(
     status,
     el('span', r.driver[0].toUpperCase() + r.driver.slice(1)),
@@ -274,7 +277,7 @@ function render() {
   if (current.check) $('actions').append(github('GitHub check', '/runs/' + current.check, 'btn'));
   if (c.regression)
     $('actions').append(github('Review regression #' + c.regression, '/pull/' + c.regression, 'btn primary'));
-  else if (pr && current.comment)
+  else if (pr && current.comment && !c.origin)
     $('actions').append(
       github('Add as regression test', '/pull/' + pr + '#issuecomment-' + current.comment, 'btn primary'),
     );
@@ -312,7 +315,7 @@ function render() {
   });
   const select = $('attempts');
   select.replaceChildren();
-  c.runs.forEach((_, i) => select.append(new Option(i ? 'Reproduction' : 'First attempt', i)));
+  c.runs.forEach((item, i) => select.append(new Option(item.base ? 'PR base · ' + item.base.slice(0, 8) : i ? 'Reproduction' : 'First attempt', i)));
   select.value = attempt;
   select.hidden = c.runs.length < 2;
   select.onchange = () => {

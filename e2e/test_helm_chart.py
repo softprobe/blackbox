@@ -149,3 +149,62 @@ def test_split_keeps_unscoped_extra_volumes_on_every_role(tmp_path):
         assert ("policy" in names) is query
         assert "ca" in names
         assert all("roles" not in volume for volume in volumes)
+
+
+@pytest.mark.skipif(not shutil.which("helm"), reason="requires Helm")
+def test_twright_uses_one_blackbox_image_without_warehouse_credentials():
+    digest = "sha256:" + "b" * 64
+    values = {
+        "image": {"repository": "example.org/blackbox", "digest": digest},
+        "serviceAccountName": "warehouse",
+        "extraEnv": [{"name": "EXPLORER_PUBLIC_URL", "value": "https://example.org"}],
+        "extraVolumes": [{"name": "ca", "configMap": {"name": "ca"}}],
+        "twright": {
+            "serviceAccountName": "qa",
+            "existingSecret": "server-config",
+            "existingClaim": "recordings",
+        },
+    }
+    output = subprocess.check_output(
+        ["helm", "template", "test", str(CHART), "-f", "-"],
+        input=yaml.safe_dump(values), text=True,
+    )
+    resources = {(i["kind"], i["metadata"]["name"]): i["spec"] for i in yaml.safe_load_all(output) if i and "spec" in i}
+    deployment = resources["Deployment", "test-twright"]
+    service = resources["Service", "test-twright"]
+    assert deployment["replicas"] == 1 and deployment["strategy"]["type"] == "Recreate"
+    assert service["selector"] == deployment["template"]["metadata"]["labels"]
+    assert service["type"] == "ClusterIP"
+    assert service["ports"] == [{"name": "http", "port": 8787, "targetPort": "http"}]
+    pod = deployment["template"]["spec"]
+    assert pod["serviceAccountName"] == "qa"
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    assert pod["securityContext"]["runAsUser"] == pod["securityContext"]["fsGroup"] == 1000
+    volumes = {v["name"]: v for v in pod["volumes"]}
+    assert set(volumes) == {"source", "private", "scratch", "data"}
+    assert volumes["source"]["secret"] == {"secretName": "server-config", "defaultMode": 0o440}
+    assert volumes["data"]["persistentVolumeClaim"] == {"claimName": "recordings"}
+    assert volumes["private"]["emptyDir"]["medium"] == "Memory"
+    controller, = pod["containers"]
+    init, = pod["initContainers"]
+    for container in (controller, init):
+        assert container["image"] == f"example.org/blackbox@{digest}"
+        assert container["securityContext"]["readOnlyRootFilesystem"] is True
+        assert container["securityContext"]["allowPrivilegeEscalation"] is False
+        assert container["securityContext"]["capabilities"]["drop"] == ["ALL"]
+        assert "envFrom" not in container and "env" not in container
+    paths = {m["mountPath"]: m for m in controller["volumeMounts"]}
+    assert set(paths) == {"/private", "/data", "/tmp"}
+    assert paths["/private"]["readOnly"] is True
+    assert controller["readinessProbe"]["httpGet"] == {"path": "/healthz", "port": "http"}
+    assert resources["Deployment", "test"]["template"]["spec"]["serviceAccountName"] == "warehouse"
+
+
+@pytest.mark.skipif(not shutil.which("helm"), reason="requires Helm")
+def test_twright_requires_its_own_service_account():
+    result = subprocess.run([
+        "helm", "template", "test", str(CHART), "--set", "image.tag=local",
+        "--set", "twright.existingSecret=qa,twright.existingClaim=recordings",
+    ], text=True, capture_output=True)
+    assert result.returncode != 0 and "serviceAccountName" in result.stderr

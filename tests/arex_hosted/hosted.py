@@ -71,7 +71,7 @@ def assertion(secret, workspace, agent=None):
 
 
 @contextmanager
-def deployment(binary, agent, work):
+def deployment(binary, agent, work, *, web_root=None):
     key = secrets.token_hex(32)
     admin = secrets.token_hex(32)
     ws = str(uuid.uuid4())
@@ -279,6 +279,7 @@ def deployment(binary, agent, work):
                 "--add-host=host.docker.internal:host-gateway",
                 "-v",
                 f"{agent}:/opt/inject/sp-agent.jar:ro",
+                *(["-v", f"{web_root}:/opt/ota-web:ro"] if web_root else []),
             ],
             env={
                 "APP_JAVA_OPTS": "-javaagent:/opt/inject/sp-agent.jar",

@@ -93,3 +93,31 @@ uv run --no-project --with-requirements e2e/requirements.txt \
 ```
 
 Install Playwright Chromium before using `--browser`. After rotating a referenced Secret, restart the release Deployments to reload credentials.
+
+## Run Twright QA
+
+The Blackbox image also contains the [Twright controller and dashboard](../../../twright/recordings/README.md).
+Create a dedicated service account without role bindings, a ReadWriteOnce claim for
+the job database and recordings, and a Secret with the private configuration.
+Set these three names together when installing the chart.
+
+```yaml
+twright:
+  existingSecret: twright-controller
+  existingClaim: twright-recordings
+  serviceAccountName: twright
+```
+
+Mount only trusted files in that Secret. Include `server.json`, `app.json`, the
+repository profile and its trusted cloud adapter. Use absolute paths under
+`/private` for the files and `/data` for state. Keep pull request code and
+browser execution in the disposable runner. The controller never needs a
+Kubernetes API token, a Docker socket, or the Blackbox warehouse credentials.
+
+The chart runs one controller per release from the same image as Blackbox.
+Its Service is `<release>-twright` on port 8787. Use a dedicated HTTPS hostname
+that matches the configured origin. Disable buffering and allow long-lived
+connections at ingress for live playback. Check `GET /healthz` before enabling
+the webhook. After a Secret rotation restart the controller so the init container
+can copy the new private files. Stop active jobs and verify cleanup before
+an upgrade. Retain the claim across restarts and upgrades.

@@ -23,9 +23,8 @@ const script =
   (await read('dashboard.js')) +
   '\n' +
   (await read('launch.js'));
-const control = await read('control.mjs');
-const worker = (await read('worker.mjs')).replace("export { QaControl } from './control.mjs';", () => control);
-if (!worker.includes('/* dashboard assets */ null')) throw Error('Missing Worker assets');
-const bundle = worker.replace('/* dashboard assets */ null', () => JSON.stringify({ html, script }));
+const site = await read('site.mjs');
+if (!site.includes('/* dashboard assets */ null')) throw Error('Missing dashboard assets');
+const bundle = site.replace('/* dashboard assets */ null', () => JSON.stringify({ html, script }));
 await mkdir(new URL('../dist/', import.meta.url), { recursive: true });
-await writeFile(new URL('../dist/qa-worker.mjs', import.meta.url), bundle);
+await writeFile(new URL('../dist/qa-site.mjs', import.meta.url), bundle);

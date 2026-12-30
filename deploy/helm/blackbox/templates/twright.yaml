@@ -1,0 +1,125 @@
+{{- with .Values.twright }}
+{{- $name := printf "%s-twright" (include "blackbox.name" $) }}
+{{- $labels := include "blackbox.selector" (dict "root" $ "role" "twright") }}
+{{- $image := $.Values.image }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .serviceAccountName | quote }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: private-files
+          image: &runtime {{ ternary (printf "%s@%s" $image.repository $image.digest) (printf "%s:%s" $image.repository $image.tag) (ne $image.digest "") | quote }}
+          imagePullPolicy: {{ $image.pullPolicy }}
+          securityContext: &restricted
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          # Projected Secret keys are symlinks. The GitHub App reader requires
+          # regular files owned by the process with no group or public access.
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              test -s /source/server.json && test -s /source/app.json || exit 1
+              install -m 0600 /source/* /private/
+          volumeMounts:
+            - name: source
+              mountPath: /source
+              readOnly: true
+            - name: private
+              mountPath: /private
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+      containers:
+        - name: twright
+          image: *runtime
+          imagePullPolicy: {{ $image.pullPolicy }}
+          securityContext: *restricted
+          command: ["node", "/app/twright/dist/qa-server.js", "--config", "/private/server.json"]
+          ports:
+            - name: http
+              containerPort: 8787
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: private
+              mountPath: /private
+              readOnly: true
+            - name: data
+              mountPath: /data
+            - name: scratch
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+      volumes:
+        - name: source
+          secret:
+            secretName: {{ .existingSecret | quote }}
+            defaultMode: 0440
+        - name: private
+          emptyDir:
+            medium: Memory
+            sizeLimit: 2Mi
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .existingClaim | quote }}
+        - name: scratch
+          emptyDir:
+            sizeLimit: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- $labels | nindent 4 }}
+  ports:
+    - name: http
+      port: 8787
+      targetPort: http
+{{- end }}
