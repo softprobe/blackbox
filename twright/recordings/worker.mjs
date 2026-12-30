@@ -1,3 +1,4 @@
+export { QaControl } from './control.mjs';
 const limit = 24 * 1024 * 1024;
 const headers = {
   'Cache-Control': 'private, no-store',
@@ -47,8 +48,10 @@ async function sessionKey(request) {
     ?.slice(cookieName.length + 1);
   return /^[a-f0-9]{64}$/.test(raw || '') ? 'session:' + (await hashText(raw)) : null;
 }
-async function viewer(request, env, auth, hash) {
-  const allowed = JSON.parse(env.VIEWER_HASHES);
+async function viewer(request, env, auth, hash, operator = false) {
+  const allowed = JSON.parse(env.VIEWER_HASHES).filter(
+    (value) => !operator || JSON.parse(env.OPERATOR_HASHES ?? '[]').includes(value),
+  );
   if (auth.startsWith('Basic ') && allowed.includes(hash)) return true;
   const key = await sessionKey(request);
   if (!key) return false;
@@ -102,7 +105,7 @@ async function runs(request, env, id, auth, hash) {
     }
     if (
       !env.REPOSITORY ||
-      run?.repository !== env.REPOSITORY ||
+      !env.REPOSITORY.split(',').includes(run?.repository) ||
       run.id !== id ||
       !/^[a-f0-9]{40}$/.test(run.head) ||
       !Array.isArray(run.cases) ||
@@ -118,7 +121,7 @@ async function runs(request, env, id, auth, hash) {
       head,
       started,
       pr,
-      title: String(run.cases[0].title).slice(0, 120),
+      title: String((run.cases.find((c) => c.failed) ?? run.cases[0]).title).slice(0, 120),
       count: run.cases.length,
       failed: run.cases.filter((c) => c.failed).length,
     };
@@ -129,14 +132,15 @@ async function runs(request, env, id, auth, hash) {
   if (!(await viewer(request, env, auth, hash))) return reply(401);
   if (id) {
     const body = await kv.get('run:' + id);
-    if (!body || JSON.parse(body).repository !== env.REPOSITORY) return reply(404);
+    if (!body || !env.REPOSITORY.split(',').includes(JSON.parse(body).repository)) return reply(404);
     return reply(200, { 'Content-Type': 'application/json; charset=utf-8' }, body);
   }
   let cursor;
   const list = [];
   do {
     const page = await kv.list({ prefix: 'run:', cursor });
-    for (const item of page.keys) if (item.metadata?.repository === env.REPOSITORY) list.push(item.metadata);
+    for (const item of page.keys)
+      if (env.REPOSITORY.split(',').includes(item.metadata?.repository)) list.push(item.metadata);
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
   return json(list.sort((a, b) => b.started - a.started));
@@ -149,6 +153,28 @@ export default {
     const auth = request.headers.get('Authorization') ?? '';
     const hash = await hashText(auth);
     if (/^\/session(?:\/|$)/.test(url.pathname)) return session(request, env, url, auth, hash);
+    if (env.CONTROL && /^\/api\/qa(?:\/(?:runner|start|stop))?$/.test(url.pathname)) {
+      const runner = url.pathname === '/api/qa/runner';
+      const read = url.pathname === '/api/qa';
+      if (request.method !== (read ? 'GET' : 'POST')) return reply(405);
+      if (runner) {
+        if (!auth.startsWith('Bearer ') || hash !== env.PUBLISHER_HASH) return reply(403);
+      } else {
+        if (!read && request.headers.get('Origin') !== url.origin) return reply(403);
+        if (!(await viewer(request, env, auth, hash, true))) return reply(403);
+      }
+      if (!read && !request.headers.get('Content-Type')?.startsWith('application/json')) return reply(415);
+      if (
+        !read &&
+        (!request.headers.has('Content-Length') ||
+          Number(request.headers.get('Content-Length')) > (runner ? 1200000 : 14000))
+      )
+        return reply(413);
+      const control = env.CONTROL.get(env.CONTROL.idFromName('qa'));
+      return control.fetch(
+        new Request(url, { method: request.method, body: read ? undefined : await request.arrayBuffer() }),
+      );
+    }
     const api = /^\/api\/runs(?:\/([a-f0-9]{32}))?$/.exec(url.pathname);
     if (api) return runs(request, env, api[1], auth, hash);
     if (request.method === 'GET' && assets) {

@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 import { validateProbe } from '../dist/github-qa.js';
 import { dashboardData } from '../dist/qa-dashboard.js';
 import { digest } from '../dist/qa-hosting.js';
-import worker from '../dist/qa-worker.mjs';
+import worker, { QaControl } from '../dist/qa-worker.mjs';
 
 const directory = await mkdtemp(join(tmpdir(), 'twright-review-'));
 const browser = await chromium.launch();
@@ -28,6 +28,30 @@ const env = {
     }),
     delete: async (key) => kv.delete(key),
   },
+};
+const storage = new Map();
+storage.setAlarm = async () => {};
+storage.put = (key, data) => storage.set(key, structuredClone(data));
+const controller = new QaControl({ storage, blockConcurrencyWhile: (f) => f() }, env);
+env.CONTROL = { get: () => controller, idFromName: () => 0 };
+env.OPERATOR_HASHES = env.VIEWER_HASHES;
+const runner = crypto.randomUUID();
+const exchange = async (payload) => {
+  const body = JSON.stringify({ runner, ...payload });
+  const r = await worker.fetch(
+    new Request(origin + '/api/qa/runner', {
+      method: 'POST',
+      headers: {
+        Authorization: publish,
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(body)),
+      },
+      body,
+    }),
+    env,
+  );
+  assert.equal(r.status, 200);
+  return (await r.json()).job;
 };
 const upload = async (path, body, type) => {
   const response = await worker.fetch(
@@ -147,10 +171,13 @@ try {
   // Exercise the bundled Worker directly with in-memory KV, including browser cookies and media ranges.
   await page.route('**/*', async (route) => {
     const r = route.request();
+    const headers = await r.allHeaders();
+    // Playwright routes intercept uploads before Chromium supplies the wire length.
+    if (r.postDataBuffer()) headers['content-length'] = String(r.postDataBuffer().length);
     assert.equal(new URL(r.url()).origin, origin);
     const response = await worker.fetch(
       new Request(r.url(), {
-        headers: await r.allHeaders(),
+        headers,
         method: r.method(),
         body: r.postDataBuffer(),
       }),
@@ -161,6 +188,17 @@ try {
       headers: Object.fromEntries(response.headers),
       body: Buffer.from(await response.arrayBuffer()),
     });
+  });
+  await exchange({
+    catalog: [
+      {
+        repository: repo,
+        targets: [
+          { ref: '7', label: '#7 · Test', head: raw.head, kind: 'pr' },
+          { ref: 'feature/checkout', label: 'feature/checkout', head: raw.head, kind: 'branch' },
+        ],
+      },
+    ],
   });
   await page.goto(origin + '/runs/' + data.id);
   await page.getByLabel('Reviewer username').fill('viewer');
@@ -183,6 +221,58 @@ try {
   assert.deepEqual(await page.locator('.status').allTextContents(), ['200', '200']);
   await page.getByRole('tab', { name: 'Markdown' }).click();
   assert.equal(await page.locator('#markdown-source').textContent(), probe.markdown);
+  await page.getByRole('button', { name: /New QA run/ }).click();
+  await page.getByLabel('Target', { exact: true }).selectOption('branch');
+  await page.getByLabel('Branch', { exact: true }).selectOption('feature/checkout');
+  await page.getByLabel('What should Cursor test?').fill('Retry the checkout');
+  await page.getByRole('button', { name: 'Start QA run' }).click();
+  await page.locator('#live').waitFor();
+  const job = await exchange({});
+  assert.equal(job.repository, repo);
+  assert.equal(job.head, raw.head);
+  assert.equal(job.kind, 'branch');
+  assert.equal(job.goal, 'Retry the checkout');
+  const frame = await page.screenshot({ type: 'jpeg' });
+  await exchange({
+    id: job.id,
+    progress: {
+      message: 'Step one',
+      step: 1,
+      probe,
+      frame: frame.toString('base64'),
+      suite: [{ title: probe.title, source: 'Cursor', status: 'executing' }],
+      active: 0,
+    },
+  });
+  await page.locator('#live-frame').waitFor();
+  assert.equal(await page.locator('#live-step').textContent(), '1. Open order.');
+  await page.locator('#live-modes').getByText('Arex injection').click();
+  assert.equal(await page.locator('#live-source').textContent(), probe.injection);
+  await page.reload();
+  await page.locator('#live-frame').waitFor();
+  // A successful control must not hide a reproduced failure later in a suite.
+  const control = { ...data.cases[0], origin: 'Cursor' };
+  const regression = {
+    ...control,
+    origin: 'twright/regressions/1234567890abcdef',
+    failed: true,
+    title: 'Retry checkout',
+    runs: [1, 2].map(() => ({ ...control.runs[0], matched: false, exception: 'Retry failed' })),
+  };
+  const suite = { ...data, id: digest('mixed suite').slice(0, 32), cases: [control, regression] };
+  await upload('/api/runs/' + suite.id, JSON.stringify(suite), 'application/json');
+  await exchange({ id: job.id, status: 'complete', result: '/runs/' + suite.id });
+  await page.locator('#detail').waitFor();
+  assert.equal(page.url(), origin + '/runs/' + suite.id + '#case=2');
+  assert.match(await page.locator('#context').innerText(), /1 passed · 1 failed/);
+  assert.equal(await page.locator('#title').innerText(), regression.title);
+  assert.match(await page.locator('#meta').innerText(), /Saved regression/);
+  await page.getByLabel('Scenario', { exact: true }).selectOption('0');
+  assert.equal(await page.locator('.badge').innerText(), 'Passed');
+  assert.match(await page.locator('#meta').innerText(), /New · Cursor/);
+  await page.reload();
+  await page.locator('#detail').waitFor();
+  assert.equal(await page.locator('#title').innerText(), probe.title);
   await page.getByRole('button', { name: 'Sign out' }).click();
   await page.getByLabel('Reviewer username').waitFor();
   assert.deepEqual(errors, []);

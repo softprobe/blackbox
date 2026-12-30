@@ -20,6 +20,8 @@ const source = z
   .passthrough()
   .transform(({ title, steps, ...value }) => validateProbe(value));
 const schema = info.extend({
+  branch: z.string().max(500).optional(),
+  origins: z.array(z.string().regex(/^(Cursor|twright\/regressions\/[a-f0-9]{16})$/)).optional(),
   entries: z
     .array(z.object({ probe: source, first: observation, repeat: observation.optional() }))
     .min(1)
@@ -205,7 +207,13 @@ export async function dashboardData(
       });
     }
     const regression = actions[index]?.match(/^\[Review regression PR #(\d+)\]/)?.[1];
-    cases.push({ ...probe, failed: !!repeat, runs, regression: regression ? Number(regression) : undefined });
+    cases.push({
+      ...probe,
+      origin: report.origins?.[index],
+      failed: !!repeat,
+      runs,
+      regression: regression ? Number(regression) : undefined,
+    });
   }
   return {
     id,
@@ -213,6 +221,7 @@ export async function dashboardData(
     head: report.head,
     build: report.build,
     pr: report.pr,
+    branch: report.branch,
     check,
     comment: review?.comment,
     started: cases[0]!.runs[0]!.started,

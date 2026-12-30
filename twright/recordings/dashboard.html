@@ -127,11 +127,12 @@ h3.inline-row{gap:8px}
 @media(max-width:1160px){.overview{grid-template-columns:minmax(0,1.55fr) minmax(238px,1fr);gap:15px}.plan{padding-left:14px}#main{grid-template-columns:224px minmax(0,1fr)}.shell{padding:20px 16px}.tabs{gap:14px}.workspace-head{padding:0 14px;flex-wrap:wrap;gap:0}.tab{font-size:12px}#panel{padding:14px}}
 @media(max-width:970px){#main{display:block}#menu{display:flex}#history{display:none;border-bottom:1px solid #ddd}#history.open{display:block}#runs{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px}.topbar{gap:10px;padding:0 15px}.topbar .crumb,.divider{display:none}}
 @media(max-width:740px){.overview{display:block}.plan{border:0;border-top:1px solid var(--line);padding:16px 0 0;margin-top:16px}.detail-head{margin-bottom:14px}.shell{padding:16px 10px}.subnav{gap:7px}.tabs{width:100%;gap:17px;min-height:46px}.tab{font-size:12px;gap:4px}.tab svg{display:none}.title{font-size:22px}.brand{font-size:17px;gap:6px}.mark{width:23px;height:23px}#repo{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex}.btn{font-size:12px}.meta{gap:9px}.code-tools{align-items:flex-start}.code-modes{max-width:100%;flex-wrap:wrap}.code-modes button{padding:7px 6px}#code-search{width:100%}.topbar{gap:8px}#panel{padding:12px}.workspace-head{padding:0 12px}.plan .step-text{font-size:14px}.request code{font-size:11px}}
+/* launch styles */
 </style>
 <script src="/dashboard.js" defer></script>
 </head>
 <body>
-<header class="topbar"><button id="menu" class="icon-button" aria-label="Toggle runs" hidden></button><!-- watch brand --><span class="divider"></span><span class="crumb">QA runs</span><span class="spacer"></span><span id="repo"></span><button class="icon-button" id="logout" title="Sign out" aria-label="Sign out" hidden></button></header>
+<header class="topbar"><button id="menu" class="icon-button" aria-label="Toggle runs" hidden></button><!-- watch brand --><span class="divider"></span><span class="crumb">QA runs</span><span class="spacer"></span><span id="repo"></span><button class="btn primary" id="new-run" hidden>＋ New QA run</button><button id="resume" class="btn" hidden>View live run</button><button class="icon-button" id="logout" title="Sign out" aria-label="Sign out" hidden></button></header>
 <section id="auth" class="card login" hidden>
 <h1>Sign in to Twright QA</h1>
 <form id="login"><label>Reviewer username<input required name="user" autocomplete="username"></label><label>Password<input required name="password" type="password" autocomplete="current-password"></label>
@@ -143,7 +144,7 @@ h3.inline-row{gap:8px}
 <aside id="history"><div class="split"><h2>Test runs</h2><span class="count" id="count"></span></div>
 <label class="search"><input type="search" id="query" aria-label="Search runs" placeholder="Search runs"></label>
 <div id="filter" aria-label="Filter by result"></div><nav id="runs" aria-label="Run history"></nav></aside>
-<main class="shell"><div id="empty" hidden><h2 id="message"></h2><p id="hint"></p><a href="/runs" class="link">View all runs</a></div>
+<main class="shell"><!-- launch --><div id="empty" hidden><h2 id="message"></h2><p id="hint"></p><a href="/runs" class="link">View all runs</a></div>
 <section id="detail" hidden><div class="subnav" id="context"></div>
 <h1 class="title" id="title"></h1>
 <div class="detail-head"><div class="meta" id="meta"></div><div class="controls" id="actions"></div></div>

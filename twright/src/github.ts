@@ -10,6 +10,7 @@ import { ensureParent } from './suite-files.js';
 import { loadWorkspace } from './workspace.js';
 
 const help = `twright github qa --credentials <private file> --profile <file> (--ref <branch> | --pr <number> | --watch) (--goal <task> | --case <directory>) --out <directory> [--publish] [--recordings <publisher file>]
+twright github runner --credentials <app> --profile <file> --recordings <publisher> --out <directory>
 twright github dashboard (--run <directory> --recordings <publisher file> | --viewer <private file> --approve <request>)
 twright github review --credentials <private file> --profile <file> --run <directory> [--recordings <publisher file>]
 twright github app --credentials <private file> --repo owner/repo --workflow file.yml --sha <sha> (--run <id> | --pr <number> | --manual <branch> [--suite name])
@@ -313,6 +314,7 @@ export async function installWorkflow(root: string, commit?: string) {
 export async function runGithub(args: string[]) {
   const [command, ...rest] = args;
   if (!command || command === '--help') return process.stdout.write(help);
+  if (command === 'runner') return (await import('./qa-runner.js')).runRunner(rest);
   if (command === 'dashboard') return (await import('./qa-dashboard.js')).runDashboard(rest);
   if (command === 'review') return (await import('./github-review.js')).runReview(rest);
   if (command === 'qa') return (await import('./github-qa.js')).runQA(rest);

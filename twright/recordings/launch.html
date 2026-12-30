@@ -1,0 +1,52 @@
+<dialog id="launch" aria-labelledby="launch-title">
+<form id="launch-form">
+<div class="split"><h1 id="launch-title">New QA run</h1><button class="icon-button" id="dismiss" type="button" aria-label="Close">×</button></div>
+<div class="agent-line"><span class="inline-row"><b>Cursor</b> · Playwright · Arex</span><span id="availability"></span></div>
+<label for="repository">Repository</label>
+<select id="repository" required></select>
+<div class="target-fields">
+<div><label for="kind">Target</label><select id="kind"><option value="pr">Pull request</option><option value="branch">Branch</option></select></div>
+<div><label id="revision-label" for="revision">Pull request</label><select id="revision" required></select></div>
+</div>
+<div id="commit-label" class="muted"></div>
+<label for="strategy">Test strategy</label>
+<select id="strategy">
+<option value="extend">Generate or extend the suite</option>
+<option value="explore">Explore from scratch</option>
+<option value="saved">Run saved regressions</option>
+</select>
+<p id="strategy-note" class="muted"></p>
+<div id="goal-field"><label for="goal">What should Cursor test?</label>
+<textarea id="goal" rows="4" maxlength="2000" placeholder="Describe the user journey, expected behavior and anything you want Cursor to investigate." required></textarea></div>
+<p role="alert" id="start-error"></p>
+<footer class="split"><span class="muted">Private run · No repository changes</span><button class="btn primary" id="submit-run">Start QA run</button></footer>
+</form></dialog>
+<section id="live" hidden>
+<div class="split">
+<div class="inline-row"><span class="runner-light" id="running-status">Live</span><span class="muted" id="live-revision"></span></div>
+<button id="stop" class="btn">Stop run</button>
+</div>
+<h1 class="title" id="live-title"></h1>
+<p id="live-goal"></p>
+<section class="card live-card">
+<div class="split live-header"><h3 id="activity" role="status"></h3><span id="elapsed" class="mono"></span></div>
+<div class="overview">
+<div>
+<div class="sandbox"><img id="live-frame" alt="Live sandbox browser" hidden><div id="waiting"><span class="ring"></span><strong id="waiting-title"></strong><span id="waiting-note"></span></div></div>
+<div class="split player-label"><span id="live-caption">Playwright sandbox</span><span id="live-phase"></span></div>
+<div id="live-step"></div>
+<div id="live-code" hidden>
+<div class="code-modes" id="live-modes" role="group" aria-label="Live source"></div>
+<pre id="live-source" tabindex="0"></pre>
+</div>
+</div>
+<aside class="plan">
+<div class="split"><h3>Test suite</h3><span class="count" id="suite-count"></span></div>
+<p class="muted" id="coverage"></p>
+<div id="scenarios"></div>
+<h3 class="activity-title">Activity</h3>
+<ol id="timeline"></ol>
+</aside>
+</div>
+</section>
+</section>

@@ -100,6 +100,14 @@ function historyList() {
     state.setAttribute('aria-label', info.failed ? 'Failed' : 'Passed');
     head.append(state);
     a.append(head, el('b', info.title), el('small', info.head.slice(0, 7) + ' · ' + date(info.started)));
+    if (info.count > 1)
+      a.append(
+        el(
+          'small',
+          info.count - info.failed + ' passed · ' + info.failed + ' failed',
+          info.failed ? 'suite-failure' : 'suite-success',
+        ),
+      );
     a.onclick = (e) => {
       if (e.ctrlKey || e.metaKey || e.shiftKey) return;
       e.preventDefault();
@@ -129,6 +137,8 @@ function empty(message, hint = '') {
   $('hint').textContent = hint;
 }
 function signIn() {
+  $('new-run').hidden = true;
+  $('resume').hidden = true;
   current = null;
   list = [];
   $('repo').replaceChildren();
@@ -141,6 +151,9 @@ async function loadRun() {
   const id = route(),
     mine = ++generation;
   historyList();
+  if (liveId()) return liveShell();
+  $('live').hidden = true;
+  pollLive();
   $('panel').replaceChildren();
   empty('Loading run…');
   if (!id) {
@@ -160,7 +173,12 @@ async function loadRun() {
     document.title = (current.pr ? 'PR #' + current.pr : 'Manual run') + ' · ' + current.repository + ' · Twright';
     $('repo').replaceChildren(icon('folder'), document.createTextNode(current.repository));
     const paramsIn = selected();
-    caseNo = params(paramsIn, 'case', current.cases.length);
+    caseNo = paramsIn.has('case')
+      ? params(paramsIn, 'case', current.cases.length)
+      : Math.max(
+          0,
+          current.cases.findIndex((c) => c.failed),
+        );
     attempt = params(paramsIn, 'attempt', test().runs.length);
     tab = Math.max(
       0,
@@ -187,14 +205,14 @@ async function start() {
   $('main').hidden = false;
   $('logout').hidden = false;
   $('menu').hidden = false;
-  if (!route() && list.length) history.replaceState(null, '', '/runs/' + list[0].id);
+  if (!route() && !liveId() && list.length) history.replaceState(null, '', '/runs/' + list[0].id);
   filters();
   await loadRun();
   return true;
 }
 function syncLink() {
   const data = new URLSearchParams();
-  if (caseNo) data.set('case', caseNo + 1);
+  if (current.cases.length > 1) data.set('case', caseNo + 1);
   if (attempt) data.set('attempt', attempt + 1);
   if (tab) data.set('tab', tabs[tab].toLowerCase());
   if (tab === 2 && file === 'injection') data.set('file', file);
@@ -211,7 +229,9 @@ function render() {
     const menu = el('select');
     menu.id = 'scenario';
     menu.setAttribute('aria-label', 'Scenario');
-    current.cases.forEach((item, i) => menu.append(new Option(i + 1 + '. ' + item.title, i)));
+    current.cases.forEach((item, i) =>
+      menu.append(new Option((item.failed ? 'Failed' : 'Passed') + ' · ' + item.title, i)),
+    );
     menu.value = caseNo;
     menu.onchange = () => {
       caseNo = Number(menu.value);
@@ -220,10 +240,18 @@ function render() {
       file = 'driver';
       render();
     };
-    context.append(menu);
+    const failures = current.cases.filter((c) => c.failed).length;
+    context.append(
+      el(
+        'span',
+        current.cases.length - failures + ' passed · ' + failures + ' failed',
+        failures ? 'suite-failure' : 'suite-success',
+      ),
+      menu,
+    );
   }
   context.append(
-    pr ? github('PR #' + pr, '/pull/' + pr) : label('manual', 'Manual run'),
+    pr ? github('PR #' + pr, '/pull/' + pr) : label('manual', current.branch || 'Manual run'),
     el('span', '', 'line'),
     github(current.head.slice(0, 8), '/commit/' + current.head, 'link mono'),
     el('span', '', 'line'),
@@ -241,6 +269,7 @@ function render() {
     label('clock', (r.elapsed / 1000).toFixed(1) + ' s'),
     el('span', c.runs.length + (c.runs.length === 1 ? ' attempt' : ' attempts')),
   );
+  if (c.origin) $('meta').append(el('span', c.origin === 'Cursor' ? 'New · Cursor' : 'Saved regression'));
   $('actions').replaceChildren();
   if (current.check) $('actions').append(github('GitHub check', '/runs/' + current.check, 'btn'));
   if (c.regression)
