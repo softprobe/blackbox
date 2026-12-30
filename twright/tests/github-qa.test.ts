@@ -292,3 +292,35 @@ it('avoids replaying a paraphrased successful test and accepts a detailed comple
   expect(runs).toBe(1);
   expect(answers).toHaveLength(0);
 });
+
+it('reuses the cloud planning turn, sending newly requested source only once', async () => {
+  const prompts: string[] = [];
+  const files: Record<string, string> = { 'app/index.js': 'previous-source' };
+  const result = await explore(
+    { ...config, source: ['app/index.js', 'app/details.js'] },
+    'checkout',
+    {
+      files,
+      diff: ['previous-diff'],
+      read: async (path) => {
+        files[path] = 'additional-source';
+      },
+    },
+    async () => observation.parse({ ...good, verdict: 'matched' }),
+    async (text) => {
+      prompts.push(text);
+      return prompts.length === 1 ? { read: ['app/details.js'] } : { run: test };
+    },
+    {
+      objectives: ['Retry'],
+      existing: [],
+      continuing: true,
+      next() {},
+      message() {},
+    },
+  );
+  expect(result).toHaveLength(1);
+  expect(prompts).toHaveLength(2);
+  expect(prompts.join('')).not.toMatch(/previous-source|previous-diff/);
+  expect(prompts[1]).toContain('additional-source');
+});

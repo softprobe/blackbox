@@ -2,7 +2,7 @@
 
 ## Install the executable
 
-Each [Twright GitHub Release](https://github.com/softprobe/blackbox/releases) includes a native executable with the editor, Watch UI, browser drivers, JavaScript runtime and MCP server. Choose a `twright-v*` release and an archive matching your OS and CPU. For example, after the first release, install version 0.1.4 on Apple Silicon with the following commands.
+Each [Twright GitHub Release](https://github.com/softprobe/blackbox/releases) includes a native executable with the editor, Watch UI, integrated QA dashboard, browser drivers, JavaScript runtime and MCP server. Choose a `twright-v*` release and an archive matching your OS and CPU. For example, after the first release, install version 0.1.4 on Apple Silicon with the following commands.
 
 ```sh
 gh release download --repo softprobe/blackbox twright-v0.1.4 --pattern 'twright-v0.1.4-darwin-arm64.tar.gz*'
@@ -28,7 +28,7 @@ npm run test:binary
 dist/bin/twright --help
 ```
 
-The build uses Node.js single executable applications. The package manifest is private build metadata. Public JavaScript SDKs live in [softprobe-js](https://github.com/softprobe/softprobe-js).
+The build uses Node.js single executable applications. The archive smoke verifies both the local Watch editor and the bundled QA dashboard. Hosted reviews use the [Blackbox image and a trusted adapter](recordings/README.md). The package manifest is private build metadata. Public JavaScript SDKs live in [softprobe-js](https://github.com/softprobe/softprobe-js).
 
 ## Publish from GitHub Actions
 

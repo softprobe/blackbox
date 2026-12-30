@@ -1,0 +1,262 @@
+import { randomBytes } from 'node:crypto';
+import { lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises';
+import { createServer, type IncomingMessage } from 'node:http';
+import { join } from 'node:path';
+import { parseArgs } from 'node:util';
+import { z } from 'zod';
+import { CursorCloud } from './cursor-cloud.js';
+import { connect } from './github-app.js';
+import { profile, runQA } from './github-qa.js';
+import { automaticReview } from './github-review.js';
+import { dashboardData } from './qa-dashboard.js';
+import { attempts } from './qa-dispatch.js';
+import { digest, hostVideos, type LocalPublisher } from './qa-hosting.js';
+import { QaController, targets } from './qa-runner.js';
+import { QaStore } from './qa-store.js';
+
+const hash = z.string().regex(/^[0-9a-f]{64}$/);
+const path = z.string().startsWith('/');
+export const configSchema = z
+  .strictObject({
+    data: path,
+    profile: path,
+    credentials: path,
+    dispatchRepository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+    origin: z
+      .string()
+      .refine(
+        (value) => URL.canParse(value) && new URL(value).protocol === 'https:' && new URL(value).origin === value,
+      ),
+    viewerHashes: z.array(hash).min(1),
+    operatorHashes: z.array(hash).min(1),
+    cursorApiKey: z.string().trim().min(16),
+    webhookSecret: z.string().min(32),
+    webhookBranchPrefix: z
+      .string()
+      .regex(/^[a-zA-Z0-9_/-]+$/)
+      .optional(),
+    goal: z.string().trim().min(1).max(2000),
+  })
+  .refine((c) => c.operatorHashes.every((h) => c.viewerHashes.includes(h)));
+type Config = z.infer<typeof configSchema>;
+
+async function publish(
+  directory: string,
+  repository: string,
+  raw: unknown,
+  automatic: boolean,
+  credentials: string,
+  publisher: LocalPublisher,
+  signal: AbortSignal,
+) {
+  const videos = await hostVideos(directory, repository, publisher);
+  const data = await dashboardData(directory, repository, raw, videos);
+  const url = publisher.origin + '/runs/' + data.id;
+  const save = async () => {
+    signal.throwIfAborted();
+    const body = JSON.stringify(data);
+    const response = await publisher.request(publisher.origin + '/api/runs/' + data.id, {
+      method: 'PUT',
+      headers: {
+        Authorization: 'Bearer ' + publisher.token,
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(body)),
+      },
+      body,
+    });
+    if (response.status !== 201) throw Error('Dashboard upload failed.');
+  };
+  await save();
+  if (automatic) {
+    const { comment, testPR } = await automaticReview(credentials, repository, raw, url, signal);
+    data.comment = comment;
+    for (const test of data.cases) if (test.origin === 'Cursor') test.regression = testPR;
+    await save();
+  }
+  return url;
+}
+
+async function incoming(req: IncomingMessage, origin: string) {
+  const path = req.url ?? '/';
+  if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('?')) return;
+  const maximum = path.startsWith('/api/attempts/') ? 1024 * 1024 : path === '/api/github/webhook' ? 1500000 : 14000;
+  if (Number(req.headers['content-length']) > maximum) return;
+  let length = 0;
+  const parts: Buffer[] = [];
+  for await (const part of req) {
+    length += part.length;
+    if (length > maximum) return;
+    parts.push(part);
+  }
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(req.headers))
+    if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(',') : value);
+  return new Request(origin + path, {
+    method: req.method,
+    headers,
+    body: length ? new Uint8Array(Buffer.concat(parts)) : undefined,
+  });
+}
+
+async function purgeRuns(root: string) {
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^[a-f0-9]{10}-[\w-]{6}$/.test(entry.name)) continue;
+    const directory = join(root, entry.name);
+    if (Date.now() - (await lstat(directory)).mtimeMs > 7 * 86400000) await rm(directory, { recursive: true });
+  }
+}
+
+export async function service(config: Config) {
+  const { repository, revision } = profile.parse(JSON.parse(await readFile(config.profile, 'utf8')));
+  if (revision !== 'head') throw Error('Cloud adapter must verify the exact SHA.');
+  const root = join(config.data, 'investigations');
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const store = new QaStore(join(config.data, 'qa.sqlite'));
+  const cloud = new CursorCloud(store.db, config.cursorApiKey);
+  const adapter = attempts(config.credentials, config.dispatchRepository, config.origin);
+  const client = () => connect(config.credentials, repository, { contents: 'read', pull_requests: 'read' });
+  const bundle = new URL('./qa-site.mjs', import.meta.url);
+  const site = (await import(bundle.href)).default;
+  const token = randomBytes(32).toString('hex');
+  const controller = new QaController(store.db, {
+    repository,
+    goal: config.goal,
+    webhookSecret: config.webhookSecret,
+    webhookBranchPrefix: config.webhookBranchPrefix,
+    catalog: async () => targets(repository, (await client()).query),
+    current: async (number) => (await client()).query('/pulls/' + number),
+    recover: () => cloud.recover(),
+    async execute(job, live) {
+      const workspace = cloud.workspace(job.id, live.signal, (id, run) => {
+        console.log('Cursor Cloud', job.id, id, run);
+        live.update({ message: 'Cursor Cloud Agent is reviewing the scenario' });
+      });
+      try {
+        const latest = profile.parse(JSON.parse(await readFile(config.profile, 'utf8')));
+        if (latest.repository !== repository || latest.revision !== 'head') throw Error('Controller profile changed.');
+        const publisher: LocalPublisher = {
+          origin: config.origin,
+          token,
+          request: async (url, init) => {
+            live.signal.throwIfAborted();
+            if (new URL(url).origin !== config.origin) throw Error('Unexpected publisher origin.');
+            const request = new Request(url, init);
+            if (request.body && init.body instanceof Uint8Array)
+              request.headers.set('Content-Length', String(init.body.byteLength));
+            return site.fetch(request, env);
+          },
+        };
+        live.cloud = {
+          workspace,
+          ...adapter,
+          publish: (directory, raw, automatic) =>
+            publish(directory, repository, raw, automatic, config.credentials, publisher, live.signal),
+        };
+        const args = [
+          '--credentials',
+          config.credentials,
+          '--profile',
+          config.profile,
+          '--out',
+          root,
+          (job.kind === 'pr' ? '--pr=' : '--ref=') + job.ref,
+          '--goal=' + job.goal,
+        ];
+        if (job.automatic) args.push('--publish');
+        await runQA(args, live);
+      } finally {
+        await workspace.close();
+      }
+    },
+  });
+  const env = {
+    REPOSITORY: repository,
+    RECORDINGS: store,
+    CONTROL: controller,
+    PUBLISHER_HASH: digest('Bearer ' + token),
+    VIEWER_HASHES: JSON.stringify(config.viewerHashes),
+    OPERATOR_HASHES: JSON.stringify(config.operatorHashes),
+  };
+  const serve = async (request: Request) => {
+    const path = new URL(request.url).pathname;
+    if (path === '/healthz') return new Response('ok');
+    if (path === '/api/github/webhook') return controller.webhook(request);
+    if (path.startsWith('/api/attempts/')) return adapter.forward(request);
+    return site.fetch(request, env);
+  };
+  const server = createServer({ requestTimeout: 30000, headersTimeout: 10000 }, async (req, res) => {
+    try {
+      const request = await incoming(req, config.origin);
+      const response = request ? await serve(request) : new Response(null, { status: 413 });
+      const body = Buffer.from(await response.arrayBuffer());
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      res.end(body);
+    } catch {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    }
+  });
+  let current: Promise<void> | undefined;
+  let retry = 0;
+  const tick = () => {
+    if (current || retry > Date.now()) return;
+    current = controller
+      .tick()
+      .catch(() => {
+        console.error('Twright recovery failed. Retrying before taking work.');
+        retry = Date.now() + 15000;
+      })
+      .finally(() => {
+        current = undefined;
+      });
+  };
+  const purge = () => {
+    store.purge();
+    controller.purge();
+    void purgeRuns(root).catch(() => console.error('Investigation expiry failed.'));
+  };
+  purge();
+  tick();
+  const jobs = setInterval(tick, 500);
+  const expiry = setInterval(purge, 3600000);
+  return {
+    server,
+    async close() {
+      clearInterval(jobs);
+      clearInterval(expiry);
+      controller.shutdown();
+      await Promise.all([current, new Promise<void>((resolve) => server.close(() => resolve()))]);
+      store.db.close();
+    },
+  };
+}
+
+async function main(args: string[]) {
+  const {
+    values: { config: file },
+  } = parseArgs({ args, options: { config: { type: 'string' } } });
+  if (!file) throw Error('Missing --config.');
+  const st = await lstat(file);
+  if (!st.isFile() || st.uid !== process.getuid!() || (st.mode & 0o077) !== 0)
+    throw Error('Use an owner-only configuration.');
+  const config = configSchema.parse(JSON.parse(await readFile(file, 'utf8')));
+  const host = await service(config);
+  let stopping = false;
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    void host.close().catch(() => {
+      process.exitCode = 1;
+    });
+  };
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+  host.server.listen(8787, '0.0.0.0', () => console.log('Twright QA listening on port 8787'));
+}
+export async function startServer(args: string[]) {
+  await main(args).catch((error) => {
+    console.error('Cannot start Twright QA. Check config, profile and storage.', error.code ?? error.name);
+    process.exitCode = 1;
+  });
+}
+if (import.meta.main) void startServer(process.argv.slice(2));

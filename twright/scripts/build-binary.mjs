@@ -28,6 +28,7 @@ for (const entry of readdirSync('src')) {
     files.push([file, readFileSync(file), 0o600]);
   }
 }
+files.push(['dist/qa-site.mjs', readFileSync('dist/qa-site.mjs'), 0o600]);
 for (const entry of readdirSync('src/templates')) {
   const file = path.join('dist/templates', entry);
   files.push([file, readFileSync(file), 0o600]);

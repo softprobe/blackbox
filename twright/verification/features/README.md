@@ -31,3 +31,5 @@ Use this map to choose the user path and its focused regression checks. The full
 - [Watch](./watch.md) covers the live browser view, pause and resume, manual actions, edits, and reruns.
 - [CLI and MCP](./cli-and-mcp.md) covers the installed package, workspace commands, and MCP client integration.
 - [Secrets and browser inputs](./secrets-and-browser-inputs.md) covers secret redaction, semantic input, taps, and replay safety.
+
+- [Cloud PR investigations](./cloud-qa.md) covers signed events, isolated Cursor workspaces, replay, live frames, evidence, publication and cleanup.

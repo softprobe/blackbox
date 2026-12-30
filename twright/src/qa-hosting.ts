@@ -20,8 +20,14 @@ export async function publisherConfig(repository: string, file: string) {
     })
     .parse(JSON.parse(await readFile(file, 'utf8')));
 }
-export async function hostVideos(directory: string, repository: string, file: string) {
-  const { origin, token } = await publisherConfig(repository, file);
+export type LocalPublisher = {
+  origin: string;
+  token: string;
+  request: (url: string, init: RequestInit) => Promise<Response>;
+};
+export async function hostVideos(directory: string, repository: string, file: string | LocalPublisher) {
+  const { origin, token, request } =
+    typeof file === 'string' ? { ...(await publisherConfig(repository, file)), request: fetch } : file;
   const links = [];
   const manifest = join(directory, 'videos.json');
   const saved = z.array(z.object({ run: z.number(), url: z.string(), published: z.number().optional() })).parse(
@@ -48,7 +54,7 @@ export async function hostVideos(directory: string, repository: string, file: st
     if (data.readUInt32BE() !== 0x1a45dfa3) throw Error('Invalid recording.');
     const url = origin + '/watch/' + digest(data);
     for (const target of [url, url + '.webm']) {
-      const response = await fetch(target, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(15000) });
+      const response = await request(target, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(15000) });
       if (response.status !== 401) throw Error('Recording host must require sign-in.');
     }
     const n = Number(run.name.slice(4));
@@ -57,7 +63,7 @@ export async function hostVideos(directory: string, repository: string, file: st
       links.push(prior);
       continue;
     }
-    const result = await fetch(url + '.webm', {
+    const result = await request(url + '.webm', {
       method: 'PUT',
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'video/webm' },
       body: new Uint8Array(data),

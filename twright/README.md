@@ -6,6 +6,8 @@ With a coding agent, [author and run driver-native plans](AGENT.md) using the ag
 
 Use `twright watch status.plan.json` to [review generated code and run a web plan live](AGENT.md#review-generated-code-and-run-a-plan-in-watch). This viewer serves the code locally. With a trusted observer and an isolated runner, you can [let your coding agent explore the app, run candidates and repair broken interactions on save](AGENT.md#explore-and-verify-on-save).
 
+For [cloud PR reviews](GITHUB.md#automatic-cloud-review), run the [Twright service in Blackbox](recordings/README.md). Follow Cursor’s investigation, watch Playwright live and review the new test cases on GitHub.
+
 ## Manage a suite
 
 In a trusted workspace, run `twright watch` without a file. The [suite layout](SUITES.md) uses one `.flow.md` file per case. Folders under `twright/flows/` group related tests. Open a case, create one in a subfolder or fork an existing case. Write expected outcomes in plain language. [Review how each outcome will be checked](SUITES.md#review-changes-to-success-criteria) separately from the generated code. Saving a suite case writes the file without starting a test or calling a coding agent.

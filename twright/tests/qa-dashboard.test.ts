@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import worker from '../recordings/worker.mjs';
+import site from '../recordings/site.mjs';
 import { dashboardData } from '../src/qa-dashboard.js';
 import { digest } from '../src/qa-hosting.js';
 
@@ -28,7 +28,7 @@ function setup() {
     },
   };
   const req = (url: string, method = 'GET', headers: Record<string, string> = {}, body?: unknown) =>
-    worker.fetch(
+    site.fetch(
       new Request(origin + url, {
         method,
         headers: { Origin: origin, ...headers },

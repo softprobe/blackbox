@@ -21,6 +21,12 @@ try {
   assert.equal(entry, second);
   assert.equal(path.basename(entry), 'index.js');
   assert.equal((await readdir(path.join(root, '.cache/twright'))).length, 1);
+  assert.match(await run('github', '--help'), /github runner --config/);
+  const { default: site } = await import(path.join(path.dirname(entry), 'qa-site.mjs'));
+  const dashboard = await site.fetch(new Request('https://review.example/runs'), {});
+  assert.equal(dashboard.status, 200);
+  assert.match(await dashboard.text(), /New QA run/);
+  console.log('The installed executable includes the hosted Twright dashboard.');
   await run('init');
   assert.match(await run('validate'), /Validated 1 flows/);
   assert.deepEqual(await readdir(cwd), ['twright']);

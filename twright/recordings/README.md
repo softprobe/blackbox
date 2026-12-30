@@ -1,19 +1,45 @@
-# Private recording host
+# Run Twright in Blackbox
 
-Deploy the bundled Worker described below as a dedicated HTTPS Cloudflare Worker per repository with a private Workers KV namespace bound as `RECORDINGS`. Do not add a public asset route. Bind the lower-case SHA-256 hex digest of the entire publisher Authorization header (`Bearer <token>`) as the secret `PUBLISHER_HASH`. Bind a JSON array of SHA-256 hex digests of reviewer headers (`Basic <base64(username:password)>`) as `VIEWER_HASHES`. Generate independent random 32-byte tokens and passwords. Remove a user's hash to revoke access. Sign in only on your trusted recording origin.
+The Blackbox image contains the dashboard, controller and GitHub publisher. Serve it behind a dedicated HTTPS origin. Run one replica with a private persistent directory. The service uses Node's SQLite for sessions, job state, delivery deduplication, reports and browser recordings. No desktop runner is required. A reviewer can watch a running browser as an operator, reload the page or come back for the replay.
 
-Store the publisher file with mode 0600. For example, use `{"repository":"owner/repo","origin":"https://your-worker.example.org","token":"<token>"}`. Give each reviewer only their own username and password, privately. A viewer can read recordings for this repository. They cannot publish or approve a GitHub action with this login.
+Start `node /app/twright/dist/qa-server.js --config /private/server.json`. To run from source, use `npm ci && npm run build` in `twright/` and replace the executable path with `dist/qa-server.js`. The native equivalent is `twright github runner --config /private/server.json`. The adapter command and its own dependencies must be installed on that host. Point the load balancer to HTTP port 8787 and use `GET /healthz` for process health. Limit public ingress to HTTPS. Use a dedicated private database volume for each repository and access group.
 
-Uploads are limited to 24 MiB per video. KV expires recordings seven days after upload. A newly uploaded object may take a short time to propagate. Share the dashboard or player link with authorized reviewers. The private controller retains its local copies.
+## Configure one repository
 
-## Dashboard
+Keep server.json and app.json private to the service account, mode 0600. The trusted [QA profile](../GITHUB.md#authoring-and-execution) uses revision `head` and an administrator-supplied cloud adapter. Never source this file or the command from the target branch. Example structure with placeholder values follows.
 
-Build the Worker from the Twright directory with `node recordings/build.mjs`. Deploy `dist/qa-worker.mjs` as the ES module entry point with the storage and secrets above. Set the plain binding `REPOSITORY` to the single authorized owner/repository. The bundle includes the Watch UI styles, branding and code viewer. Existing playback URLs continue to work. Open `/runs` for the run list. Reviewer access covers the Markdown, generated source, verified delivery summaries and videos. Keep the service exclusive to authorized reviewers. Evidence expires after seven days.
+```json
+{
+  "origin": "https://twright.example.org",
+  "data": "/data",
+  "profile": "/private/travel.json",
+  "dispatchRepository": "owner/runner",
+  "credentials": "/private/app.json",
+  "cursorApiKey": "private Cursor Cloud Agents API key",
+  "webhookBranchPrefix": "feat/twright-",
+  "webhookSecret": "independent random webhook signing secret",
+  "viewerHashes": ["sha256-of-the-complete-reviewer-authorization-header"],
+  "operatorHashes": ["an-authorized-subset-of-viewer-hashes"],
+  "goal": "Investigate changed behavior and adjacent customer journeys."
+}
+```
 
-Use the sign-in form or select **Sign in with Twright CLI**. For the latter, approve only the request displayed in your own browser on the trusted origin. Run `twright github dashboard --viewer <private viewer file> --approve <request>` on your own machine. The owner-only viewer file contains `origin`, `username` and `password`. Only a hash of the browser challenge goes to the CLI. Sign-in sets a secure, HTTP-only session cookie for four hours. Removing a viewer hash also revokes sessions.
+Create a dedicated [Cursor Cloud Agents API](https://cursor.com/docs/cloud-agent/api/overview) account with no inherited cloud secrets or integrations. Each investigation uses a fresh no-repository cloud workspace. The controller sends approved source, scoped diff, goals, test context and bounded observations to Cursor. Cursor returns proposals. The trusted adapter runs these on isolated compute. Only the controller handles the GitHub App and Cursor keys. Install the App on the trusted `dispatchRepository` with Actions write access. The adapter receives a separate installation token limited to Actions on this repository. Keep it outside all application and test containers.
 
-## Launch live runs
+Use the [GitHub App](../GITHUB.md) installed on the target repository with checks, pull requests and contents write access. Configure an application or repository webhook with JSON, the signing secret above and **Pull requests** events at `/api/github/webhook`. Test service readiness and manual launch before enabling the webhook. Opening, updating, reopening or marking a same-repository PR ready starts a review only for head branches matching webhookBranchPrefix. Omit this field to disable automatic reviews. Drafts, forks, bot reviews and generated regression PRs are excluded. Twright rechecks the live head, deduplicates automatic launches and cancels obsolete work. On verified evidence it posts an App check and a comment linking a separate test PR against the tested branch. Inspect generated code before merging.
 
-To enable **New QA run**, bind a SQLite-backed Durable Object named `CONTROL` to the exported `QaControl` class. Add `QaControl` to the deployment's `new_sqlite_classes` migration once. Set the secret `OPERATOR_HASHES` to a JSON array containing only the reviewer hashes authorized to use Cursor and the sandbox. Other viewers can still play completed runs. The trusted runner connects outbound over HTTPS using the recording publisher. It retains the GitHub installation key, Cursor login and administrator-supplied profiles locally.
+## Connect a cloud execution adapter
 
-Start [the runner](../GITHUB.md#start-a-qa-run) on a machine with Docker and Cursor signed in. It refreshes GitHub targets every two minutes. The service admits one investigation at a time. A live page can reconnect while an investigation is active. The coordinator holds the most recent preview in memory and expires the job record after seven days. Use a separate Worker, recording namespace, viewer list and publisher per access group. To share the same access group across repositories, supply the exact allowed `owner/repo` names in `REPOSITORY` separated by commas without spaces and pair each profile with a publisher file for that repository. Use this only when every viewer may review every configured repository.
+The profile command starts once per attempt in the profile directory. The controller sends JSON on stdin with `output`, `head`, `build`, `probe`, `live`, `attempt` (a new UUID), `origin` and `token`. The adapter starts its loopback receiver on an ephemeral port and writes one JSON line with `port` to stdout. It dispatches the protected workflow with the attempt ID alone. The controller only forwards POSTs to `/api/attempts/<uuid>/` for `claim`, `heartbeat`, `preview`, `artifact` and `finish`, capped at 1 MiB per request.
+
+Require the receiver to verify the GitHub Actions OIDC signature, lifetime, audience, repository, workflow revision, dispatch run and attempt before issuing a one-use claim. Require a distinct run-scoped capability for subsequent callbacks. The job must stop on loss of heartbeat or cancellation. The controller sends SIGTERM at ten minutes and terminates an unresponsive adapter after another 15 seconds.
+
+The adapter verifies the deployed SHA and writes `preview.json` atomically throughout the run. Preserve the exact [observation format](../src/github-qa.ts), Playwright source and trace, WebM, Java receipts and independent [delivery evidence](../src/qa-dashboard.ts) under the supplied output directory. Return success only after validating the received artifacts. Keep application code, generated driver and injection in disposable sandboxes with no host credentials.
+
+## Access, retention and cancellation
+
+Generate independent random 32-byte passwords. Use lowercase SHA-256 hex digests of the complete `Basic <base64(username:password)>` authorization header for viewerHashes. Only members of operatorHashes may launch, watch live or stop a run. Removing a hash revokes its sessions on restart. Viewers see private source and recordings. Sign in directly or choose **Sign in with Twright CLI** and approve only your own browser challenge with `twright github dashboard --viewer <private viewer file> --approve <request>`. The viewer file contains origin, username and password. The secure HTTP-only cookie lasts four hours.
+
+The dashboard lists verified runs at `/runs`. Each WebM is capped at 24 MiB. Published data and local investigation files expire after seven days. Keep the volume private. The dashboard keeps the current browser frame in memory. The adapter’s private evidence directory can also contain the final preview. Closing a viewer leaves the independent job running. **Stop** cancels it. A lost execution connection, shutdown or deadline blocks further attempts and triggers cleanup. Recovery retries deletion of any outstanding Cursor agent before starting another investigation. Do not erase the data directory while a lease is outstanding.
+
+The controller admits one active investigation, at most ten Cursor turns of up to five minutes each and a 30-minute deadline per investigation. A saved regression run uses no model. These limits bound attempts and elapsed time. Configure a spending limit in the provider account as well.

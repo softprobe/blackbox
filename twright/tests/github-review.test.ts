@@ -4,13 +4,16 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { connect } from '../src/github-app.js';
 import { validateProbe } from '../src/github-qa.js';
-import { readReport, review, selected, summary, watchReviews } from '../src/github-review.js';
+import { automaticReview, readReport, review, selected, summary, watchReviews } from '../src/github-review.js';
 import { digest, hostVideos } from '../src/qa-hosting.js';
 import { loadCase, regressionFiles } from '../src/qa-regression.js';
+import { discoverSuite, planSuite } from '../src/qa-suite.js';
 
 vi.mock('../src/github-app.js', () => ({ connect: vi.fn() }));
 const repository = 'owner/shop';
-const head = 'd'.repeat(40);
+const head = 'd'.repeat(40),
+  base = 'e'.repeat(40),
+  saved = '3'.repeat(40);
 const probe = validateProbe({
   markdown: '---\nname: Try a lookup\n---\n\n## Steps\n1. Search.\n\n## Expected Outcome\n- Show a receipt.',
   visible: 'Receipt',
@@ -74,8 +77,20 @@ function github() {
       return {
         state: 'open',
         draft: state.draft,
+        base: { sha: base },
         head: { ref: 'feature', sha: state.head, repo: { full_name: repository } },
       };
+    if (path === '/pulls/23')
+      return {
+        state: 'open',
+        base: { ref: 'feature', sha: head },
+        head: { sha: saved, repo: { full_name: repository } },
+      };
+    if (path === '/git/commits/' + saved) return { parents: [{ sha: head }] };
+    if (path.startsWith('/contents/')) {
+      const file = state.tree.find((t) => path === '/contents/' + t.path + '?ref=' + saved)!;
+      return { type: 'file', encoding: 'base64', content: Buffer.from(file.content).toString('base64') };
+    }
     if (path === '/check-runs/902')
       return {
         app: { id: 1 },
@@ -244,4 +259,76 @@ it('links a verified dashboard once, restores the same comment and updates regre
   expect(state.body.split(url)).toHaveLength(2);
   expect(state.pr).toBe(1);
   expect(state.comments).toBe(1);
+});
+
+it.each([
+  'matched',
+  'mismatch',
+])('publishes two distinct tests in a single PR and replays saved files with a %s base', async (verdict) => {
+  const state = github();
+  const other = {
+    ...probe,
+    markdown: probe.markdown.replace('Try a lookup', 'Try a second order').replace('Search.', 'Search again.'),
+    title: 'Try a second order',
+    steps: ['Search again.'],
+    driver: 'export async function lookup(){return "Order lookup"}',
+  };
+  const failed = { ...first, verdict: 'mismatch', facts: { ...first.facts, modal: 'Missing receipt' } };
+  const repeat = {
+    ...failed,
+    trace: '2'.repeat(64),
+    session: 'repeat',
+    deliveries: [{ ...first.deliveries[0], traceId: 'c'.repeat(32) }],
+  };
+  const baseline = {
+    ...failed,
+    build: base,
+    verdict,
+    trace: '3'.repeat(64),
+    session: 'base',
+    deliveries: [{ ...first.deliveries[0], traceId: 'e'.repeat(32) }],
+  };
+  const raw = {
+    ...report,
+    base,
+    origins: ['Cursor', 'Cursor'],
+    entries: [...report.entries, { first: failed, repeat, baseline, probe: other }],
+  };
+  const dashboard = 'https://qa.example/runs/' + 'b'.repeat(32);
+  await expect(
+    automaticReview(
+      'app',
+      repository,
+      { ...raw, origins: ['Cursor', 'saved'] },
+      dashboard,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow('Incomplete');
+  await expect(
+    automaticReview('app', repository, { ...raw, base: head }, dashboard, new AbortController().signal),
+  ).rejects.toThrow('base comparison');
+  expect(vi.mocked(connect)).not.toHaveBeenCalled();
+  expect(await automaticReview('app', repository, raw, dashboard, new AbortController().signal)).toEqual({
+    comment: 19,
+    testPR: 23,
+  });
+  expect(state.pr).toBe(1);
+  expect(state.comments).toBe(1);
+  expect(state.tree).toHaveLength(8);
+  expect(state.body).toContain(verdict === 'matched' ? 'New regression' : 'Pre-existing failure');
+  expect(state.body).toContain(dashboard);
+  expect(state.body).toContain('https://github.com/' + repository + '/pull/23');
+  expect(state.body).not.toMatch(
+    /Add as regression test|private-session|private-error|function lookup|function handle/,
+  );
+  const { query } = await vi.mocked(connect).mock.results[0]!.value;
+  const existing = await discoverSuite(
+    query,
+    saved,
+    state.tree.map((t) => ({ path: t.path, sha: saved })),
+  );
+  const ask = vi.fn();
+  const replay = await planSuite(existing, 'saved', 'Replay', [], {}, ask);
+  expect(ask).not.toHaveBeenCalled();
+  expect(replay.reuse.map((item) => item.probe)).toEqual([probe, other]);
 });

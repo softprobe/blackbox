@@ -46,7 +46,7 @@ async function api(token: string, path: string, method = 'GET', body?: unknown) 
   return response.json() as Promise<unknown>;
 }
 
-export async function connect(file: string, repository: string, permissions: Record<string, string>) {
+async function installationToken(file: string, repository: string, permissions: Record<string, string>) {
   const info = await lstat(file);
   if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid!())
     throw Error('Use a private App credentials file owned by this account (mode 0600).');
@@ -60,6 +60,16 @@ export async function connect(file: string, repository: string, permissions: Rec
       permissions,
     }),
   );
+  return { app, root, granted };
+}
+
+export async function dispatchToken(file: string, repository: string) {
+  const { granted } = await installationToken(file, repository, { actions: 'write' });
+  return granted.token;
+}
+
+export async function connect(file: string, repository: string, permissions: Record<string, string>) {
+  const { app, root, granted } = await installationToken(file, repository, permissions);
   return {
     app,
     graphql: (query: string, variables: Record<string, string>) =>

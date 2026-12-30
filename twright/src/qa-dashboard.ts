@@ -20,10 +20,13 @@ const source = z
   .passthrough()
   .transform(({ title, steps, ...value }) => validateProbe(value));
 const schema = info.extend({
+  base: sha.optional(),
   branch: z.string().max(500).optional(),
   origins: z.array(z.string().regex(/^(Cursor|twright\/regressions\/[a-f0-9]{16})$/)).optional(),
   entries: z
-    .array(z.object({ probe: source, first: observation, repeat: observation.optional() }))
+    .array(
+      z.object({ probe: source, first: observation, repeat: observation.optional(), baseline: observation.optional() }),
+    )
     .min(1)
     .max(4),
 });
@@ -96,19 +99,21 @@ export async function dashboardData(
   const id = dashboardId(repository, report.head, report.check ?? report.entries[0]!.first.trace);
   const cases = [];
   const attempts = videos.values();
+  const seen = new Set<string>();
   const actions =
     review?.body
       .split('\n')
       .filter(
         (line) => line.startsWith('[Review regression PR #') || line.startsWith('- [ ] **Add as regression test**'),
       ) ?? [];
-  for (const [index, { probe, first, repeat }] of report.entries.entries()) {
+  for (const [index, { probe, first, repeat, baseline }] of report.entries.entries()) {
     if ((first.verdict === 'mismatch') !== !!repeat || (repeat && !verifyPair(first, repeat)))
       throw Error('Unverified verdict.');
     const runs = [];
-    for (const entry of [first, repeat]) {
+    for (const entry of [first, repeat, baseline]) {
       if (!entry) continue;
-      if (entry.build && entry.build !== report.build) throw Error('Deployment mismatch.');
+      if (entry.build && entry.build !== (entry === baseline ? report.base : report.build))
+        throw Error('Deployment mismatch.');
       let chosen = attempts.next().value;
       while (chosen) {
         const local = await read(join(directory, 'probe-' + chosen.run + '.json'));
@@ -126,6 +131,15 @@ export async function dashboardData(
           throw Error('Executed source does not match the proposal.');
       }
       const video = digest(await readFile(join(dir, 'video.webm')));
+      for (const id of [
+        'video:' + video,
+        'trace:' + entry.trace,
+        'session:' + entry.session,
+        ...entry.deliveries.map((d) => 'delivery:' + d.traceId),
+      ]) {
+        if (seen.has(id)) throw Error('Attempt evidence was reused.');
+        seen.add(id);
+      }
       if (!chosen.url.endsWith('/watch/' + video)) throw Error('Video digest mismatch.');
       const obs = observation.parse(await read(join(dir, 'observation.json')));
       if (!isDeepStrictEqual(obs, entry) || !isDeepStrictEqual(entry.facts.upstream, probe.deliveries))
@@ -193,6 +207,7 @@ export async function dashboardData(
         image && image.length >= 3 && image.readUInt16BE(0) === 0xffd8 ? image.toString('base64') : undefined;
       runs.push({
         poster,
+        base: entry === baseline ? report.base : undefined,
         video,
         started: data.started,
         elapsed: data.ended - data.started,
@@ -211,6 +226,7 @@ export async function dashboardData(
       ...probe,
       origin: report.origins?.[index],
       failed: !!repeat,
+      comparison: baseline?.verdict,
       runs,
       regression: regression ? Number(regression) : undefined,
     });

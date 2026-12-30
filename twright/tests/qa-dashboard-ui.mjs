@@ -6,7 +6,9 @@ import { chromium } from 'playwright';
 import { validateProbe } from '../dist/github-qa.js';
 import { dashboardData } from '../dist/qa-dashboard.js';
 import { digest } from '../dist/qa-hosting.js';
-import worker, { QaControl } from '../dist/qa-worker.mjs';
+import site from '../dist/qa-site.mjs';
+import { QaStore } from '../dist/qa-store.js';
+import { QaController } from '../dist/qa-runner.js';
 
 const directory = await mkdtemp(join(tmpdir(), 'twright-review-'));
 const browser = await chromium.launch();
@@ -14,47 +16,26 @@ const origin = 'https://review.example';
 const repo = 'owner/shop';
 const password = crypto.randomUUID();
 const publish = 'Bearer ' + crypto.randomUUID();
-const kv = new Map();
+const store = new QaStore(join(directory,'qa.sqlite'));
+let catalog, active, complete;
+const controller = new QaController(store.db,{
+  repository:repo, goal:'Check orders',webhookSecret:crypto.randomUUID(),current:async()=>{throw Error()},
+  catalog:async()=>catalog, recover:async()=>{},
+  execute:async(job,live)=>{
+    active={job,live};
+    await new Promise(resolve=>{complete=resolve});
+  }
+});
 const env = {
   REPOSITORY: repo,
   VIEWER_HASHES: JSON.stringify([digest('Basic ' + btoa('viewer:' + password))]),
   PUBLISHER_HASH: digest(publish),
-  RECORDINGS: {
-    put: async (key, value, { metadata }) => kv.set(key, { value, metadata }),
-    get: async (key) => kv.get(key)?.value ?? null,
-    list: async ({ prefix }) => ({
-      list_complete: true,
-      keys: [...kv].filter(([name]) => name.startsWith(prefix)).map(([name, v]) => ({ name, metadata: v.metadata })),
-    }),
-    delete: async (key) => kv.delete(key),
-  },
+  RECORDINGS: store,
+  CONTROL:controller,
 };
-const storage = new Map();
-storage.setAlarm = async () => {};
-storage.put = (key, data) => storage.set(key, structuredClone(data));
-const controller = new QaControl({ storage, blockConcurrencyWhile: (f) => f() }, env);
-env.CONTROL = { get: () => controller, idFromName: () => 0 };
 env.OPERATOR_HASHES = env.VIEWER_HASHES;
-const runner = crypto.randomUUID();
-const exchange = async (payload) => {
-  const body = JSON.stringify({ runner, ...payload });
-  const r = await worker.fetch(
-    new Request(origin + '/api/qa/runner', {
-      method: 'POST',
-      headers: {
-        Authorization: publish,
-        'Content-Type': 'application/json',
-        'Content-Length': String(Buffer.byteLength(body)),
-      },
-      body,
-    }),
-    env,
-  );
-  assert.equal(r.status, 200);
-  return (await r.json()).job;
-};
 const upload = async (path, body, type) => {
-  const response = await worker.fetch(
+  const response = await site.fetch(
     new Request(origin + path, {
       method: 'PUT',
       headers: { Authorization: publish, 'Content-Type': type, 'Content-Length': String(Buffer.byteLength(body)) },
@@ -168,14 +149,14 @@ try {
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  // Exercise the bundled Worker directly with in-memory KV, including browser cookies and media ranges.
+  // Exercise the packaged site directly against SQLite, including browser cookies and media ranges.
   await page.route('**/*', async (route) => {
     const r = route.request();
     const headers = await r.allHeaders();
     // Playwright routes intercept uploads before Chromium supplies the wire length.
     if (r.postDataBuffer()) headers['content-length'] = String(r.postDataBuffer().length);
     assert.equal(new URL(r.url()).origin, origin);
-    const response = await worker.fetch(
+    const response = await site.fetch(
       new Request(r.url(), {
         headers,
         method: r.method(),
@@ -189,17 +170,11 @@ try {
       body: Buffer.from(await response.arrayBuffer()),
     });
   });
-  await exchange({
-    catalog: [
-      {
-        repository: repo,
-        targets: [
-          { ref: '7', label: '#7 · Test', head: raw.head, kind: 'pr' },
-          { ref: 'feature/checkout', label: 'feature/checkout', head: raw.head, kind: 'branch' },
-        ],
-      },
-    ],
-  });
+  catalog = [
+    { ref: '7', label: '#7 · Test', head: raw.head, kind: 'pr' },
+    { ref: 'feature/checkout', label: 'feature/checkout', head: raw.head, kind: 'branch' },
+  ];
+  await controller.tick();
   await page.goto(origin + '/runs/' + data.id);
   await page.getByLabel('Reviewer username').fill('viewer');
   await page.getByLabel('Password').fill(password);
@@ -227,22 +202,20 @@ try {
   await page.getByLabel('What should Cursor test?').fill('Retry the checkout');
   await page.getByRole('button', { name: 'Start QA run' }).click();
   await page.locator('#live').waitFor();
-  const job = await exchange({});
+  const tick = controller.tick();
+  const {job,live} = active;
   assert.equal(job.repository, repo);
   assert.equal(job.head, raw.head);
   assert.equal(job.kind, 'branch');
   assert.equal(job.goal, 'Retry the checkout');
   const frame = await page.screenshot({ type: 'jpeg' });
-  await exchange({
-    id: job.id,
-    progress: {
+  live.update({
       message: 'Step one',
       step: 1,
       probe,
       frame: frame.toString('base64'),
       suite: [{ title: probe.title, source: 'Cursor', status: 'executing' }],
       active: 0,
-    },
   });
   await page.locator('#live-frame').waitFor();
   assert.equal(await page.locator('#live-step').textContent(), '1. Open order.');
@@ -261,7 +234,9 @@ try {
   };
   const suite = { ...data, id: digest('mixed suite').slice(0, 32), cases: [control, regression] };
   await upload('/api/runs/' + suite.id, JSON.stringify(suite), 'application/json');
-  await exchange({ id: job.id, status: 'complete', result: '/runs/' + suite.id });
+  live.update({result: '/runs/' + suite.id});
+  complete();
+  await tick;
   await page.locator('#detail').waitFor();
   assert.equal(page.url(), origin + '/runs/' + suite.id + '#case=2');
   assert.match(await page.locator('#context').innerText(), /1 passed · 1 failed/);
@@ -280,6 +255,7 @@ try {
     'Hosted Watch verified private playback, source integrity, isolated code display and Java delivery evidence.',
   );
 } finally {
+  store.db.close();
   await browser.close();
   await rm(directory, { recursive: true, force: true });
 }

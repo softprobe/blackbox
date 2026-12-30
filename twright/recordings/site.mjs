@@ -1,4 +1,3 @@
-export { QaControl } from './control.mjs';
 const limit = 24 * 1024 * 1024;
 const headers = {
   'Cache-Control': 'private, no-store',
@@ -63,27 +62,27 @@ async function session(request, env, url, auth, hash) {
   if (request.method !== 'POST' || (request.headers.has('Origin') && request.headers.get('Origin') !== url.origin))
     return reply(403);
   const direct = auth.startsWith('Basic ') && JSON.parse(env.VIEWER_HASHES).includes(hash);
-  const kv = env.RECORDINGS;
+  const records = env.RECORDINGS;
   if (url.pathname === '/session/logout') {
     const key = await sessionKey(request);
-    if (key) await kv.delete(key);
+    if (key) await records.delete(key);
     return reply(204, { 'Set-Cookie': cookie('', 0) });
   }
   const approve = async (code) =>
-    kv.put('session:' + code, JSON.stringify({ viewer: hash, until: Date.now() + 14400000 }), { expirationTtl: 14400 });
+    records.put('session:' + code, JSON.stringify({ viewer: hash, until: Date.now() + 14400000 }), { expirationTtl: 14400 });
   if (url.pathname === '/session/approve') {
     if (!direct) return reply(403);
     const { code } = await request.json().catch(() => ({}));
-    if (!/^[0-9a-f]{64}$/.test(code) || !(await kv.get('pending:' + code))) return reply(400);
+    if (!/^[0-9a-f]{64}$/.test(code) || !(await records.get('pending:' + code))) return reply(400);
     await approve(code);
-    await kv.delete('pending:' + code);
+    await records.delete('pending:' + code);
     return reply(204);
   }
   if (!request.headers.has('Origin')) return reply(403);
   const secret = random(),
     code = await hashText(secret);
   if (url.pathname === '/session/request') {
-    await kv.put('pending:' + code, '1', { expirationTtl: 180 });
+    await records.put('pending:' + code, '1', { expirationTtl: 180 });
     return json({ code }, 200, { 'Set-Cookie': cookie(secret, 14400) });
   }
   if (url.pathname !== '/session' || !direct) return reply(401);
@@ -91,7 +90,7 @@ async function session(request, env, url, auth, hash) {
   return reply(204, { 'Set-Cookie': cookie(secret, 14400) });
 }
 async function runs(request, env, id, auth, hash) {
-  const kv = env.RECORDINGS;
+  const records = env.RECORDINGS;
   if (request.method === 'PUT' && id) {
     if (!auth.startsWith('Bearer ') || hash !== env.PUBLISHER_HASH) return reply(403);
     if (Number(request.headers.get('Content-Length')) > 1500000) return reply(413);
@@ -125,24 +124,18 @@ async function runs(request, env, id, auth, hash) {
       count: run.cases.length,
       failed: run.cases.filter((c) => c.failed).length,
     };
-    await kv.put('run:' + id, raw, { expirationTtl: ttl, metadata });
+    await records.put('run:' + id, raw, { expirationTtl: ttl, metadata });
     return reply(201);
   }
   if (request.method !== 'GET') return reply(405);
   if (!(await viewer(request, env, auth, hash))) return reply(401);
   if (id) {
-    const body = await kv.get('run:' + id);
+    const body = await records.get('run:' + id);
     if (!body || !env.REPOSITORY.split(',').includes(JSON.parse(body).repository)) return reply(404);
     return reply(200, { 'Content-Type': 'application/json; charset=utf-8' }, body);
   }
-  let cursor;
-  const list = [];
-  do {
-    const page = await kv.list({ prefix: 'run:', cursor });
-    for (const item of page.keys)
-      if (env.REPOSITORY.split(',').includes(item.metadata?.repository)) list.push(item.metadata);
-    cursor = page.list_complete ? undefined : page.cursor;
-  } while (cursor);
+  const { keys } = await env.RECORDINGS.list({ prefix: 'run:' });
+  const list = keys.map(item => item.metadata).filter(item => env.REPOSITORY.split(',').includes(item?.repository));
   return json(list.sort((a, b) => b.started - a.started));
 }
 
@@ -153,27 +146,14 @@ export default {
     const auth = request.headers.get('Authorization') ?? '';
     const hash = await hashText(auth);
     if (/^\/session(?:\/|$)/.test(url.pathname)) return session(request, env, url, auth, hash);
-    if (env.CONTROL && /^\/api\/qa(?:\/(?:runner|start|stop))?$/.test(url.pathname)) {
-      const runner = url.pathname === '/api/qa/runner';
+    if (env.CONTROL && /^\/api\/qa(?:\/(?:start|stop))?$/.test(url.pathname)) {
       const read = url.pathname === '/api/qa';
       if (request.method !== (read ? 'GET' : 'POST')) return reply(405);
-      if (runner) {
-        if (!auth.startsWith('Bearer ') || hash !== env.PUBLISHER_HASH) return reply(403);
-      } else {
-        if (!read && request.headers.get('Origin') !== url.origin) return reply(403);
-        if (!(await viewer(request, env, auth, hash, true))) return reply(403);
-      }
+      if (!read && request.headers.get('Origin') !== url.origin) return reply(403);
+      if (!(await viewer(request, env, auth, hash, true))) return reply(403);
       if (!read && !request.headers.get('Content-Type')?.startsWith('application/json')) return reply(415);
-      if (
-        !read &&
-        (!request.headers.has('Content-Length') ||
-          Number(request.headers.get('Content-Length')) > (runner ? 1200000 : 14000))
-      )
-        return reply(413);
-      const control = env.CONTROL.get(env.CONTROL.idFromName('qa'));
-      return control.fetch(
-        new Request(url, { method: request.method, body: read ? undefined : await request.arrayBuffer() }),
-      );
+      if (!read && Number(request.headers.get('Content-Length')) > 14000) return reply(413);
+      return env.CONTROL.fetch(request);
     }
     const api = /^\/api\/runs(?:\/([a-f0-9]{32}))?$/.exec(url.pathname);
     if (api) return runs(request, env, api[1], auth, hash);
