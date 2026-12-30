@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
@@ -51,25 +51,27 @@ try {
     markdown: '---\nname: View order\n---\n\n## Steps\n1. Open order.\n\n## Expected Outcome\n- Show a receipt.',
     visible: 'Receipt',
     handlers: ['lookup'],
-    deliveries: [{ operation: 'search', outcome: 200 }],
+    deliveries: [{ operation: 'services', outcome: 200 }, { operation: 'baggage', outcome: 200 }],
     driver: 'export async function lookup() { return "Receipt"; }',
     injection: 'export function handle() { return "<script>alert(1)</script>"; }',
   });
   const sessionId = 'private-session';
   const traceId = 'e'.repeat(32);
-  const receipt = {
-    ...probe.deliveries[0],
+  const receipts = probe.deliveries.map((delivery) => ({
+    ...delivery,
     sessionId,
     traceId,
-    selectedDigest: digest('ok'),
-    deliveredDigest: digest('ok'),
-  };
+    replayId: 'f'.repeat(32),
+    callId: delivery.operation,
+    selectedDigest: digest(delivery.operation),
+    deliveredDigest: digest(delivery.operation),
+  }));
   const first = {
     verdict: 'matched',
     session: sessionId,
     trace: digest('local trace'),
     facts: { status: 200, responses: [200], modal: 'Receipt', upstream: probe.deliveries },
-    deliveries: [{ selected: receipt.selectedDigest, delivered: receipt.deliveredDigest, traceId }],
+    deliveries: receipts.map((r) => ({ selected: r.selectedDigest, delivered: r.deliveredDigest, traceId })),
   };
   const raw = {
     repository: repo,
@@ -103,7 +105,7 @@ try {
       },
     ],
   });
-  await save('receipts.json', [receipt]);
+  await save('receipts.json', receipts);
   await save('evidence/probe.json', {
     started: 1000,
     ended: 2000,
@@ -114,16 +116,14 @@ try {
       {
         verdict: 'PASS',
         owner: sessionId,
-        receipts: [receipt],
-        events: [
-          {
-            operation: 'search',
-            method: 'POST',
-            path: '/orders',
-            traceId,
-            result: { kind: 'json', status: 200, body: 'sensitive' },
-          },
-        ],
+        receipts,
+        events: receipts.map(({ operation }) => ({
+          operation,
+          method: 'POST',
+          path: '/' + operation,
+          traceId,
+          result: { kind: 'json', status: 200, body: 'sensitive' },
+        })),
       },
     ],
   });
@@ -138,9 +138,22 @@ try {
   const collect = () => dashboardData(directory, repo, raw, [{ run: 1, url }], { comment: 43, body: '' });
   const data = await collect();
   assert.doesNotMatch(JSON.stringify(data), /sensitive|private-session|secret=value/);
-  await save('receipts.json', [{ ...receipt, outcome: 400 }]);
+  // Two calls on one trace are valid, but another attempt must have a new trace.
+  const second = { ...first, trace: digest('other trace'), session: 'other-session' };
+  const other = join(directory, 'run-2');
+  await cp(join(folder, 'source'), join(other, 'source'), { recursive: true });
+  await writeFile(join(directory, 'probe-2.json'), JSON.stringify(probe));
+  await writeFile(join(other, 'video.webm'), 'other video');
+  await assert.rejects(
+    dashboardData(directory, repo, { ...raw, entries: [...raw.entries, { probe, first: second }] },
+      [{ run: 1, url }, { run: 2, url: origin + '/watch/' + digest('other video') }]),
+    /Attempt evidence was reused/,
+  );
+  await save('receipts.json', [receipts[0], { ...receipts[1], callId: receipts[0].callId }]);
   await assert.rejects(collect, /Unverified delivery/);
-  await save('receipts.json', [receipt]);
+  await save('receipts.json', [receipts[0], { ...receipts[1], outcome: 400 }]);
+  await assert.rejects(collect, /Unverified delivery/);
+  await save('receipts.json', receipts);
   await writeFile(join(folder, 'source/driver.mjs'), 'unreviewed code');
   await assert.rejects(collect, /Executed source/);
   await upload('/watch/' + digest(video) + '.webm', video, 'video/webm');
@@ -193,7 +206,7 @@ try {
   assert.equal(await page.locator('#code-source').textContent(), probe.injection);
   assert.equal(await page.locator('#code-source script').count(), 0);
   await page.getByRole('tab', { name: 'Trace' }).click();
-  assert.deepEqual(await page.locator('.status').allTextContents(), ['200', '200']);
+  assert.deepEqual(await page.locator('.status').allTextContents(), ['200', '200', '200']);
   await page.getByRole('tab', { name: 'Markdown' }).click();
   assert.equal(await page.locator('#markdown-source').textContent(), probe.markdown);
   await page.getByRole('button', { name: /New QA run/ }).click();

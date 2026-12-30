@@ -46,6 +46,8 @@ const receipts = z.array(
   z.object({
     sessionId: z.string(),
     traceId: z.string(),
+    replayId: z.string().min(1),
+    callId: z.string().min(1),
     operation: z.string(),
     outcome: z.union([z.number(), z.string()]),
     selectedDigest: z.string(),
@@ -135,7 +137,8 @@ export async function dashboardData(
         'video:' + video,
         'trace:' + entry.trace,
         'session:' + entry.session,
-        ...entry.deliveries.map((d) => 'delivery:' + d.traceId),
+        // One browser request can trigger several Java calls on the same root trace.
+        ...new Set(entry.deliveries.map((d) => 'delivery:' + d.traceId)),
       ]) {
         if (seen.has(id)) throw Error('Attempt evidence was reused.');
         seen.add(id);
@@ -146,6 +149,8 @@ export async function dashboardData(
         throw Error('Run facts changed.');
       const data = capture.parse(await read(join(dir, 'evidence/probe.json')));
       const external = receipts.parse(await read(join(dir, 'receipts.json')));
+      if (new Set(external.map((r) => r.replayId + ':' + r.callId)).size !== external.length)
+        throw Error('Unverified delivery.');
       const execution = result.parse(await read(join(dir, 'execution.json'))).results[0]!;
       if (digest(await readFile(join(dir, execution.traceFile))) !== entry.trace)
         throw Error('Browser trace digest mismatch.');
