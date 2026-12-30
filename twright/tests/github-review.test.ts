@@ -1,0 +1,247 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { connect } from '../src/github-app.js';
+import { validateProbe } from '../src/github-qa.js';
+import { readReport, review, selected, summary, watchReviews } from '../src/github-review.js';
+import { digest, hostVideos } from '../src/qa-hosting.js';
+import { loadCase, regressionFiles } from '../src/qa-regression.js';
+
+vi.mock('../src/github-app.js', () => ({ connect: vi.fn() }));
+const repository = 'owner/shop';
+const head = 'd'.repeat(40);
+const probe = validateProbe({
+  markdown: '---\nname: Try a lookup\n---\n\n## Steps\n1. Search.\n\n## Expected Outcome\n- Show a receipt.',
+  visible: 'Receipt',
+  driver: 'export async function lookup() {}',
+  injection: 'export function handle() {}',
+  handlers: ['lookup'],
+  deliveries: [{ operation: 'search', outcome: 200 }],
+});
+const first = {
+  verdict: 'matched',
+  session: 'private-session',
+  trace: 'a'.repeat(64),
+  facts: { status: 200, modal: 'Receipt', upstream: probe.deliveries, errors: ['private-error'] },
+  deliveries: [{ selected: 'c'.repeat(64), delivered: 'c'.repeat(64), traceId: 'b'.repeat(32) }],
+};
+const report = {
+  pr: 22,
+  repository,
+  head,
+  build: head,
+  check: 'https://github.com/' + repository + '/runs/902',
+  entries: [{ probe, first }],
+};
+let root: string;
+let dir: string;
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'review-'));
+  dir = await mkdtemp(join(root, head.slice(0, 10) + '-'));
+  await writeFile(join(dir, 'report.json'), JSON.stringify(report));
+  vi.mocked(connect).mockReset();
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  await rm(root, { recursive: true, force: true });
+});
+function github() {
+  const state = {
+    body: '',
+    author: 'twright[bot]',
+    permission: 'write',
+    head,
+    pr: 0,
+    comments: 0,
+    branch: '',
+    draft: false,
+    editor: 'sam',
+    tree: [] as { path: string; content: string }[],
+  };
+  const comment = () => ({
+    id: 19,
+    node_id: 'message',
+    user: { login: state.author },
+    issue_url: 'https://api.github.com/repos/' + repository + '/issues/22',
+    html_url: 'https://github.com/' + repository + '/pull/22#issuecomment-19',
+    body: state.body,
+  });
+  const query = vi.fn(async (path: string, method = 'GET', raw?: unknown) => {
+    const input = raw as { body: string; tree: typeof state.tree; ref: string; base: string };
+    if (path === '/pulls/22')
+      return {
+        state: 'open',
+        draft: state.draft,
+        head: { ref: 'feature', sha: state.head, repo: { full_name: repository } },
+      };
+    if (path === '/check-runs/902')
+      return {
+        app: { id: 1 },
+        head_sha: head,
+        external_id: 'twright/qa/22/' + head + '/' + head,
+        status: 'completed',
+        conclusion: 'success',
+      };
+    if (path.startsWith('/issues/22/comments?')) return state.comments ? [comment()] : [];
+    if (path === '/issues/22/comments' && method === 'POST') {
+      state.comments++;
+      state.body = input.body;
+      return comment();
+    }
+    if (path === '/issues/comments/19') {
+      if (method === 'PATCH') state.body = input.body;
+      return comment();
+    }
+    if (path === '/collaborators/sam/permission')
+      return { permission: state.permission, user: { login: 'sam', type: 'User' } };
+    if (path.startsWith('/pulls?state=all'))
+      return state.pr ? [{ number: 23, base: { ref: 'feature' }, head: { repo: { full_name: repository } } }] : [];
+    if (path === '/git/commits/' + head) return { tree: { sha: '1'.repeat(40) } };
+    if (path === '/git/trees') {
+      state.tree = input.tree;
+      return { sha: '2'.repeat(40) };
+    }
+    if (path.startsWith('/git/matching-refs/heads/')) return [];
+    if (path === '/git/commits') return { sha: '3'.repeat(40) };
+    if (path === '/git/refs') {
+      state.branch = input.ref;
+      return {};
+    }
+    if (path === '/pulls' && method === 'POST') {
+      state.pr++;
+      expect(input.base).toBe('feature');
+      return { number: 23 };
+    }
+    throw Error('Unexpected request ' + path);
+  });
+  vi.mocked(connect).mockImplementation(async (_file, repo, permissions) => {
+    expect(repo).toBe(repository);
+    expect(permissions).not.toHaveProperty('actions');
+    return {
+      app: { appId: 1, slug: 'twright', key: '' },
+      query,
+      graphql: async () => ({ data: { node: { body: state.body, editor: { login: state.editor } } } }),
+    };
+  });
+  return state;
+}
+const run = () => review('app', repository, dir);
+it('posts once and a maintainer click opens exactly one four-file PR even after restart', async () => {
+  const state = github();
+  await run();
+  await run();
+  expect(state.body).toContain('Add as regression test');
+  expect(state.body).not.toMatch(/private-session|private-error|function lookup|function handle/);
+  expect(state.pr).toBe(0);
+  state.body = state.body.replace('[ ]', '[x]');
+  const snapshot = await readFile(join(dir, 'review.json'));
+  const approved = state.body;
+  await watchReviews('app', repository, root);
+  expect(state.body).toContain('Review regression PR #23');
+  await run();
+  await writeFile(join(dir, 'review.json'), snapshot);
+  state.body = approved;
+  await run();
+  expect(state.pr).toBe(1);
+  expect(state.comments).toBe(1);
+  expect(state.branch).toMatch(/^refs\/heads\/twright\/regression-22-/);
+  expect(state.tree).toHaveLength(4);
+  const directory = state.tree[0]!.path.split('/').slice(0, -1).join('/');
+  const result = await loadCase(
+    async (path) => {
+      const file = state.tree.find((f) => path === '/contents/' + f.path + '?ref=' + head)!;
+      return { type: 'file', encoding: 'base64', content: Buffer.from(file.content).toString('base64') };
+    },
+    head,
+    directory,
+  );
+  expect(validateProbe(result)).toEqual(probe);
+  expect(state.tree.map((t) => t.content)).toEqual(Object.values(regressionFiles(probe)));
+});
+it.each([
+  'stale',
+  'outsider',
+  'forged',
+  'changed',
+  'draft',
+  'case',
+  'bot',
+])('rejects %s approval before requesting contents write', async (kind) => {
+  const state = github();
+  await run();
+  state.body = state.body.replace('[ ]', '[x]');
+  if (kind === 'stale') state.head = '9'.repeat(40);
+  if (kind === 'outsider') state.permission = 'read';
+  if (kind === 'forged') state.author = 'fake[bot]';
+  if (kind === 'changed') state.body += ' extra text';
+  if (kind === 'draft') state.draft = true;
+  if (kind === 'bot') state.editor = 'untrusted[bot]';
+  if (kind === 'case')
+    await writeFile(
+      join(dir, 'report.json'),
+      JSON.stringify({ ...report, entries: [{ first, probe: { ...probe, driver: 'edited' } }] }),
+    );
+  await expect(run()).rejects.toThrow();
+  expect(vi.mocked(connect).mock.calls.every((c) => c[2].contents === 'read')).toBe(true);
+  expect(state.pr).toBe(0);
+});
+it('rejects one-off failures and external links, supports separate decisions per test', () => {
+  expect(() =>
+    readReport({ ...report, entries: [{ probe, first: { ...first, verdict: 'mismatch' } }] }, repository),
+  ).toThrow();
+  expect(() => readReport({ ...report, check: 'https://other.org/runs/902' }, repository)).toThrow();
+  const body = summary(readReport({ ...report, entries: [...report.entries, ...report.entries] }, repository), []);
+  expect(selected(body, body.replace('[ ]', '[x]'), 2)).toEqual([0]);
+  expect(selected(body, body.replaceAll('[ ]', '[x]'), 2)).toEqual([0, 1]);
+});
+it('refuses to upload to a public player or a different repository', async () => {
+  const config = join(root, 'publisher.json');
+  await writeFile(config, JSON.stringify({ origin: 'https://player.example', repository, token: 'q'.repeat(36) }), {
+    mode: 0o600,
+  });
+  const folder = await mkdtemp(join(root, 'private-'));
+  const video = Buffer.alloc(512);
+  video.writeUInt32BE(0x1a45dfa3);
+  const { mkdir } = await import('node:fs/promises');
+  await mkdir(join(folder, 'run-1'));
+  await writeFile(join(folder, 'run-1', 'video.webm'), video);
+  const fetcher = vi.fn(
+    async (_url: string, init: RequestInit) => new Response(null, { status: init.method === 'PUT' ? 201 : 200 }),
+  );
+  vi.stubGlobal('fetch', fetcher);
+  await expect(hostVideos(folder, 'other/repo', config)).rejects.toThrow();
+  expect(fetcher).not.toHaveBeenCalled();
+  await expect(hostVideos(folder, repository, config)).rejects.toThrow(/sign-in/);
+  expect(fetcher.mock.calls[0]![1].headers).toBeUndefined();
+  fetcher.mockImplementation(async (_url, init) => new Response(null, { status: init.method === 'PUT' ? 201 : 401 }));
+  const links = await hostVideos(folder, repository, config);
+  expect(links).toEqual([{ run: 1, url: 'https://player.example/watch/' + digest(video) }]);
+  expect(fetcher.mock.calls.map((c) => c[1].method)).toEqual(['HEAD', 'HEAD', 'HEAD', 'PUT']);
+  expect(await hostVideos(folder, repository, config)).toEqual(links);
+  expect(fetcher.mock.calls.filter((c) => c[1].method === 'PUT')).toHaveLength(1);
+});
+
+it('links a verified dashboard once, restores the same comment and updates regression status', async () => {
+  const state = github();
+  const host = await import('../src/qa-hosting.js');
+  const dashboard = await import('../src/qa-dashboard.js');
+  const origin = 'https://review.example';
+  const url = origin + '/runs/' + host.dashboardId(repository, head, report.check);
+  vi.spyOn(host, 'hostVideos').mockResolvedValue([{ run: 1, url: origin + '/watch/' + digest('video') }]);
+  const publish = vi.spyOn(dashboard, 'publishDashboard').mockResolvedValue(url);
+  const sync = () => review('app', repository, dir, 'publisher');
+  await sync();
+  expect(state.body).toContain('[View run in Twright](' + url + ')');
+  await rm(join(dir, 'review.json'));
+  await sync();
+  await sync();
+  expect(publish).toHaveBeenCalledTimes(1);
+  state.body = state.body.replace('[ ]', '[x]');
+  await sync();
+  expect(publish.mock.lastCall?.[5]?.body).toContain('Review regression PR #23');
+  expect(state.body.split(url)).toHaveLength(2);
+  expect(state.pr).toBe(1);
+  expect(state.comments).toBe(1);
+});

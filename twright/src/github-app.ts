@@ -37,11 +37,16 @@ async function api(token: string, path: string, method = 'GET', body?: unknown) 
     signal: AbortSignal.timeout(30000),
   });
   if (response.status === 302 && path.endsWith('/zip')) return new URL(response.headers.get('location')!);
+  if (response.status === 422 && path.endsWith('/access_tokens')) {
+    throw Error(
+      'GitHub rejected the repository-scoped App token (422). Verify repository selection and approve the required installation permissions.',
+    );
+  }
   if (!response.ok) throw Error('GitHub ' + method + ' ' + path + ' returned ' + response.status);
   return response.json() as Promise<unknown>;
 }
 
-async function connect(file: string, repository: string) {
+export async function connect(file: string, repository: string, permissions: Record<string, string>) {
   const info = await lstat(file);
   if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid!())
     throw Error('Use a private App credentials file owned by this account (mode 0600).');
@@ -52,10 +57,13 @@ async function connect(file: string, repository: string) {
   const granted = z.object({ token: z.string() }).parse(
     await api(jwt(app), '/app/installations/' + installation.id + '/access_tokens', 'POST', {
       repositories: [repository.split('/')[1]],
+      permissions,
     }),
   );
   return {
     app,
+    graphql: (query: string, variables: Record<string, string>) =>
+      api(granted.token, '/graphql', 'POST', { query, variables }),
     query: (path: string, method?: string, body?: unknown) => api(granted.token, root + path, method, body),
   };
 }
@@ -190,7 +198,12 @@ export async function runApp(args: string[]) {
     .parse(v.workflow);
   const target = sha.parse(v.sha);
   if ([v.run, v.manual, v.pr].filter(Boolean).length !== 1) throw Error('Select --run, --pr or --manual.');
-  const client = await connect(z.string().parse(v.credentials), repository);
+  const client = await connect(z.string().parse(v.credentials), repository, {
+    actions: 'write',
+    checks: 'write',
+    pull_requests: 'read',
+    contents: 'read',
+  });
   const { query, app } = client;
   const path = '/actions/workflows/' + workflow;
   const deadline = Date.now() + 45 * 60000;
