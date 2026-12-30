@@ -44,4 +44,6 @@ The dashboard lists verified runs at `/runs`. Each WebM is capped at 24 MiB. Pub
 
 The controller admits one active investigation, at most ten Cursor turns of up to five minutes each and a 30-minute deadline per investigation. A saved regression run uses no model. These limits bound attempts and elapsed time. Configure a spending limit in the provider account as well.
 
+If a run is blocked by Cursor’s usage limit, check the account’s available credits and spending limit before starting another investigation. Saved regression tests can still run without Cursor. For authentication or access failures, check the controller’s API key and the account’s Cloud Agents permissions. The operator dashboard shows a fixed explanation and never copies Cursor’s error text into the run.
+
 After a restart the controller reconciles pending GitHub checks before accepting more work. It cancels the interrupted investigation’s own unfinished check and preserves completed results. Replaying the webhook for that head does not start another paid investigation. Push a new commit to trigger a fresh automatic review.

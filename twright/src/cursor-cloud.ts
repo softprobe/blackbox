@@ -11,6 +11,30 @@ const run = z.object({
 });
 const terminal = (status: string) => ['FINISHED', 'ERROR', 'CANCELLED', 'EXPIRED'].includes(status);
 
+// Keep provider details out of persisted jobs, logs and public GitHub checks.
+export class CursorApiError extends Error {
+  constructor(
+    status: number,
+    readonly guidance?: string,
+  ) {
+    super('Cursor Cloud API returned ' + status);
+  }
+}
+
+async function guidance(response: Response) {
+  if (response.status === 401)
+    return 'Cursor Cloud rejected the API key. Ask the operator to verify the configured key.';
+  if (response.status === 403)
+    return 'Cursor Cloud denied access. Check Cloud Agents permissions for the configured account.';
+  if (response.status !== 400 && response.status !== 429) return;
+  const body = await response.json().catch(() => null);
+  if ((body?.error?.code ?? body?.code ?? body?.error?.type) === 'usage_limit_exceeded')
+    return 'Cursor Cloud reached its usage limit. Check credits and spending limits before retrying, or run saved tests if available.';
+  if (response.status === 429)
+    return 'Cursor Cloud reached its rate limit. Wait for the limit to reset before retrying.';
+  return 'Cursor Cloud rejected the request. Ask the operator to check the request and account settings.';
+}
+
 // Cursor v1 accepts a client-assigned agentId. Store it before POST so even a lost
 // create response can be reconciled without creating a second paid workspace.
 export class CursorCloud {
@@ -41,7 +65,7 @@ export class CursorCloud {
         const { agentId } = z.object({ agentId: z.string() }).parse(body);
         this.db.prepare('DELETE FROM agents WHERE id=?').run(agentId);
       }
-      throw Error('Cursor Cloud API returned ' + response.status);
+      throw new CursorApiError(response.status, await guidance(response));
     }
     return response.json();
   }

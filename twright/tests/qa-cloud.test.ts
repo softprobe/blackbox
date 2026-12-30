@@ -325,6 +325,51 @@ it('forwards only the active attempt to the trusted process, closes the route an
   expect((await invoke(attempt)).status).toBe(404);
 });
 
+it.each([
+  [400, { error: { code: 'usage_limit_exceeded', message: 'private billing details' } }, 'usage limit'],
+  [429, { code: 'usage_limit_exceeded', message: 'private billing details' }, 'usage limit'],
+  [401, 'private authentication details', 'API key'],
+  [403, { error: { code: 'private', message: 'private access details' } }, 'permissions'],
+  [429, 'private rate limit', 'rate limit'],
+  [400, { error: { code: 'private', message: 'usage_limit_exceeded' } }, 'rejected the request'],
+] as const)('shows a safe operator action for Cursor HTTP %i without relaunching', async (status, body, guidance) => {
+  const { db } = new QaStore(':memory:');
+  const cloud = new CursorCloud(db, 'private-key');
+  const request = vi.fn(async () =>
+    typeof body === 'string' ? new Response(body, { status }) : Response.json(body, { status }),
+  );
+  vi.stubGlobal('fetch', request);
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const control = new QaController(db, {
+    ...cfg,
+    recover: () => cloud.recover(),
+    async execute(job, live) {
+      const workspace = cloud.workspace(job.id, live.signal, () => {});
+      try {
+        await workspace.ask('private prompt', '{}');
+      } finally {
+        await workspace.close();
+      }
+    },
+  });
+  expect((await control.webhook(send())).status).toBe(202);
+  await control.tick();
+  await control.tick();
+  const state = await (await control.fetch(new Request(origin + '/api/qa'))).json();
+  expect(state.job).toMatchObject({ status: 'blocked', message: expect.stringContaining(guidance) });
+  expect(JSON.stringify([state, log.mock.calls])).not.toContain('private');
+  expect(log).toHaveBeenCalledWith(
+    'Twright',
+    state.job.id,
+    'blocked',
+    state.job.message,
+    'Cursor Cloud API returned ' + status,
+  );
+  expect(request).toHaveBeenCalledOnce();
+  expect(db.prepare('SELECT id FROM agents').all()).toEqual([]);
+  db.close();
+});
+
 it('never cancels an existing workspace if Cursor rejects the new id', async () => {
   const { db } = new QaStore(':memory:');
   const cloud = new CursorCloud(db, 'cursor-test');
