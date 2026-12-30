@@ -43,65 +43,97 @@ const syntax = {
   ].join('\n'),
 };
 
-const labels = { codex: 'Codex', claude: 'Claude Code' };
+const labels = { cursor: 'Cursor', codex: 'Codex', claude: 'Claude Code' };
 type Client = keyof typeof labels;
 
-async function ask(client: Client, prompt: string, schema: string) {
+// Detect common setup problems without publishing agent output or the input spec.
+function cursorError(code: number, details: string) {
+  const categories: Array<[RegExp, string]> = [
+    [/invalid.{0,20}key|unauth|401|sign.?in|log.?in|authentication|auth_required|api.key/i, 'authentication'],
+    [/billing|quota|credit|spend|402|usage.limit/i, 'account limits'],
+    [/forbidden|permission denied|403/i, 'permission denied'],
+    [/sandbox|bubblewrap|bwrap|namespace/i, 'sandbox setup'],
+    [/unknown option|unrecognized|unexpected argument|invalid option/i, 'unsupported CLI arguments'],
+    [/rate.limit|429/i, 'rate limit'],
+    [/connect|network|econn|enotfound|dns|certificate|unavailable/i, 'connection'],
+    [/model/i, 'model selection'],
+  ];
+  const category = categories.find(([pattern]) => pattern.test(details))?.[1] ?? 'unknown error';
+  return new FlowError('CONFIG_ERROR', 'Cursor CLI failed (' + category + ', exit ' + code + ').');
+}
+
+export async function ask(client: Client, prompt: string, schema: string) {
   const cwd = await mkdtemp(join(tmpdir(), 'twright-author-'));
   const label = labels[client];
   try {
     const codex = client === 'codex';
+    const cursor = client === 'cursor';
+    if (cursor)
+      prompt =
+        'Return only a single JSON object matching this schema. No code fences, tools or file access.\n' +
+        schema +
+        '\n' +
+        prompt;
     if (codex) await writeFile(join(cwd, 'schema.json'), schema);
-    const args = codex
-      ? [
-          'exec',
-          '--ephemeral',
-          '--skip-git-repo-check',
-          '--ignore-user-config',
-          '--sandbox',
-          'read-only',
-          '--disable',
-          'shell_tool',
-          '--disable',
-          'apps',
-          '-c',
-          'web_search="disabled"',
-          '-c',
-          'model_reasoning_effort="low"',
-          '--output-schema',
-          'schema.json',
-          '-',
-        ]
-      : [
-          '--print',
-          '--safe-mode',
-          '--disable-slash-commands',
-          '--tools',
-          '',
-          '--strict-mcp-config',
-          '--permission-mode',
-          'dontAsk',
-          '--no-session-persistence',
-          '--verbose',
-          '--output-format',
-          'stream-json',
-          '--json-schema',
-          schema,
-        ];
+    const args = cursor
+      ? ['--print', '--mode', 'ask', '--sandbox', 'enabled', '--trust', '--output-format', 'json']
+      : codex
+        ? [
+            'exec',
+            '--ephemeral',
+            '--skip-git-repo-check',
+            '--ignore-user-config',
+            '--sandbox',
+            'read-only',
+            '--disable',
+            'shell_tool',
+            '--disable',
+            'apps',
+            '-c',
+            'web_search="disabled"',
+            '-c',
+            'model_reasoning_effort="low"',
+            '--output-schema',
+            'schema.json',
+            '-',
+          ]
+        : [
+            '--print',
+            '--safe-mode',
+            '--disable-slash-commands',
+            '--tools',
+            '',
+            '--strict-mcp-config',
+            '--permission-mode',
+            'dontAsk',
+            '--no-session-persistence',
+            '--verbose',
+            '--output-format',
+            'stream-json',
+            '--json-schema',
+            schema,
+          ];
     const env = Object.fromEntries(
-      ['HOME', 'PATH', 'LANG', 'USER', 'TMPDIR', 'SHELL', codex ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'].map((key) => [
-        key,
-        process.env[key],
-      ]),
+      [
+        'HOME',
+        'PATH',
+        'LANG',
+        'USER',
+        'TMPDIR',
+        'SHELL',
+        cursor ? 'CURSOR_API_KEY' : codex ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR',
+      ].map((key) => [key, process.env[key]]),
     );
     const raw = await new Promise<string>((resolve, reject) => {
       let answer = '';
       const child = execFile(
-        client,
+        cursor ? 'cursor-agent' : client,
         args,
         { cwd, env, timeout: 120_000, killSignal: 'SIGKILL', encoding: 'utf8' },
-        (error, stdout) => {
-          if (!error) return resolve(codex ? stdout : answer);
+        (error, stdout, stderr) => {
+          if (!error) return resolve(codex || cursor ? stdout : answer);
+          if (cursor && typeof error.code === 'number' && !error.killed)
+            return reject(cursorError(error.code, stderr + '\n' + stdout));
           const message =
             error.code === 'ENOENT'
               ? 'CLI is missing. Check installation and PATH.'
@@ -112,7 +144,7 @@ async function ask(client: Client, prompt: string, schema: string) {
         },
       );
       // Claude may retry a provider denial for minutes. Never publish its raw stream.
-      if (!codex && child.stdout) {
+      if (client === 'claude' && child.stdout) {
         createInterface({ input: child.stdout }).on('line', (line) => {
           let event: { type: string; subtype?: string; error_status?: number };
           try {
@@ -144,6 +176,12 @@ async function ask(client: Client, prompt: string, schema: string) {
     let result: unknown;
     try {
       result = JSON.parse(raw);
+      if (cursor) {
+        const response = z
+          .object({ type: z.literal('result'), is_error: z.literal(false).optional(), result: z.string() })
+          .parse(result);
+        return JSON.parse(response.result.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, '$1'));
+      }
     } catch {
       throw new FlowError('INVALID_BINDING', label + ' returned invalid JSON.');
     }
@@ -243,8 +281,8 @@ function cliAuthor(client: Client): WatchAuthor {
 export function cliAuthors(names: string[]): Record<string, WatchAuthor> {
   const authors: Record<string, WatchAuthor> = {};
   for (const name of names) {
-    if (name !== 'codex' && name !== 'claude')
-      throw new FlowError('CONFIG_ERROR', 'Choose --author codex or --author claude.');
+    if (name !== 'codex' && name !== 'claude' && name !== 'cursor')
+      throw new FlowError('CONFIG_ERROR', 'Choose --author cursor, --author codex or --author claude.');
     authors[labels[name]] = cliAuthor(name);
   }
   return authors;

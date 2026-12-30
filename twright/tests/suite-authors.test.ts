@@ -169,3 +169,35 @@ it('proposes exact browser evidence without executing code or approving checks',
   await expect(clients.Codex!.propose!(spec)).rejects.toThrow('Needs payment records');
   expect((await readdir(root)).sort()).toEqual(['bin', 'twright']);
 });
+
+it('runs Cursor in an isolated read-only directory and requires a successful structured reply', async () => {
+  const cursor = cliAuthors(['cursor']).Cursor!;
+  await install(
+    'cursor-agent',
+    `
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const args = process.argv.slice(2);
+    assert.equal(args[args.indexOf('--mode')+1], 'ask');
+    assert.equal(args[args.indexOf('--sandbox')+1], 'enabled');
+    assert(!args.includes('--force'));
+    assert.equal(process.env.PRIVATE_DATA, undefined);
+    assert.deepEqual(fs.readdirSync('.'), []);
+    const prompt = fs.readFileSync(0,'utf8');
+    const data = JSON.parse(prompt.trim().split('\\n').at(-1));
+    const result = JSON.stringify({source:'export function open(){}', injection:'', problem:'', bindings:data.items.map(i=>({id:i.id,use:'open'}))});
+    console.log(JSON.stringify({type:'result',is_error:false,result}));
+  `,
+  );
+  const candidate = await cursor(input('playwright'));
+  expect((await validatePlan(await loadWorkspace(root), candidate)).items).toHaveLength(2);
+  await install('cursor-agent', "console.log(JSON.stringify({type:'result',is_error:true,result:'private details'}))");
+  await expect(cursor(input('playwright'))).rejects.toThrow('Cursor returned invalid JSON');
+});
+
+it('classifies a Cursor startup error without revealing diagnostic contents', async () => {
+  await install('cursor-agent', "console.error('Invalid API key: private details'); process.exit(1)");
+  await expect(cliAuthors(['cursor']).Cursor!(input('playwright'))).rejects.toMatchObject({
+    message: 'Cursor CLI failed (authentication, exit 1).',
+  });
+});

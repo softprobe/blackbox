@@ -306,3 +306,7 @@ See [RELEASING.md](RELEASING.md) for standalone GitHub Releases and the `twright
 Run `npm run verify` for type checking, formatting and lint checks, tests, a build, and CLI and MCP smoke checks. Live AI tests are skipped unless `TWRIGHT_LIVE_AI` contains a JSON AI configuration. For example, set `TWRIGHT_LIVE_AI='{"provider":"gemini","geminiAuth":"adc","defaultModel":"gemini-2.5-flash"}'`, `GOOGLE_VERTEX_PROJECT`, and `GOOGLE_VERTEX_LOCATION`, then run `npx vitest run tests/live-ai.test.ts`. To test OpenAI instead, set `TWRIGHT_LIVE_AI='{"provider":"openai","defaultModel":"your-model"}'` and `OPENAI_API_KEY`. These tests make real model calls and may incur cost.
 
 See the [verification guide](verification/README.md) and [feature map](verification/features/README.md) for focused checks by user feature.
+
+## GitHub
+
+[Set up PR checks and manual sandbox runs with Cursor](GITHUB.md).

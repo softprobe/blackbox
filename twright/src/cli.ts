@@ -34,11 +34,12 @@ const help = `Twright
 
 Usage: twright <command>
 
+  github --help         Plan and run a GitHub PR or manual check with Cursor
   agent --help          Author, validate and run driver-native plans
   init                  Create a starter workspace
   validate              Validate Markdown and configuration
   review <flow> [--approve revision]   Review or explicitly approve the exact expected outcomes
-  watch [--checks trusted.mjs] [--checks-hash sha256] [--author codex] [--author claude] [--driver native|playwright|e2e|maestro] [--mode strict|heal] [--headed]
+  watch [--checks trusted.mjs] [--checks-hash sha256] [--author cursor] [--author codex] [--author claude] [--driver native|playwright|e2e|maestro] [--mode strict|heal] [--headed]
   watch <flow> [--mode strict|heal] [--headed]
   watch <file.plan.json> [--headed]   Review and run a trusted web plan
   run [flow] [--mode strict|heal|record|off] [--headed]
@@ -109,6 +110,10 @@ async function main() {
   }
   if (cmd === 'runtime') {
     process.stdout.write(fileURLToPath(new URL('./index.js', import.meta.url)) + '\n');
+    return;
+  }
+  if (cmd === 'github') {
+    await (await import('./github.js')).runGithub(args);
     return;
   }
   if (cmd === 'agent') {
