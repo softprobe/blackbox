@@ -1,0 +1,57 @@
+{
+  "private": true,
+  "name": "twright",
+  "version": "0.1.4",
+  "description": "Markdown-first UI end-to-end testing",
+  "type": "module",
+  "engines": {
+    "node": "^22.22.3 || >=24.8.0"
+  },
+  "scripts": {
+    "build": "tsc && node scripts/copy-html-templates.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run tests",
+    "verify": "npm run typecheck && npm run check && npm test && npm run build && node tests/cli-smoke.mjs && node tests/mcp-smoke.mjs && node tests/agent-native.mjs && node tests/agent-watch.mjs && node tests/suite-ui.mjs",
+    "format": "biome format --write src tests && node scripts/enforce-function-spacing.mjs",
+    "lint": "biome lint src tests",
+    "check": "biome check src tests",
+    "build:binary": "npm run build && node scripts/build-binary.mjs",
+    "test:binary": "node tests/binary-smoke.mjs && node tests/cli-smoke.mjs --binary && node tests/mcp-smoke.mjs --binary && node tests/agent-native.mjs --binary"
+  },
+  "dependencies": {
+    "@ai-sdk/google": "^4.0.130",
+    "@ai-sdk/google-vertex": "^5.0.151",
+    "@ai-sdk/openai": "^4.0.126",
+    "@e2e-dev/core": "0.25.0",
+    "@e2e-dev/web": "0.17.0",
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "ai": "^7.0.185",
+    "es-module-lexer": "^2.3.2",
+    "gray-matter": "^4.0.3",
+    "playwright": "1.65.1",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.0",
+    "yaml": "^2.0.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@ai-sdk/otel": "^1.0.186",
+    "@biomejs/biome": "2.3.8",
+    "@opentelemetry/api": "^1.9.1",
+    "@softprobe/tracing": "^0.2.9",
+    "@softprobe/vercel-ai-sdk": "^0.2.9",
+    "@types/node": "^24.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^4.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/softprobe/blackbox.git",
+    "directory": "twright"
+  },
+  "homepage": "https://github.com/softprobe/blackbox/tree/main/twright#readme",
+  "bugs": {
+    "url": "https://github.com/softprobe/blackbox/issues"
+  }
+}

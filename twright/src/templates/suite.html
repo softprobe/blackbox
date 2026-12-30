@@ -1,0 +1,529 @@
+<style>
+  .suite [hidden]{display:none!important}
+  .suite{--side:clamp(254px,21vw,320px);--green:#285b47;display:grid;grid-template-columns:var(--side) minmax(0,1fr);grid-template-rows:auto 1fr;min-height:100vh}
+  .suite .topbar{grid-column:1/-1;gap:12px;padding:0 24px}
+  .suite .shell{grid-column:2;width:100%;margin:0 auto;padding:28px;min-width:0}
+  .suite h1{font-size:clamp(22px,2vw,29px)}
+  .suite .heading{align-items:center;margin-bottom:23px;flex-wrap:wrap}
+  .suite .heading>div:first-child{flex:1 1 280px;min-width:0}
+  .suite .eyebrow{letter-spacing:0;text-transform:none;font:12px/1.5 ui-monospace,monospace;color:#617767;overflow-wrap:anywhere}
+  .suite .subtitle,.suite .local{display:none}
+  .suite .layout{grid-template-columns:minmax(235px,28%) minmax(0,1fr);gap:16px}
+  .suite .plan-head{padding:18px}
+  .suite .workspace-head{flex-wrap:wrap;padding:8px 18px}
+  .suite .tabs{min-height:38px;gap:18px}
+  .suite .workspace-body{padding:18px}
+  .suite :is(input,select):focus-visible{outline:3px solid #8bb6a3;outline-offset:2px}
+  .suite :is(.dialog-input,#case-filter,#suite-tools select){border:1px solid #dbe4dc;border-radius:7px;color:#293e31;background:#fff;padding:9px 10px;font:inherit;font-size:13px;max-width:100%}
+  #suite-tools{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+  #suite-tools label{display:flex;align-items:center;gap:8px;color:#68776c;font-size:12px}
+  #suite-tools select{max-width:190px;font-weight:600}
+  .suite button.inline{border:0;background:none;color:#3e604b;font-size:12px;font-weight:650;padding:7px;border-radius:6px}
+  .suite button.inline:hover:not(:disabled){background:#edf2ed}
+  #cases{grid-area:2/1;position:sticky;top:0;align-self:start;height:calc(100vh - 70px);background:#fff;border-right:1px solid #e1e7df;display:flex;flex-direction:column;min-width:0}
+  .case-head{padding:20px 16px 12px}
+  .case-head h2{display:flex;align-items:center;gap:8px}
+  #case-filter{width:100%;margin-top:12px}
+  #case-list{overflow:auto;flex:1;min-height:0;padding:0 10px 16px;scrollbar-gutter:stable}
+  #case-list .muted{padding:12px}
+  .folder{position:relative;margin:3px 0 0}
+  .folder summary{font-size:12px;font-weight:650;color:#495c50;padding:11px 35px 11px 9px;cursor:pointer;overflow-wrap:anywhere}
+  .folder[open]>summary{color:var(--green)}
+  .folder>div{border-left:1px solid #e3e9e3;margin-left:10px;padding-left:5px}
+  .folder-run{position:absolute;right:0;top:2px;height:32px;width:32px;display:grid;place-items:center}
+  .folder-run svg{width:14px;height:14px;fill:currentColor}
+  .case{margin-top:2px;width:100%;display:flex;align-items:flex-start;padding:10px 8px;gap:9px;border-radius:7px;text-align:left;background:none;border:0;color:#374b3f}
+  .case:hover:not(:disabled){background:#f4f7f3}
+  .case[aria-current="true"]{background:#e8f1eb;color:#1e533e;box-shadow:inset 3px 0 #387d5b}
+  .case:disabled{opacity:1;cursor:default}
+  .case b,.case small{display:block;overflow-wrap:anywhere}
+  .case b{font-size:13px;font-weight:540;line-height:1.35}
+  .case[aria-current="true"] b{font-weight:670}
+  .case small{margin-top:4px;font:11px/1.35 ui-monospace,monospace;color:#607167}
+  .case-icon{font-size:11px;font-weight:700;display:grid;place-items:center;flex:0 0 16px;height:16px;border:1px solid #c9d4ca;color:#596f60;border-radius:50%;margin-top:1px}
+  .case[data-status="passed"] .case-icon{border-color:#36734f;color:white;background:#36734f}
+  .case[data-status="running"] .case-icon,.case[data-status="queued"] .case-icon{border-color:#87a7c4;color:#33658a;background:#e5eff8}
+  .case[data-status="failed"] .case-icon{border-color:#aa4938;color:white;background:#aa4938}
+  .case[data-status="failed"] b{color:#983d30}
+  .case[data-dirty] b:after{content:" •";color:#a66913}
+  #suite-progress{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;background:#e5efe6;color:#285b47;border-radius:8px;padding:10px 14px;margin:0 0 16px;font-size:13px}
+  #suite-progress[data-status="failed"]{background:#faeae6;color:#973a2e}
+  .case[data-status="inconclusive"] .case-icon{border-color:#b97916;background:#fff5df;color:#84500b}
+  #suite-progress[data-status="inconclusive"],#suite-progress[data-status="stopped"]{background:#fbf2df;color:#80522c}
+  #suite-progress progress{flex:1 1 15%;height:6px;accent-color:var(--green)}
+  #suite-progress button{color:inherit;background:none;padding:3px 0;border:0;font:inherit;text-decoration:underline;cursor:pointer;margin-left:auto}
+  .suite .editor-actions{flex-wrap:wrap}
+  #draft{flex:1}
+  .suite .notice{margin:0 0 16px;overflow-wrap:anywhere}
+  .suite #message{margin-inline:18px}
+  .suite .editor textarea{font-size:13px;min-height:clamp(365px,51vh,650px)}
+  .suite .muted,.suite .tab:not(.active),.suite .step-label,.suite .lower summary{color:#68786e}
+  #case-problem{white-space:pre-wrap}
+  #suite-alert{color:#963c2d;background:#fdf0ed}
+  #suite-empty{max-width:520px;margin:12vh auto 0;padding:30px}
+  .suite dialog{width:min(465px,95vw);max-height:90vh;border:1px solid #dce6dd;color:#27372b;padding:23px;border-radius:14px;box-shadow:0 16px 65px #12302226}
+  .suite dialog::backdrop{background:#19281e55}
+  .suite dialog h2{font-size:19px}
+  .suite dialog label{display:block;color:#405049;font-size:13px;font-weight:600;margin-bottom:7px}
+  .suite dialog input{width:100%}
+  .suite dialog .controls{justify-content:flex-end;margin-top:22px}
+  .suite dialog .muted{overflow-wrap:anywhere}
+  #confirm-files{max-height:38vh;padding:10px 14px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace;background:#f3f6f2;border-radius:7px}
+  #case-toggle{display:none}
+  @media(max-width:1180px){
+    .suite .layout{grid-template-columns:minmax(0,1fr)}
+    .suite .workspace{grid-row:1}
+    .suite .heading{gap:11px}
+    .suite .shell{padding:22px}
+    .suite .plan-body{min-height:0}
+    .suite .crumb,.suite .divider{display:none}
+  }
+  @media(max-width:915px){
+    #suite-tools label{display:grid;gap:4px}
+    #suite-tools select{padding:7px}
+    .suite .topbar{height:auto;min-height:70px;padding:12px 16px}
+    .suite .heading{align-items:start}
+  }
+  @media(max-width:760px){
+    .suite{display:block}
+    .suite .topbar{flex-wrap:wrap}
+    #case-toggle{display:block}
+    #suite-tools{order:3;width:100%;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    #suite-tools label{min-width:0}
+    #suite-tools select{width:100%;max-width:none}
+    #cases{position:static;border-bottom:1px solid #e3e9e2;height:auto}
+    #cases:not(.open){display:none}
+    #case-list{max-height:48vh;flex:auto}
+    .suite .shell{padding:18px 13px}
+    .suite .heading{margin-bottom:14px}
+    .suite .heading>div:first-child{flex-basis:auto}
+    .suite .workspace-head,.suite .workspace-body{padding-inline:12px}
+    .suite .tabs{gap:13px}
+    .suite .editor textarea{min-height:340px;font-size:12px}
+    .suite :is(.btn,.case,select){min-height:39px}
+  }
+</style>
+<nav id="cases" aria-label="Test cases">
+  <div class="case-head">
+    <div class="row">
+      <h2>Test cases <span id="total" class="count"></span></h2>
+      <button class="inline" id="case-new">+ New case</button>
+    </div>
+    <input id="case-filter" type="search" aria-label="Find a test case" placeholder="Find a test case…" />
+  </div>
+  <div id="case-list"></div>
+</nav>
+<div id="suite-progress" role="status" hidden></div>
+<div id="suite-tools">
+  <label>Test driver<select id="suite-driver"></select></label>
+  <label>Coding agent<select id="suite-author"></select></label>
+</div>
+<button class="btn" id="case-toggle" aria-controls="cases" aria-expanded="false">Cases</button>
+<button class="btn primary" id="run-all">Run all</button>
+<button class="btn" id="fork">Fork</button>
+<button class="btn" id="generate">Generate</button>
+<button class="btn primary" id="run-case">Run case</button>
+<button class="text-button" id="discard">Discard edits</button>
+<p id="suite-alert" role="alert" class="notice"></p>
+<p id="case-problem" class="notice"></p>
+<section id="suite-empty" class="card" hidden>
+  <h1>Create your first test</h1>
+  <p class="muted">Add a Markdown case to this workspace. Use a path like checkout/retry to group related tests in a folder.</p>
+  <button class="btn primary" id="first-case">New case</button>
+</section>
+<dialog id="suite-dialog" aria-labelledby="dialog-title">
+  <form>
+    <h2 id="dialog-title"></h2>
+    <p class="muted" id="dialog-detail"></p>
+    <div id="case-fields">
+      <label for="case-path">Case path</label>
+      <input class="dialog-input" id="case-path" placeholder="checkout/retry" autocomplete="off" />
+      <p id="new-path" class="muted"></p>
+    </div>
+    <pre id="confirm-files"></pre>
+    <p role="alert" id="dialog-problem" class="notice"></p>
+    <div class="controls">
+      <button type="button" class="btn" id="dialog-cancel">Cancel</button>
+      <button type="submit" class="btn primary" id="dialog-action"></button>
+    </div>
+  </form>
+</dialog>
+<script>
+  function suiteWorkspace() {
+    const list = $("#case-list"), filter = $("#case-filter"), driver = $("#suite-driver"), author = $("#suite-author");
+    const editor = $("#source"), dialog = $("#suite-dialog"), input = $("#case-path");
+    const drafts = new Map(), collapsed = new Set();
+    let state, currentCase, request = 0, pending = false, saved = "", treeKey, revealFailure;
+    const url = endpoint => endpoint + "?flow=" + encodeURIComponent(state.selected);
+    const relative = flow => flow.slice(state.flowsDir.length + 1);
+    const scrollToCase = () => list.querySelector('[aria-current="true"]')?.scrollIntoView({block:"nearest"});
+    const menu = visible => {
+      $("#cases").classList.toggle("open", visible);
+      $("#case-toggle").setAttribute("aria-expanded", String(visible));
+      if (visible) scrollToCase();
+    };
+    document.body.classList.add("suite");
+    $(".topbar").append($("#case-toggle"), $("#suite-tools"), $("#run-all"));
+    $(".crumb").textContent = "Test suites";
+    $(".shell").prepend($("#suite-progress"), $("#suite-alert"), $("#suite-empty"));
+    $(".layout").before($("#case-problem"));
+    $(".controls").prepend($("#fork"), $("#generate"), $("#run-case"));
+    $(".editor-actions .muted").id = "draft";
+    $("#save").before($("#discard"));
+    $("#case-toggle").onclick = () => menu(!$("#cases").classList.contains("open"));
+    $("#edit").onclick = () => showTab($("#edit"));
+    function error(message) {
+      $(dialog.open ? "#dialog-problem" : "#suite-alert").textContent = message;
+    }
+    async function command(payload) {
+      if (pending) return null;
+      pending = true;
+      error("");
+      buttons();
+      try {
+        return await send(payload);
+      } finally {
+        pending = false;
+        buttons();
+      }
+    }
+
+    // Never replace a draft with a late response for a different case or revision.
+    async function loadSource() {
+      const turn = ++request;
+      const draft = drafts.get(state.selected);
+      editor.value = draft?.content ?? "";
+      saved = draft?.saved ?? "";
+      revision = draft?.revision ?? "";
+      if (draft || !currentCase) return;
+      try {
+        const response = await fetch(url("source"));
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        if (turn !== request) return;
+        if (data.flow !== currentCase.flow || data.revision !== currentCase.revision) throw new Error();
+        editor.value = data.content;
+        saved = editor.value;
+        revision = data.revision;
+      } catch {
+        if (turn === request) error("Could not load the latest Markdown. Select the case again to reload it.");
+      } finally {
+        buttons();
+      }
+    }
+    function select(next) {
+      const moved = state?.selected !== next.selected;
+      const changed = state?.driver !== next.driver;
+      const running = next.running && !state?.running;
+      const previous = currentCase;
+      state = next;
+      currentCase = state.cases.find(c => c.flow === state.selected);
+      if (moved || changed) {
+        updateReview(undefined);
+        $("#generated-tab").hidden = true;
+        $("#screen").classList.remove("has-frame");
+        $("#video").removeAttribute("src");
+        $("#clarification").classList.remove("open");
+        for (const id of ["claim","meaning","proposal"]) $("#" + id).value = "";
+        selectedId = lastCheck = "";
+        $("#suite-alert").textContent = "";
+        if (!state.running) showTab($("#edit"));
+      }
+      if (running) showTab($("#live-tab"));
+      if (moved || previous?.revision !== currentCase?.revision || (!revision && !state.busy)) loadSource();
+    }
+    editor.oninput = () => {
+      if (!revision) return;
+      const flow = state.selected;
+      if (saved === editor.value) drafts.delete(flow);
+      else drafts.set(flow, { revision, saved, content: editor.value });
+      buttons();
+    };
+    window.addEventListener("beforeunload", event => {
+      if (drafts.size) {
+        event.preventDefault();
+        event.returnValue = true;
+      }
+    });
+    $("#save").onclick = async () => {
+      const flow = state.selected, draft = drafts.get(flow);
+      if (!draft) return;
+      const result = await command({ type: "save", flow, revision: draft.revision, content: draft.content, snapshot: state.snapshot });
+      if (!result) return;
+      drafts.delete(flow);
+      if (state.selected === flow && result.discarded) return loadSource();
+      if (state.selected === flow) {
+        revision = result.revision;
+        saved = editor.value;
+      }
+      buttons();
+    };
+    $("#discard").onclick = () => {
+      if (!window.confirm("Discard unsaved changes to " + relative(state.selected) + "?")) return;
+      drafts.delete(state.selected);
+      revision = "";
+      editor.value = "";
+      command({type:"select", flow:state.selected});
+    };
+    function choices(select, options, value) {
+      if (select.options.length !== options.length || options.some(({id,label}, i) =>
+        select.options[i].value !== id || select.options[i].text !== label)) {
+        select.replaceChildren(...options.map(({label,id}) => new Option(label,id)));
+      }
+      select.value = value;
+    }
+    driver.onchange = author.onchange = async () => {
+      await command({type:"configure", driver:driver.value, author:author.value, snapshot:state.snapshot});
+      driver.value = state.driver;
+      author.value = state.author;
+    };
+    $("#checks").onclick = () => command({type:"review", flow:state.selected, snapshot:state.snapshot});
+    $("#propose").onclick = async () => {
+      $("#propose").textContent = "Proposing checks…";
+      try { await command({type:"propose", flow:state.selected, snapshot:state.snapshot}); }
+      finally { $("#propose").textContent = "Propose checks"; }
+    };
+    $("#generate").onclick = async () => {
+      const flow = state.selected;
+      const ok = await command({type:"generate", flow, snapshot:state.snapshot});
+      if (ok && flow === state.selected && !$("#generated-tab").hidden) $("#generated-tab").click();
+    };
+
+    function modal(title, detail, action, submit, paths) {
+      $("#dialog-title").textContent = title;
+      $("#dialog-detail").textContent = detail;
+      $("#case-fields").hidden = !!paths;
+      $("#confirm-files").hidden = !paths;
+      $("#confirm-files").textContent = paths || "";
+      $("#dialog-problem").textContent = "";
+      $("#dialog-action").textContent = action;
+      $("#dialog-cancel").onclick = () => dialog.close();
+      dialog.onsubmit = async event => {
+        event.preventDefault();
+        if (await submit()) dialog.close();
+      };
+      dialog.showModal();
+    }
+    function newCase(fork) {
+      const {flowsDir,selected} = state;
+      const sourceRevision = currentCase?.revision;
+      const path = () => flowsDir + "/" + input.value.trim().replace(/\.flow\.md$/, "") + ".flow.md";
+      input.value = selected ? relative(selected).replace(/[^/]+$/, "") : "";
+      input.oninput = () => $("#new-path").textContent = path();
+      input.oninput();
+      modal(fork ? "Fork a test case" : "New test case",
+        fork ? "Copy the Markdown from " + relative(selected) + " into a new case." :
+          "Use folders to group related tests. Edit the new Markdown to describe your case.",
+        fork ? "Fork case" : "Create case", async () => {
+          const to = path();
+          const name = to.split("/").at(-1).slice(0,-8).replace(/[-_]/g, " ");
+          if (!name.trim()) return error("Enter a filename after the folder.");
+          const content = "---\nname: " + JSON.stringify(name[0].toUpperCase() + name.slice(1)) +
+            "\n---\n\n## Steps\n1. Describe an action.\n\n## Expected Outcome\n- Describe an observable result.\n";
+          const ok = await command(fork ? {type:"fork", flow:selected, to, revision:sourceRevision} :
+            {type:"create", flow:to, content});
+          if (ok) {
+            filter.value = "";
+            treeKey = undefined;
+            renderTree();
+            menu(false);
+            showTab($("#edit"));
+          }
+          return ok;
+        });
+      input.focus();
+    }
+    $("#case-new").onclick = $("#first-case").onclick = () => newCase(false);
+    $("#fork").onclick = () => newCase(true);
+
+    function run(cases) {
+      const dirty = cases.find(c => drafts.has(c.flow));
+      if (dirty) return error("Save or discard edits in " + relative(dirty.flow) + " before running.");
+      const payload = {type:"run", flows:cases.map(c => c.flow), snapshot:state.snapshot};
+      const launch = () => {
+        menu(false);
+        showTab($("#live-tab"));
+        return command(payload);
+      };
+      if (state.driver === "native") return launch();
+      const paths = cases.map(c => [c.plan, ...(c.files || []), c.problem].filter(Boolean).join("\n")).join("\n\n");
+      modal("Run trusted code?", "This runs saved test code with your account permissions. Review the plans, source files and imports before continuing.",
+        "Trust and run", launch, paths);
+    }
+    $("#run-all").onclick = () => run(state.cases);
+    $("#run-case").onclick = () => run([currentCase]);
+
+    const symbols = {idle:"", running:"▶", queued:"…", failed:"!", passed:"✓", inconclusive:"?", stopped:"■", skipped:"–"};
+    function caseRow(c) {
+      const button = element("button", "", "case");
+      button.dataset.flow = c.flow;
+      button.dataset.status = c.status;
+      button.setAttribute("aria-current",String(c.flow === state.selected));
+      button.title = c.flow + " · " + c.status + (c.message ? " · " + c.message : "");
+      const file = c.flow.split("/").at(-1);
+      const status = element("span",symbols[c.status],"case-icon");
+      status.setAttribute("aria-label", c.status);
+      const words = element("span","");
+      words.append(element("b",c.name),element("small",file));
+      button.append(status,words);
+      button.onclick = async () => {
+        if (await command({type:"select",flow:c.flow})) menu(false);
+      };
+      return button;
+    }
+    function folder(parent, key, part) {
+      const group = element("details", "", "folder");
+      group.open = !!filter.value || !collapsed.has(key);
+      group.ontoggle = () => {
+        if (!filter.value && group.isConnected) {
+          if (group.open) collapsed.delete(key);
+          else collapsed.add(key);
+        }
+      };
+      const play = element("button","", "inline folder-run");
+      play.title = "Run folder " + key;
+      play.setAttribute("aria-label",play.title);
+      play.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2L14 8 3 14Z"/></svg>';
+      play.onclick = () => run(state.cases.filter(c => relative(c.flow).startsWith(key + "/")));
+      const children = element("div","");
+      const summary = element("summary",part);
+      summary.append(play);
+      play.addEventListener("click", e => e.preventDefault());
+      group.append(summary,children);
+      parent.append(group);
+      return children;
+    }
+    function renderTree() {
+      const query = filter.value.trim().toLowerCase();
+      const key = JSON.stringify([query,state.selected,state.cases.map(c => [c.flow,c.name,c.status,c.message])]);
+      if (key === treeKey) return;
+      treeKey = key;
+      const nodes = document.createDocumentFragment();
+      const folders = new Map();
+      for (const c of state.cases) {
+        const path = relative(c.flow);
+        if (!(path + " " + c.name).toLowerCase().includes(query)) continue;
+        let parent = nodes, key = "";
+        for (const segment of path.split("/").slice(0,-1)) {
+          key = key ? key + "/" + segment : segment;
+          if (!folders.has(key)) folders.set(key, folder(parent,key,segment));
+          parent = folders.get(key);
+        }
+        parent.append(caseRow(c));
+      }
+      if (!nodes.childElementCount) nodes.append(element("p",query ? "No matching cases" : "No cases yet","muted"));
+      list.replaceChildren(nodes);
+    }
+    filter.oninput = () => { renderTree(); buttons(); };
+    function buttons() {
+      const busy = state.busy || pending;
+      const dirty = drafts.has(state.selected);
+      $("#case-new").disabled = $("#first-case").disabled = $("#dialog-action").disabled = busy;
+      $("#fork").disabled = busy || dirty;
+      $("#generate").disabled = busy || dirty || !state.canGenerate || ["pending", "stale"].includes(state.proof);
+      $("#checks").hidden = !state.proof;
+      $("#checks").disabled = busy || dirty;
+      $("#checks").textContent = state.proof === "approved" ? "View checks" : "Review checks";
+      $("#propose").hidden = !state.canPropose || state.running;
+      $("#propose").disabled = busy || dirty;
+      $("#run-all").disabled = busy || !state.cases.length;
+      $("#run-case").disabled = busy || dirty || !!currentCase?.problem;
+      driver.disabled = busy;
+      author.disabled = busy || state.driver === "native" || !state.authors.length;
+      editor.readOnly = busy || !revision;
+      $("#save").disabled = busy || !dirty;
+      $("#discard").hidden = !dirty;
+      $("#discard").disabled = busy;
+      $("#draft").textContent = dirty ? (revision !== currentCase?.revision ?
+        "The file changed. Copy your edits before reloading." : "Unsaved changes") :
+        revision ? "Saved" : "Loading…";
+      for (const button of list.querySelectorAll("button")) {
+        button.disabled = busy;
+        button.toggleAttribute("data-dirty",drafts.has(button.dataset.flow));
+      }
+    }
+    function summary() {
+      const progress = $("#suite-progress");
+      const run = state.run;
+      progress.hidden = !run;
+      if (!run) return;
+      const statuses = new Map(state.cases.map(c=>[c.flow,c.status]));
+      const count = status => run.flows.filter(f=>statuses.get(f)===status).length;
+      const total = run.flows.length;
+      const completed = total - count("queued") - count("running") - count("idle");
+      const title = total === 1 ? "Case" : total === state.cases.length ? "Suite" : "Folder";
+      progress.dataset.status = run.status;
+      progress.replaceChildren(element("strong", title + " " + run.status));
+      if (state.running) {
+        const bar = element("progress","");
+        bar.max = total;
+        bar.value = completed;
+        bar.setAttribute("aria-label","Suite progress");
+        progress.append(bar, element("span",completed + " / " + total));
+        return;
+      }
+      const detail = ["passed","failed","inconclusive","stopped","skipped"]
+        .filter(status=>count(status)).map(status=>count(status)+" "+status).join(" · ");
+      progress.append(element("span",detail));
+      const first = run.flows.find(f=>statuses.get(f)==="failed") || run.flows.find(f=>statuses.get(f)==="inconclusive");
+      if (first && first !== state.selected) {
+        const view = element("button",!count("failed") ? "View incomplete case" : count("failed") === 1 ? "View failure" : "View first failure");
+        view.disabled = state.busy;
+        view.onclick = async () => {
+          revealFailure = first;
+          if (!await command({type:"select",flow:first})) revealFailure = undefined;
+        };
+        progress.append(view);
+      }
+    }
+    function render(s) {
+      const native = state.driver === "native";
+      choices(driver, state.drivers, state.driver);
+      choices(author, state.authors.length ? state.authors : [{id:"",label:"No agent connected"}], state.author);
+      $("#total").textContent = state.cases.length;
+      $("#suite-empty").hidden = !!currentCase;
+      $(".heading").hidden = $(".layout").hidden = !currentCase;
+      $("#start").hidden = $("#rerun").hidden = true;
+      $("#run-case").hidden = !currentCase || state.running;
+      $("#stop").hidden = !state.running;
+      $("#pause").hidden ||= !state.running;
+      $("#generate").hidden = native || !state.authors.length || state.running;
+      $("#generated-tab").hidden = native || s.generated === undefined;
+      if (s.planning === "waiting" && currentCase?.problem) {
+        $("#status").textContent = native || currentCase.files?.length ? "Needs setup" : "Needs plan";
+        $("#message").textContent = "";
+      }
+      $("#fork").hidden = state.running;
+      if (currentCase) {
+        $(".eyebrow").textContent = relative(currentCase.flow);
+        $("#title").textContent = currentCase.name;
+        $("#case-problem").textContent = !state.running && currentCase.problem ?
+          currentCase.problem + (currentCase.files?.length ? "" : state.canGenerate ? " Select Generate to prepare a new plan." :
+            (currentCase.plan ? " Review or add a plan at " + currentCase.plan + ", then select this case again." : "")) : "";
+        if (!state.running && state.proof === "pending") {
+          $("#case-problem").textContent = "Review the proposed checks before generating or running this case.";
+          $("#status").textContent = "Needs review";
+        } else if (!state.running && state.proof === "stale") {
+          $("#case-problem").textContent = "The Markdown changed. Propose new checks for this draft before generating.";
+          $("#status").textContent = "Checks outdated";
+        }
+        $("#edit-hint").textContent = native ? "Twright uses the built-in compiler and locks when you run this case." :
+          "Saving updates the file. Review the implementation before running.";
+      } else $("#case-problem").textContent = "";
+      if (revealFailure && revealFailure === state.selected) {
+        const path = relative(revealFailure);
+        for (const folder of collapsed) if (path.startsWith(folder + "/")) collapsed.delete(folder);
+        filter.value = "";
+        treeKey = undefined;
+        revealFailure = undefined;
+        menu(false);
+        showTab($("#live-tab"));
+        renderTree();
+        scrollToCase();
+      } else renderTree();
+      summary();
+      buttons();
+    }
+    return {select,render,error,url};
+  }
+</script>

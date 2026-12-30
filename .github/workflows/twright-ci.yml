@@ -1,0 +1,80 @@
+name: Twright CI
+
+on:
+  pull_request:
+    paths: ['twright/**', '.github/workflows/twright-*.yml']
+  push:
+    branches: [main]
+    paths: ['twright/**', '.github/workflows/twright-*.yml']
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-amd64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+          - runner: macos-15
+            target: darwin-arm64
+          - runner: macos-15-intel
+            target: darwin-amd64
+            # The 26.7.0 Intel SEA binary crashes before running its entry point.
+            node: '26.15.1'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: twright
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /twright/
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node || '26.7.x' }}
+          cache: npm
+          cache-dependency-path: twright/package-lock.json
+      - name: Check Twright version
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "twright-v$version" ]]; then
+            echo "Expected tag twright-v$version"
+            exit 1
+          fi
+          echo "ARCHIVE=twright-v$version-$TARGET.tar.gz" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run verify
+        if: matrix.target == 'linux-amd64'
+      - run: npm run build:binary
+      - run: npm run test:binary
+      - name: Run the unpacked executable without Node or npm
+        run: |
+          COPYFILE_DISABLE=1 tar -czf "$ARCHIVE" -C dist/bin twright
+          shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
+          isolated=$(mktemp -d)
+          tar -xzf "$ARCHIVE" -C "$isolated"
+          cd "$isolated"
+          mkdir project
+          cd project
+          env -i HOME="$isolated" PATH="$isolated" twright init
+          env -i HOME="$isolated" PATH="$isolated" twright validate
+      - uses: actions/upload-artifact@v4
+        with:
+          name: twright-${{ matrix.target }}
+          path: twright/${{ env.ARCHIVE }}*
+          if-no-files-found: error
+          retention-days: 3

@@ -2,7 +2,9 @@ name: Arex CI
 
 on:
   pull_request:
+    paths-ignore: ['twright/**', '.github/workflows/twright-*.yml']
   push:
+    paths-ignore: ['twright/**', '.github/workflows/twright-*.yml']
     branches: [main]
   workflow_dispatch:
 

@@ -1,0 +1,6 @@
+Decision	Reason	Evidence	Status
+Use per-source locks and a recovery journal	Keep repository diffs reviewable and fail closed during interrupted publication	Tests exercise interrupted multi-file recovery and conflicting edits	Implemented; external readers may see intermediate files
+Keep Playwright traces on by default	User selected full trace retention despite possible secret exposure	Trace capture runs during browser tests	Implemented; treat artifacts as sensitive
+Block visual judging when secrets are declared	Cannot prove screenshots are safe to send to the model	No screenshot redaction mechanism has been verified	Temporary limitation
+Use scripted model in browser tests	Repeatable local tests need no provider credentials	OpenAI API key is not configured	Real provider remains unverified
+Keep natural-language guardrails as model instructions	No independent interpretation of unrestricted prose is implemented	Guardrails are included in exploration prompts	Not safe to rely on for destructive-action prevention
