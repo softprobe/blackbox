@@ -1,6 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { CursorApiError } from './cursor-cloud.js';
 import type { Live, Progress } from './qa-suite.js';
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -48,6 +49,7 @@ export async function targets(repository: string, query: (path: string) => Promi
   return targets.sort((a, b) => Number(b.ref === 'main') - Number(a.ref === 'main'));
 }
 export function runnerError(e: unknown) {
+  if (e instanceof CursorApiError && e.guidance) return e.guidance;
   const message = e instanceof Error ? e.message : '';
   if (message.includes('Deployment does not match'))
     return 'The selected application differs from the configured build. Connect a matching sandbox deployment.';
