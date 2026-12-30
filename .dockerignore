@@ -10,3 +10,9 @@
 !dist/image/bin/blackbox
 !dist/image/lib/
 !dist/image/lib/*
+!twright/package.json
+!twright/package-lock.json
+!twright/tsconfig.json
+!twright/src/
+!twright/scripts/copy-html-templates.mjs
+!twright/recordings/

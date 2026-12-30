@@ -17,6 +17,16 @@
       }
     },
     "serviceAccountName": {"type": "string"},
+    "twright": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["existingSecret", "existingClaim", "serviceAccountName"],
+      "properties": {
+        "existingSecret": {"type": "string", "minLength": 1},
+        "existingClaim": {"type": "string", "minLength": 1},
+        "serviceAccountName": {"type": "string", "minLength": 1}
+      }
+    },
     "extraEnv": {"type": "array", "items": {"type": "object"}},
     "extraVolumes": {"type": "array", "items": {"type": "object"}},
     "extraVolumeMounts": {"type": "array", "items": {"type": "object"}},

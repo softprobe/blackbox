@@ -83,6 +83,8 @@ jobs:
           fi
       - name: Build Blackbox image
         run: make image IMAGE="softprobe/blackbox:sha-${GITHUB_SHA}"
+      - name: Verify Twright in the Blackbox image
+        run: scripts/smoke-twright-image.sh "softprobe/blackbox:sha-${GITHUB_SHA}"
       - name: Smoke-test the native Blackbox archive
         run: python3 scripts/smoke-bundle.py dist/blackbox/blackbox-linux-amd64.tar.gz
       - name: Run Explorer unit tests

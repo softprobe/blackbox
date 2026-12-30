@@ -125,6 +125,18 @@ Twright includes its own runtime. Running the executable requires no separate No
 
 [Twright CI](.github/workflows/twright-ci.yml) checks changes under `twright/` and its workflows. Blackbox and Arex CI skip changes confined to those paths. A pull request that changes both products runs both sets of checks.
 
+## Run the Twright dashboard in Blackbox
+
+The Linux Blackbox image includes Explorer and the [Twright QA server](twright/recordings/README.md).
+The image starts Blackbox by default. To host the dashboard, run another container
+from that same image with `node /app/twright/dist/qa-server.js --config /private/server.json`.
+The [Helm chart](deploy/helm/blackbox/README.md#run-twright-qa) mounts the controller's private
+configuration and recordings separately from telemetry storage.
+
+Build with `make image` on Linux, or load the Linux amd64 image archive from a
+Blackbox release after verifying its checksum. Blackbox release tags include
+the chart package and image. Twright tags publish the standalone executable.
+
 ## Download CI builds
 
 Successful [Blackbox CI](https://github.com/softprobe/blackbox/actions/workflows/ci.yml) runs on `main` and manual runs publish two Linux amd64 artifacts with checksums. They expire after three days. The daily `main` run refreshes the artifacts for downstream CI.
