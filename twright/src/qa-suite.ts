@@ -3,6 +3,7 @@ import type { CursorCloud } from './cursor-cloud.js';
 import type { connect } from './github-app.js';
 import type { Probe } from './github-qa.js';
 import { validateProbe } from './github-qa.js';
+import type { PendingCheck } from './qa-checks.js';
 import { loadCase } from './qa-regression.js';
 
 type Query = Awaited<ReturnType<typeof connect>>['query'];
@@ -29,6 +30,7 @@ export type Live = {
   update: (data: Progress) => void;
   cloud?: {
     workspace: ReturnType<CursorCloud['workspace']>;
+    trackCheck: (check: PendingCheck | null) => void;
     dispatch: () => Promise<{ attempt: string; origin: string; token: string }>;
     bind: (attempt: string, port?: number) => void;
     publish: (directory: string, raw: unknown, automatic: boolean) => Promise<string>;

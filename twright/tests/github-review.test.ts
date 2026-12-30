@@ -5,8 +5,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { connect } from '../src/github-app.js';
 import { validateProbe } from '../src/github-qa.js';
 import { automaticReview, readReport, review, selected, summary, watchReviews } from '../src/github-review.js';
+import { pendingChecks } from '../src/qa-checks.js';
 import { digest, hostVideos } from '../src/qa-hosting.js';
 import { loadCase, regressionFiles } from '../src/qa-regression.js';
+import { QaStore } from '../src/qa-store.js';
 import { discoverSuite, planSuite } from '../src/qa-suite.js';
 
 vi.mock('../src/github-app.js', () => ({ connect: vi.fn() }));
@@ -50,6 +52,49 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   await rm(root, { recursive: true, force: true });
 });
+it('recovers only the interrupted App check and retries without overwriting completed results', async () => {
+  const file = join(root, 'qa.sqlite');
+  const store = new QaStore(file);
+  const checks = pendingChecks(store.db, 'app.json', repository);
+  const external = 'twright/qa/22/' + head + '/head';
+  const job = { id: 'one', head };
+  checks.track(job, { id: 901, external });
+  checks.track(job, null);
+  checks.track({ ...job, id: 'two' }, { id: 902, external });
+  checks.track({ ...job, id: 'three' }, { id: 903, external });
+  store.db.close();
+
+  const restarted = new QaStore(file);
+  const pending = pendingChecks(restarted.db, 'app.json', repository);
+  const active = { id: 902, external_id: external, head_sha: head, app: { id: 1 }, status: 'in_progress' };
+  const query = vi
+    .fn()
+    .mockResolvedValueOnce({ ...active, app: { id: 2 } })
+    .mockResolvedValueOnce({ ...active, head_sha: base })
+    .mockResolvedValueOnce({ ...active, external_id: 'other' })
+    .mockResolvedValueOnce(active)
+    .mockRejectedValueOnce(Error('interrupted'))
+    .mockResolvedValueOnce(active)
+    .mockResolvedValueOnce({ ...active, status: 'completed', conclusion: 'cancelled' })
+    .mockResolvedValueOnce({ ...active, id: 903, status: 'completed', conclusion: 'success' });
+  vi.mocked(connect).mockResolvedValue({ app: { appId: 1, key: '', slug: 'twright' }, query, graphql: vi.fn() });
+  try {
+    for (let i = 0; i < 4; i++) await expect(pending.recover()).rejects.toThrow();
+    await pending.recover();
+    await pending.recover();
+    expect(connect).toHaveBeenCalledWith('app.json', repository, { checks: 'write' });
+    const cancel = [
+      '/check-runs/902',
+      'PATCH',
+      expect.objectContaining({ status: 'completed', conclusion: 'cancelled' }),
+    ];
+    expect(query.mock.calls.filter(([, method]) => method === 'PATCH')).toEqual([cancel, cancel]);
+    expect(query.mock.calls.map(([path]) => path)).toEqual([...Array(7).fill('/check-runs/902'), '/check-runs/903']);
+  } finally {
+    restarted.db.close();
+  }
+});
+
 function github() {
   const state = {
     body: '',

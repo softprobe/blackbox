@@ -276,6 +276,7 @@ it('forwards only the active attempt to the trusted process, closes the route an
     signal: controller.signal,
     update: () => {},
     cloud: {
+      trackCheck: vi.fn(),
       workspace: {
         ask: async () => {
           throw Error('unexpected');

@@ -606,8 +606,14 @@ export async function runQA(args: string[], live?: Live) {
           .object({ id: z.number(), html_url: z.string() })
           .parse(await query('/check-runs', 'POST', { head_sha: head, name, status: 'in_progress', external_id: key }))
       : undefined;
+    if (check) live?.cloud?.trackCheck({ id: check.id, external: key });
+    let finishing = false;
     const finish = async (conclusion: string, output: { title: string; summary: string }) => {
-      if (check) await query('/check-runs/' + check.id, 'PATCH', { status: 'completed', conclusion, output });
+      if (check) {
+        finishing = true;
+        await query('/check-runs/' + check.id, 'PATCH', { status: 'completed', conclusion, output });
+        live?.cloud?.trackCheck(null);
+      }
       process.stdout.write(JSON.stringify({ conclusion, title: output.title, check: check?.html_url }) + '\n');
     };
     try {
@@ -787,10 +793,11 @@ export async function runQA(args: string[], live?: Live) {
       if (failed.length && !v.watch && !live) process.exitCode = 1;
     } catch (error) {
       await live?.cloud?.workspace.close().catch(() => {});
-      await finish(live?.signal.aborted ? 'cancelled' : 'failure', {
-        title: 'Blocked · investigation incomplete',
-        summary: 'The deployment, plan or evidence could not be verified. No defect verdict was issued.',
-      });
+      if (!finishing || !live?.cloud)
+        await finish(live?.signal.aborted ? 'cancelled' : 'failure', {
+          title: 'Blocked · investigation incomplete',
+          summary: 'The deployment, plan or evidence could not be verified. No defect verdict was issued.',
+        });
       if (v.recordings && !live?.signal.aborted)
         await hostVideos(directory, repo, v.recordings).catch(() =>
           process.stderr.write('Failed to publish incomplete run recordings. Local evidence retained.\n'),

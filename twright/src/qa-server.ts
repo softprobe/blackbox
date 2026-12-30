@@ -8,6 +8,7 @@ import { CursorCloud } from './cursor-cloud.js';
 import { connect } from './github-app.js';
 import { profile, runQA } from './github-qa.js';
 import { automaticReview } from './github-review.js';
+import { pendingChecks } from './qa-checks.js';
 import { dashboardData } from './qa-dashboard.js';
 import { attempts } from './qa-dispatch.js';
 import { digest, hostVideos, type LocalPublisher } from './qa-hosting.js';
@@ -113,6 +114,7 @@ export async function service(config: Config) {
   await mkdir(root, { recursive: true, mode: 0o700 });
   const store = new QaStore(join(config.data, 'qa.sqlite'));
   const cloud = new CursorCloud(store.db, config.cursorApiKey);
+  const checks = pendingChecks(store.db, config.credentials, repository);
   const adapter = attempts(config.credentials, config.dispatchRepository, config.origin);
   const client = () => connect(config.credentials, repository, { contents: 'read', pull_requests: 'read' });
   const bundle = new URL('./qa-site.mjs', import.meta.url);
@@ -125,7 +127,10 @@ export async function service(config: Config) {
     webhookBranchPrefix: config.webhookBranchPrefix,
     catalog: async () => targets(repository, (await client()).query),
     current: async (number) => (await client()).query('/pulls/' + number),
-    recover: () => cloud.recover(),
+    async recover() {
+      await cloud.recover();
+      await checks.recover();
+    },
     async execute(job, live) {
       const workspace = cloud.workspace(job.id, live.signal, (id, run) => {
         console.log('Cursor Cloud', job.id, id, run);
@@ -148,6 +153,7 @@ export async function service(config: Config) {
         };
         live.cloud = {
           workspace,
+          trackCheck: (check) => checks.track(job, check),
           ...adapter,
           publish: (directory, raw, automatic) =>
             publish(directory, repository, raw, automatic, config.credentials, publisher, live.signal),

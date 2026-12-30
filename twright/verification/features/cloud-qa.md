@@ -7,3 +7,5 @@ For a live check use a disposable same-repository PR and an approved account wit
 Watch Playwright before terminal publication, then verify the signed-in Replay against the same attempt. Check independent sessions, trace hashes, video digests, source and selected-versus-delivered Java receipts. Reproduce a failure twice on the head and run the identical test against the base. Confirm an existing fault is distinguished from a new regression. Follow the App comment to the review and test PR. Require at least two independent new scenarios and rerun the test PR using **Saved regressions** with no Cursor request. Keep intentional defects off protected branches.
 
 Exercise a browser request that triggers several Java calls, such as purchasing baggage. Verify that Replay shows each distinct receipt in the same root trace. Reject duplicate calls and any root trace reused by a different attempt.
+
+Interrupt the controller after GitHub creates the App check. Restart with the same data volume. Verify the interrupted check ends as cancelled and completed or unrelated checks stay unchanged. Redeliver the event and confirm that no second investigation starts.
