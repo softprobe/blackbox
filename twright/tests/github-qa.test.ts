@@ -135,7 +135,7 @@ it('rejects weakened requirements during a repair', async () => {
   }
 });
 
-it('replays exactly the authored files on a mismatch and gives Cursor both observations before follow-up', async () => {
+it('records one mismatch and gives Cursor that observation before follow-up', async () => {
   const attempts: unknown[] = [];
   const prompts: string[] = [];
   const answers = [{ run: test }, { finish: 'Defect reproduced.' }];
@@ -158,12 +158,12 @@ it('replays exactly the authored files on a mismatch and gives Cursor both obser
       return answers.shift();
     },
   );
-  expect(attempts).toHaveLength(2);
-  expect(attempts[0]).toBe(attempts[1]);
-  expect(entries[0]?.repeat?.trace).not.toEqual(entries[0]?.first.trace);
+  expect(attempts).toHaveLength(1);
+  expect(entries[0]?.first.verdict).toBe('mismatch');
+  expect(entries[0]).not.toHaveProperty('repeat');
   expect(prompts[0]).not.toContain('Failure');
   expect(prompts[1]).toContain('Failure');
-  expect(prompts[1]).toContain('"reproduced":true');
+  expect(prompts[1]).toContain('"verdict":"mismatch"');
 });
 
 it('requires the actual deployment revision on a per-PR preview', async () => {

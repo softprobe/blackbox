@@ -2,7 +2,7 @@ import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { z } from 'zod';
-import { observation, validateProbe, verifyPair } from './github-qa.js';
+import { comparable, observation, validateProbe, verifyPair } from './github-qa.js';
 import { dashboardId, digest, hostVideos, publisherConfig } from './qa-hosting.js';
 
 const read = async (file: string): Promise<unknown> => JSON.parse(await readFile(file, 'utf8'));
@@ -109,8 +109,12 @@ export async function dashboardData(
         (line) => line.startsWith('[Review regression PR #') || line.startsWith('- [ ] **Add as regression test**'),
       ) ?? [];
   for (const [index, { probe, first, repeat, baseline }] of report.entries.entries()) {
-    if ((first.verdict === 'mismatch') !== !!repeat || (repeat && !verifyPair(first, repeat)))
-      throw Error('Unverified verdict.');
+    if (repeat && !verifyPair(first, repeat)) throw Error('Unverified verdict.');
+    if (
+      baseline &&
+      (first.verdict !== 'mismatch' || !report.base || baseline.build !== report.base || !comparable(first, baseline))
+    )
+      throw Error('Unverified base comparison.');
     const runs = [];
     for (const entry of [first, repeat, baseline]) {
       if (!entry) continue;
@@ -202,7 +206,10 @@ export async function dashboardData(
         steps.length !== probe.steps.length ||
         steps.some((t) => t.status !== 'passed') ||
         data.ended < data.started ||
-        (obs.verdict === 'matched' && (!execution.passed || obs.facts.exception))
+        (obs.verdict === 'matched' && (!execution.passed || obs.facts.exception)) ||
+        (obs.verdict === 'mismatch' &&
+          !obs.facts.exception &&
+          (execution.passed || !execution.items.some((t) => t.section === 'expected outcome' && t.status === 'failed')))
       )
         throw Error('Invalid attempt evidence.');
       const posterFile = join(dir, 'poster.jpg');
@@ -230,7 +237,7 @@ export async function dashboardData(
     cases.push({
       ...probe,
       origin: report.origins?.[index],
-      failed: !!repeat,
+      failed: first.verdict === 'mismatch',
       comparison: baseline?.verdict,
       runs,
       regression: regression ? Number(regression) : undefined,

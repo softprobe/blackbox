@@ -1,7 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
+import { AssessmentStore } from './qa-assessment.js';
 
 export class QaStore {
   readonly db: DatabaseSync;
+  readonly assessments: AssessmentStore;
   constructor(path: string) {
     this.db = new DatabaseSync(path);
     this.db.exec(`
@@ -13,6 +15,7 @@ export class QaStore {
       );
       CREATE INDEX IF NOT EXISTS expiry ON records(expires);
     `);
+    this.assessments = new AssessmentStore(this.db);
   }
 
   put(name: string, value: string | ArrayBuffer, options: { expirationTtl: number; metadata?: unknown }) {

@@ -138,6 +138,14 @@ try {
   const collect = () => dashboardData(directory, repo, raw, [{ run: 1, url }], { comment: 43, body: '' });
   const data = await collect();
   assert.doesNotMatch(JSON.stringify(data), /sensitive|private-session|secret=value/);
+  const failed = { ...first, verdict: 'mismatch' };
+  const failure = () => dashboardData(directory, repo, { ...raw, entries: [{probe, first: failed}] }, [{run: 1, url}]);
+  await save('observation.json', failed);
+  await assert.rejects(failure, /Invalid attempt evidence/);
+  failed.facts = { ...first.facts, exception: 'Application error' };
+  await save('observation.json', failed);
+  assert.equal((await failure()).cases[0].failed, true);
+  await save('observation.json', first);
   // Two calls on one trace are valid, but another attempt must have a new trace.
   const second = { ...first, trace: digest('other trace'), session: 'other-session' };
   const other = join(directory, 'run-2');
@@ -236,14 +244,14 @@ try {
   assert.equal(await page.locator('#live-source').textContent(), probe.injection);
   await page.reload();
   await page.locator('#live-frame').waitFor();
-  // A successful control must not hide a reproduced failure later in a suite.
+  // The failed case must open even when a different case passed.
   const control = { ...data.cases[0], origin: 'Cursor' };
   const regression = {
     ...control,
     origin: 'twright/regressions/1234567890abcdef',
     failed: true,
     title: 'Retry checkout',
-    runs: [1, 2].map(() => ({ ...control.runs[0], matched: false, exception: 'Retry failed' })),
+    runs: [{ ...control.runs[0], matched: false, exception: 'Retry failed' }],
   };
   const suite = { ...data, id: digest('mixed suite').slice(0, 32), cases: [control, regression] };
   await upload('/api/runs/' + suite.id, JSON.stringify(suite), 'application/json');
@@ -254,6 +262,8 @@ try {
   assert.equal(page.url(), origin + '/runs/' + suite.id + '#case=2');
   assert.match(await page.locator('#context').innerText(), /1 passed · 1 failed/);
   assert.equal(await page.locator('#title').innerText(), regression.title);
+  assert.equal(await page.locator('.badge').innerText(), 'Failed');
+  assert.equal(await page.locator('#attempts').isVisible(), false);
   assert.match(await page.locator('#meta').innerText(), /Saved regression/);
   await page.getByLabel('Scenario', { exact: true }).selectOption('0');
   assert.equal(await page.locator('.badge').innerText(), 'Passed');
