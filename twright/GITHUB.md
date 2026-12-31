@@ -131,3 +131,9 @@ A review follows one pull request and a pinned pair of revisions. A change in th
 Source review can establish a code defect. A claim about runtime behavior needs an independent observation on the reviewed build. A temporary check can establish a finding without creating a test. A matching failure on the base indicates an existing issue. A pass on the base supports regression attribution only when the assertion, method, inputs and environment match.
 
 Verified violations fail the review. Outstanding required checks need action. An empty scope is neutral. No additional execution is necessary to confirm a verified mismatch. A retry performed by the customer remains a step in the same test.
+
+### Reuse repository CI
+
+The review controller reads GitHub Actions with read-only Actions and contents access. It keeps the triggering commit, run, run attempt, job and step status separate. A successful job can contain a skipped step. The default checkout for a pull request can be a merge revision.
+
+Credit a native check only for the exact assertion that an approved workflow step executes. The controller compares the workflow file on the trusted base and PR head, verifies the checkout instruction, and matches the job, execution environment, command and inputs. A matching pending step stays with Actions. A skipped step, changed workflow, failed setup, ambiguous result or missing provenance leaves the question open. A job title, a log message or an uploaded report supplied by the PR cannot make the review pass. A multi-test command alone cannot prove the individual assertions within it.
