@@ -34,9 +34,14 @@ or missing observation leaves an explicit gap. A fix must answer the original
 question again at the new revision. A matching passing base provides evidence
 that the change introduced a failure.
 
-A maintainer can request a closer look with `@twright check …`, a full
-regression with `@twright full regression`, or a test proposal with
-`@twright propose tests`. Changing a requirement never authorizes a write.
+Sign in to the private review with the GitHub account you use to comment.
+Workspace owners and admins with repository write access can request a
+closer look with `@twright check …`, a full regression with
+`@twright full regression`, or a test proposal with `@twright propose tests`.
+Only a fresh, unedited comment on the current review counts. After a new
+push, sign-out or expired session, open the latest review and send a new
+command. Twright rechecks the linked identity and permissions before work
+and publication. Changing a requirement never authorizes a write.
 A stopped or interrupted review requires an explicit new request before it can
 spend more. The publisher reconciles uncertain GitHub writes by reading back
 the App's check and comment. It never regenerates evidence to retry a write.

@@ -90,6 +90,15 @@ it('serves signed GitHub reviews, callbacks and private evidence on the default 
     agent = '';
   let toolUrl = '',
     toolToken = '';
+  let role = 'owner';
+  const userComment = {
+    id: 30,
+    created_at: '',
+    updated_at: '',
+    body: '',
+    issue_url: 'https://api.github.com/repos/' + repository + '/issues/7',
+    user: { id: 27, type: 'User', login: 'me' },
+  };
   const before = globalThis.fetch;
   vi.stubGlobal('fetch', async (raw: URL | string, opts: RequestInit) => {
     const url = new URL(raw);
@@ -100,7 +109,7 @@ it('serves signed GitHub reviews, callbacks and private evidence on the default 
       if (route === '/api/workspaces')
         return Response.json({
           user_id: subject,
-          workspaces: [{ id: workspace, name: 'Team', role: 'owner', status: 'active' }],
+          workspaces: [{ id: workspace, name: 'Team', role, status: 'active' }],
         });
       if (route === '/api/workspaces/' + workspace + '/review-access') return Response.json({ workspace });
     }
@@ -120,6 +129,7 @@ it('serves signed GitHub reviews, callbacks and private evidence on the default 
         });
       if (route.startsWith(prefix + '/') && auth === 'Bearer installation') {
         const api = route.slice(prefix.length);
+        if (api === '/issues/comments/30') return Response.json(userComment);
         if (api === '/pulls/7') return Response.json(change);
         if (api === '/pulls/7/files') return Response.json([{ filename: path, status: 'modified', patch: '+' + code }]);
         if (api === '/actions/runs') return Response.json({ total_count: 0, workflow_runs: [] });
@@ -267,6 +277,32 @@ it('serves signed GitHub reviews, callbacks and private evidence on the default 
     await signIn(target);
     expect((await browser(target)).headers['content-security-policy']).toContain("default-src 'none'");
     expect((await browser('/qa/api/watch/' + id)).status).toBe(200);
+    // The same writer retains GitHub push rights after the workspace demotion.
+    role = 'viewer';
+    for (const command of ['full regression', 'propose tests', 'check the price']) {
+      userComment.created_at = userComment.updated_at = new Date().toISOString();
+      userComment.body = '@twright ' + command;
+      const reply = JSON.stringify({
+        installation: { id: 42 },
+        repository: repo,
+        action: 'created',
+        sender: userComment.user,
+        comment: userComment,
+        issue: { number: 7, pull_request: {} },
+      });
+      expect(
+        (
+          await send(hook, reply, {
+            ...headers,
+            'X-Hub-Signature-256': 'sha256=' + createHmac('sha256', config.webhookSecret).update(reply).digest('hex'),
+            'X-GitHub-Event': 'issue_comment',
+            'X-GitHub-Delivery': randomUUID(),
+          })
+        ).status,
+      ).toBe(403);
+    }
+    expect((await browser(detail)).status).toBe(200);
+    expect(checks).toHaveLength(1);
     readable = false;
     expect((await browser(detail)).status).toBe(404);
     expect((await browser(target)).status).toBe(404);

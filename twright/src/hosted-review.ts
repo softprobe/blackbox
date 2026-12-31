@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { CursorCloud } from './cursor-cloud.js';
 import { connect } from './github-app.js';
 import { InvestigationBroker, type InvestigationObservation } from './investigation.js';
-import type { Binding, Viewer } from './qa-access.js';
+import type { Binding, HostedAccess, Viewer } from './qa-access.js';
 import { type Assessment, type ReviewEvidence, type ReviewScope } from './qa-assessment.js';
 import { type ActionsJob, readActionsCI } from './qa-ci.js';
 import type { QaStore } from './qa-store.js';
@@ -47,7 +47,7 @@ type Regressions = (ctx: {
 }) => Promise<{ evidence: ReviewEvidence; maintenance: string; proposal?: string }>;
 type Services = {
   store: QaStore;
-  access: { binding(repository: string): Binding | undefined; assertActive(binding: Binding): Promise<void> };
+  access: Pick<HostedAccess, 'binding' | 'assertActive' | 'authorizeCommand'>;
   config: {
     origin: string;
     credentials: string;
@@ -66,6 +66,13 @@ type Providers = {
   cloud: Pick<CursorCloud, 'recover' | 'workspace'>;
   broker: Pick<InvestigationBroker, 'recover' | 'open' | 'handle'>;
 };
+type CommandActor = {
+  githubId: number;
+  commentId: number;
+  createdAt: string;
+  contentHash: string;
+  assessment: string;
+};
 type ReviewJob = {
   id: string;
   binding: Binding;
@@ -83,7 +90,7 @@ type ReviewJob = {
   followup?: string;
   requirementEdit?: boolean;
   debit?: { start: number; end?: number };
-  actor?: string;
+  actor?: CommandActor;
   replayOf?: string;
   ci: ActionsJob[];
   observations: InvestigationObservation[];
@@ -121,7 +128,10 @@ const event = z.object({
   repository: repo,
   pull_request: pull.optional(),
   issue: z.object({ number: id, pull_request: z.object({}) }).optional(),
-  comment: z.object({ id, body: z.string(), user: z.object({ type: z.string(), login: z.string() }) }).optional(),
+  sender: z.object({ id }).optional(),
+  comment: z
+    .object({ id, body: z.string(), created_at: z.iso.datetime(), user: z.object({ id, type: z.string() }) })
+    .optional(),
 });
 type Pull = z.infer<typeof pull>;
 const empty = (): ReviewEvidence => ({ questions: [], observations: [], findings: [] });
@@ -191,13 +201,6 @@ async function changes(query: Query, pr: number) {
     if (chunk.length < 100) return files;
   }
   throw Error('Incomplete PR diff.');
-}
-
-async function maintainer(query: Query, login: string) {
-  const user = z
-    .object({ permission: z.string(), user: z.object({ login: z.literal(login) }) })
-    .parse(await query('/collaborators/' + encodeURIComponent(login) + '/permission'));
-  return ['admin', 'maintain', 'write'].includes(user.permission);
 }
 
 function append(a: ReviewEvidence, b: ReviewEvidence): ReviewEvidence {
@@ -290,6 +293,40 @@ export async function createReviewRoutes(services: Services, io = providers(serv
     );
   };
   const latest = (s: ReviewScope) => assessments.latest(s.binding, s.repository, s.pr);
+  async function commandAllowed(
+    actor: CommandActor,
+    target: Assessment | undefined,
+    scope: ReviewScope,
+    binding: Binding,
+    query: Query,
+    permission: 'spend' | 'publish',
+  ) {
+    const created = Date.parse(actor.createdAt);
+    if (
+      !target ||
+      actor.assessment !== target.id ||
+      !isDeepStrictEqual({ ...target.scope, selection: scope.selection }, scope) ||
+      !Number.isFinite(created) ||
+      created < target.created ||
+      created > Date.now()
+    )
+      return false;
+    const source = z
+      .object({
+        id: z.literal(actor.commentId),
+        user: z.object({ id: z.literal(actor.githubId), type: z.literal('User') }),
+        issue_url: z.literal('https://api.github.com/repos/' + scope.repository + '/issues/' + scope.pr),
+        created_at: z.literal(actor.createdAt),
+        updated_at: z.literal(actor.createdAt),
+        body: z.string(),
+      })
+      .safeParse(await query('/issues/comments/' + actor.commentId));
+    return (
+      source.success &&
+      hash(source.data.body) === actor.contentHash &&
+      access.authorizeCommand(binding, actor.githubId, permission)
+    );
+  }
   function cancel(id: string, reason: 'stopped' | 'superseded' | 'interrupted') {
     const active = jobs.get(id);
     if (!active) return;
@@ -316,13 +353,13 @@ export async function createReviewRoutes(services: Services, io = providers(serv
     };
     await active();
     const { query } = await io.github(s.repository, false);
-    async function current() {
+    async function current(permission: 'spend' | 'publish' = 'spend') {
       await active();
       const p = pull.parse(await query('/pulls/' + s.pr));
       if (
         !eligible(p, binding) ||
         !isDeepStrictEqual(scopeFor(p, binding, request), s) ||
-        (job.actor && !(await maintainer(query, job.actor)))
+        (job.actor && !(await commandAllowed(job.actor, previous, s, binding, query, permission)))
       ) {
         cancel(a.id, 'superseded');
         throw Error('Stale assessment');
@@ -331,22 +368,22 @@ export async function createReviewRoutes(services: Services, io = providers(serv
       if (latest(s)?.id !== a.id) throw Error('Superseded assessment');
       return p;
     }
-    async function authorize() {
+    async function authorize(permission: 'spend' | 'publish' = 'spend') {
       signal.throwIfAborted();
-      await current();
+      await current(permission);
       signal.throwIfAborted();
     }
     async function post(waiting = false) {
       job.state = 'publishing';
       save(job);
-      await current();
+      await current('publish');
       const writer = await io.github(s.repository, true);
       if (writer.app.slug !== config.hosted.slug) throw Error('Wrong publisher');
       const links = await publish(
         { assessment: a, origin, locations: job.locations, proposal: job.proposal, previous: job.previous, waiting },
         writer,
         async () => {
-          await current();
+          await current('publish');
         },
       );
       Object.assign(job, links);
@@ -597,7 +634,7 @@ export async function createReviewRoutes(services: Services, io = providers(serv
           },
           invoke: session.invoke,
           authorizeWrite: async () => {
-            await authorize();
+            await authorize('publish');
             if (job.replayOf || (!binding.automaticTests && !(job.actor && job.request === 'propose')))
               throw Error('Proposal requires approval');
           },
@@ -708,7 +745,7 @@ export async function createReviewRoutes(services: Services, io = providers(serv
   async function schedule(payload: z.infer<typeof event>, kind: string, b: Binding, pr: number, delivery: string) {
     const { pull_request: sent, comment, action } = payload;
     let request: RequestType = b.fullRegression ? 'full' : 'automatic';
-    let actor: string | undefined, followup: string | undefined, replayOf: string | undefined;
+    let actor: CommandActor | undefined, followup: string | undefined, replayOf: string | undefined;
     const last = assessments.latest(b.id, b.repository, pr);
     if (kind === 'issue_comment') {
       if (!comment || action !== 'created' || comment.user.type !== 'User' || !last)
@@ -717,7 +754,14 @@ export async function createReviewRoutes(services: Services, io = providers(serv
         comment.body,
       );
       if (!match) return response(200, { ignored: true });
-      actor = comment.user.login;
+      if (payload.sender?.id !== comment.user.id) return response(403);
+      actor = {
+        githubId: comment.user.id,
+        commentId: comment.id,
+        createdAt: comment.created_at,
+        contentHash: hash(comment.body),
+        assessment: last.id,
+      };
       const command = match[1]!;
       if (/^replay /i.test(command)) {
         replayOf = command.slice(7);
@@ -749,24 +793,14 @@ export async function createReviewRoutes(services: Services, io = providers(serv
     }
     if (actor) {
       if (
-        !last ||
-        last.scope.head !== scope.head ||
-        last.scope.base !== scope.base ||
-        last.scope.requirements !== scope.requirements ||
-        !(await maintainer(query, actor))
+        !(await commandAllowed(actor, last, scope, b, query, 'spend')) ||
+        (request === 'propose' && !(await access.authorizeCommand(b, actor.githubId, 'publish')))
       )
         return response(403);
       if (replayOf) {
         const target = assessments.get(replayOf);
         if (!target || target.scope.pr !== pr || target.scope.binding !== b.id) return response(404);
       }
-      const source = await query('/issues/comments/' + comment!.id);
-      const expected = z.object({
-        body: z.literal(comment!.body),
-        user: z.object({ login: z.literal(actor) }),
-        issue_url: z.literal('https://api.github.com/repos/' + b.repository + '/issues/' + pr),
-      });
-      if (!expected.safeParse(source).success || latest(scope)?.id !== last.id) return response(403);
     }
     if (closing || latest(scope)?.id !== last?.id || !isDeepStrictEqual(access.binding(b.repository), b))
       return response(200, { ignored: true });

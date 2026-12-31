@@ -153,6 +153,28 @@ it('checks the owner, funding, repository administration and explicit consent be
   });
   expect(s.calls.mock.calls.some(([url]) => url.includes('cursor.com'))).toBe(false);
 });
+it('requires a linked, signed-in workspace administrator with fresh repository push rights for commands', async () => {
+  const s = session();
+  await s.link();
+  await s.connect();
+  const b = s.access.binding(repository)!;
+  const allowed = () => s.access.authorizeCommand(b, s.github.id, 'spend');
+  expect(await allowed()).toBe(true);
+  expect(await s.access.authorizeCommand(b, 99, 'publish')).toBe(false);
+  s.role.role = 'admin';
+  expect(await s.access.authorizeCommand(b, s.github.id, 'publish')).toBe(true);
+  s.permissions.push = false;
+  expect(await allowed()).toBe(false);
+  s.permissions.push = true;
+  s.role.role = 'member';
+  expect(await allowed()).toBe(false);
+  s.role.role = 'owner';
+  s.calls.mockRejectedValueOnce(Error('Workspace unavailable'));
+  expect(await allowed()).toBe(false);
+  expect(await allowed()).toBe(true);
+  await s.request('/qa/auth/logout', 'POST');
+  expect(await allowed()).toBe(false);
+});
 it('rechecks membership, personal GitHub access, installation, capabilities and binding identity for every read', async () => {
   const s = session();
   const viewer = await s.link();

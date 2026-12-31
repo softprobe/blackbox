@@ -80,6 +80,11 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
     drop: false,
     unreachable: false,
     command: '@twright check iOS Safari',
+    commentTime: '',
+    commentUser: 27,
+    sender: 27,
+    edited: false,
+    commandPublish: true,
   };
   const checks: Record<string, unknown>[] = [];
   const comments: { id: number; user: { type: string; login: string }; body: string; html_url: string }[] = [];
@@ -181,10 +186,12 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
       comments[0]!.body = body.body;
       return comments[0];
     }
-    if (path === '/collaborators/owner/permission') return { user: { login: 'owner' }, permission: 'admin' };
     if (path === '/issues/comments/42')
       return {
-        user: { login: 'owner' },
+        id: 42,
+        user: { login: 'owner', type: 'User', id: controls.commentUser },
+        created_at: controls.commentTime,
+        updated_at: controls.edited ? '2020-01-01T00:00:00Z' : controls.commentTime,
         issue_url: 'https://api.github.com/repos/team/service/issues/7',
         body: controls.command,
       };
@@ -271,6 +278,8 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
         regressions,
         access: {
           binding: () => (controls.eligible ? binding : undefined),
+          authorizeCommand: async (_binding, id, permission) =>
+            id === 27 && (permission !== 'publish' || controls.commandPublish),
           assertActive: async () => {
             if (controls.deny) throw Error('Revoked');
           },
@@ -285,6 +294,7 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
     rmSync(root, { recursive: true, force: true });
   });
   const send = (pr = controls.pull, id = randomUUID(), key = config.webhookSecret, isReply = false) => {
+    if (isReply && !controls.commentTime) controls.commentTime = new Date().toISOString();
     const body = JSON.stringify({
       action: isReply ? 'created' : controls.action,
       repository: open.head.repo,
@@ -292,7 +302,13 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
       ...(isReply
         ? {
             issue: { number: 7, pull_request: {} },
-            comment: { id: 42, body: controls.command, user: { login: 'owner', type: 'User' } },
+            sender: { id: controls.sender },
+            comment: {
+              id: 42,
+              body: controls.command,
+              created_at: controls.commentTime,
+              user: { id: 27, login: 'owner', type: 'User' },
+            },
           }
         : { pull_request: pr }),
     });
@@ -460,6 +476,56 @@ it('retains retest obligations across missing observations and a different passi
   await idle();
   expect(latest().conclusion).toBe('action_required');
   expect(latest().questions.some((q) => q.gap?.reason.startsWith('Retest needed'))).toBe(true);
+});
+it('rejects a delayed command for a previous review, including a retarget using the same commits', async () => {
+  const { send, idle, controls, latest, checks } = await setup();
+  await send();
+  await idle();
+  controls.commentTime = new Date(latest().created).toISOString();
+  controls.command = '@twright full regression';
+  controls.pull.head = ref('feature', 'f');
+  await send();
+  await idle();
+  const reviewed = latest();
+  expect((await send(undefined, undefined, undefined, true)).status).toBe(403);
+  controls.commentTime = new Date().toISOString();
+  controls.pull.base.ref = 'release';
+  expect((await send(undefined, undefined, undefined, true)).status).toBe(403);
+  await idle();
+  expect(latest().id).toBe(reviewed.id);
+  expect(checks).toHaveLength(2);
+});
+it('rejects a different numeric comment author even with the same login and rechecks before a test PR write', async () => {
+  let writes = 0;
+  const { send, idle, controls, latest, checks } = await setup(async (ctx) => {
+    if (ctx.request === 'propose') {
+      controls.commandPublish = false;
+      await ctx.authorizeWrite();
+      writes++;
+    }
+    return { evidence: { questions: [], findings: [], observations: [] }, maintenance: 'No new tests.' };
+  });
+  controls.count = 3;
+  await send();
+  await idle();
+  const target = latest().id;
+  controls.command = '@twright propose tests';
+  controls.commentUser = 12;
+  expect((await send(undefined, undefined, undefined, true)).status).toBe(403);
+  expect(latest().id).toBe(target);
+  controls.commentUser = 27;
+  controls.sender = 12;
+  expect((await send(undefined, undefined, undefined, true)).status).toBe(403);
+  controls.sender = 27;
+  controls.edited = true;
+  expect((await send(undefined, undefined, undefined, true)).status).toBe(403);
+  expect(latest().id).toBe(target);
+  controls.edited = false;
+  expect((await send(undefined, undefined, undefined, true)).status).toBe(202);
+  await idle();
+  expect(controls.commandPublish).toBe(false);
+  expect(writes).toBe(0);
+  expect(checks).toHaveLength(1);
 });
 it('replays frozen tests without a second model run or permission to publish a test PR', async () => {
   const received: string[] = [];
