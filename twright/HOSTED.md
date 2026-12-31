@@ -20,7 +20,7 @@ secret in the private controller configuration. Never send them to a worker.
 The owner-only server configuration uses `origin` (Twright), `data`,
 `dispatchRepository`, `credentials`, `cursorApiKey`, `webhookSecret` and
 a `hosted` object with `blackboxOrigin`, `clientId`, `clientSecret`, `slug`
-and `funded`. Set funded only for a managed account with a provider
+and `funded`. A trusted absolute `profile` path can enable Arex execution. Set funded only for a managed account with a provider
 spending cap. A missing entitlement disables spending. The hosted service
 does not serve the password dashboard, CLI approvals or direct media URLs.
 Do not mix its settings with the standalone profile. Existing private
@@ -47,3 +47,13 @@ require current workspace membership and repository access. A link
 never grants access. Reauthorize every private request and live frame
 against the resource's stored binding and repository. Never trust a
 repository name from a request as the resource owner.
+
+In a Supabase-backed gateway the owner enables report access through
+`POST /api/workspaces/{id}/review-access` at connection time. This adds
+an idempotent workspace marker. Unconnected workspaces keep their roles.
+Within that workspace, the viewer becomes a report reader. The restriction
+survives disconnect so earlier recordings remain protected.
+It can see the reviewed findings but cannot retrieve raw data from
+Explorer, SQL, ingestion keys or MCP. Members can inspect evidence and
+traces. Administrative actions additionally require repository write
+access and a workspace administrator. Local Blackbox remains unchanged.

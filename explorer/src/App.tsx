@@ -42,6 +42,7 @@ import { BlackboxMcpView } from "./BlackboxMcpView";
 import { MembersView } from "./MembersView";
 import { ConnectAgentSetupView } from "./ConnectAgentSetupView";
 import { SignupView } from "./SignupView";
+import { TwrightLink } from "./TwrightLink";
 import { AuthCallbackView } from "./AuthCallbackView";
 import { InviteRouteView } from "./InviteRouteView";
 import { AuthCliView } from "./AuthCliView";
@@ -380,7 +381,8 @@ export function App() {
   const inviteRouteMatch = authPath.match(/^\/invite\/([A-Za-z0-9_-]{40,64})$/);
   const isInviteRoute = inviteRouteMatch !== null;
   const authEnabled = supabaseConfigured();
-  const isStandaloneAuth = isAuthCallback || isAuthCli || isMcpAuthorize || isInviteRoute;
+  const isTwright = !isAuthCallback && bootParams.get("twright") === "link";
+  const isStandaloneAuth = isTwright || isAuthCallback || isAuthCli || isMcpAuthorize || isInviteRoute;
   const onAuthReady = useCallback(() => {
     // Reboot through the regular workspace resolver after the callback has
     // persisted the selected workspace.
@@ -1607,6 +1609,7 @@ export function App() {
 
   return (
     <>
+      {isTwright ? <TwrightLink /> : null}
       {isAuthCli ? <AuthCliView /> : null}
       {isMcpAuthorize ? <AuthMcpAuthorizeView /> : null}
 

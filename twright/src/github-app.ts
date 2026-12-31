@@ -47,6 +47,26 @@ async function api(token: string, path: string, method = 'GET', body?: unknown) 
   return response.json() as Promise<unknown>;
 }
 
+export async function appInstallation(file: string, repository: string, slug: string) {
+  const info = await lstat(file);
+  if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid!())
+    throw Error('Private App credentials required.');
+  const app = credentials.parse(JSON.parse(await readFile(file, 'utf8')));
+  if (app.slug !== slug) throw Error('Incorrect GitHub App.');
+  return z
+    .object({
+      id,
+      app_id: z.literal(app.appId),
+      suspended_at: z.null(),
+      permissions: z.object({
+        contents: z.enum(['read', 'write']),
+        pull_requests: z.literal('write'),
+        checks: z.literal('write'),
+      }),
+    })
+    .parse(await api(jwt(app), '/repos/' + repo.parse(repository) + '/installation'));
+}
+
 async function installationToken(file: string, repository: string, permissions: Record<string, string>) {
   const info = await lstat(file);
   if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid!())

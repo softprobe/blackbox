@@ -32,6 +32,10 @@ export function AuthCallbackView({ onReady }: AuthCallbackViewProps) {
         // Best-effort: Google OAuth cannot set user_metadata at sign-in time.
         await applyPendingUtmMetadata().catch(() => undefined);
         if (cancelled) return;
+        if (!invite && new URLSearchParams(window.location.search).get("twright") === "link") {
+          window.location.replace("/explorer?twright=link");
+          return;
+        }
         if (invite) {
           const workspace = await acceptWorkspaceInvite(invite, session.access_token);
           if (cancelled) return;
