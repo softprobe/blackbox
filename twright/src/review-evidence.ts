@@ -70,7 +70,7 @@ export function hash(value: unknown) {
 
 export function safe(value: string) {
   if (
-    /https?:|[<>\x00-\x1f]|[\w.-]+@[\w.-]+|(?:password|secret|token|api[_ -]?key|bearer|authorization)\s*[:=\s]|[\w-]{36,}/i.test(
+    /https?:|www\.|javascript:|data:|[{}<>\x00-\x1f]|[\w.-]+@[\w.-]+|(?:password|secret|token|api[_ -]?key|bearer|authorization)\s*[:=\s]|[\w-]{32,}|\d{10,}|[\u202a-\u202e\u2066-\u2069]/i.test(
       value,
     )
   )
@@ -78,8 +78,30 @@ export function safe(value: string) {
   return value.slice(0, 350).replaceAll('@', '＠').replaceAll('`', '′').replaceAll('[', '(').replaceAll(']', ')');
 }
 
-function render(value: unknown) {
-  return safe(typeof value === 'string' ? value || '(empty)' : JSON.stringify(value));
+function target(check: Proposal['check']) {
+  const value = check.value;
+  if (typeof value !== 'string') return String(value);
+  if (check.field === 'line') return 'the cited expression';
+  if (value.length > 70 || !/^[\w .,:/-]+$/.test(value)) return 'the requested value';
+  return safe(value);
+}
+
+// The response, browser snapshot and form values stay in the authenticated tool record.
+function project(check: Proposal['check'], value: unknown, match: boolean) {
+  if (check.op !== 'equals') return match === (check.op === 'contains') ? 'Present' : 'Absent';
+  if (
+    check.field === 'status' ||
+    ((check.path?.length ?? 0) > 0 && (value === null || typeof value === 'boolean' || typeof value === 'number'))
+  )
+    return safe(String(value));
+  if (check.field === 'focus' && typeof value === 'string' && /^[A-Za-z -]{1,30}$/.test(value)) return safe(value);
+  if (Array.isArray(value)) return 'Array of ' + value.length + ' elements';
+  return match ? 'Matches the requested value' : 'Differs from the requested value';
+}
+
+function route(raw: string) {
+  const value = raw.split(/[?#]/)[0]!;
+  return /^\/[a-zA-Z0-9_./-]{0,90}$/.test(value) ? safe(value) : '(private route)';
 }
 
 export function gapFor(
@@ -144,7 +166,8 @@ export function evaluate(record: Record, proposal: Proposal, question: string): 
   const common = {
     id: 'observation-' + question + '-' + record.id,
     question,
-    actual: render(value),
+    actual: project(proposal.check, value, match),
+    comparison: hash(value),
     evidence: record.id,
     revision: record.sha,
     verdict: match ? ('passed' as const) : ('failed' as const),
@@ -160,11 +183,19 @@ export function evaluate(record: Record, proposal: Proposal, question: string): 
   const { revision: __, ...inputs } = record.input;
   const actions =
     record.method === 'http'
-      ? (inputs.requests as { method: string; path: string }[]).map((r) => safe(r.method + ' ' + r.path.split('?')[0]))
+      ? (inputs.requests as { method: string; path: string }[]).map((r) => safe(r.method + ' ' + route(r.path)))
       : [
-          'Open ' + String(inputs.path).split('?')[0],
+          'Open ' + route(String(inputs.path)),
           ...(inputs.actions as { action: string; selector?: string; value?: string }[]).map((a) =>
-            safe(a.action + ' ' + (a.selector ?? (a.action === 'press' ? a.value : ''))),
+            safe(
+              a.action +
+                ' ' +
+                (a.selector && /^[.#]?[a-zA-Z][\w-]{0,40}$/.test(a.selector)
+                  ? a.selector
+                  : a.action === 'press' && /^(Escape|Tab|Enter|Space|Arrow\w+)$/.test(a.value ?? '')
+                    ? a.value
+                    : 'element'),
+            ),
           ),
         ];
   return {
@@ -172,7 +203,7 @@ export function evaluate(record: Record, proposal: Proposal, question: string): 
     method: record.method === 'http' ? 'api' : 'browser',
     actions,
     environment: record.method === 'browser' ? 'Chromium / ' + inputs.runtime : 'HTTP / ' + inputs.runtime,
-    assertion: hash(check),
+    assertion: hash([proposal.rule, check]),
     inputs: hash(inputs),
     executor: 'Actions ' + record.runId,
   };
@@ -240,7 +271,14 @@ export function evaluateReview(
       if (anchor && (anchor.method !== 'source' || typeof anchor.output.text !== 'string'))
         throw Error('Missing rule source');
       if (!(anchor ? String(anchor.output.text) : description).includes(p.rule)) throw Error('Unsupported rule');
-      const expected = safe(p.rule) + ' · ' + p.check.field + ' ' + p.check.op + ' ' + render(p.check.value);
+      const expected =
+        (anchor ? 'Cited repository requirement' : safe(p.rule)) +
+        ' · ' +
+        p.check.field +
+        ' ' +
+        p.check.op +
+        ' ' +
+        target(p.check);
       const r = locate(p.check.evidence);
       const id = hash([expected, r.id, p.check]);
       if (questions.some((q) => q.id === id)) continue;

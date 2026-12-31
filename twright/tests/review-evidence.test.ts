@@ -92,3 +92,37 @@ it.each([
   expect(data.findings).toHaveLength(0);
   expect(data.questions[0]?.gap).toBeTruthy();
 });
+
+it('projects only the asserted fact and never attributes a match from two redactions', () => {
+  const check = { evidence: 'r', field: 'body', op: 'contains', value: 'count' };
+  const data = resolve({ ...claim, check, base: 'b' }, [
+    record,
+    {
+      ...record,
+      sha: review.scope.base,
+      id: 'b',
+      output: { responses: [{ status: 200, body: 'private user\n{"lastName":"Jane"}' }] },
+    },
+  ]);
+  expect(data.observations.map((o) => o.actual)).toEqual(['Absent', 'Absent']);
+  expect(attribution({ ...review, ...data }, data.observations[0]!.id)).toBe('unknown');
+  expect(JSON.stringify(data)).not.toMatch(/total":2|Jane|lastName|private user/);
+});
+it('does not copy browser text, HTTP response objects, URLs or multiline values into reports', () => {
+  const privateValue = 'Private Customer';
+  const page = resolve({ ...claim, check: { field: 'text', op: 'equals', value: 'Success', evidence: 'r' } }, [
+    {
+      ...record,
+      method: 'browser',
+      input: { runtime: 'node', path: '/?customer=Private Customer', actions: [] },
+      output: { text: privateValue },
+    },
+  ]);
+  const response = resolve({ ...claim, check: { ...claim.check, path: ['result'] } }, [
+    { ...record, output: { responses: [{ body: JSON.stringify({ result: { name: privateValue } }) }] } },
+  ]);
+  for (const value of [page, response]) {
+    expect(value.observations[0]?.actual).toMatch(/Differs/);
+    expect(JSON.stringify(value)).not.toContain(privateValue);
+  }
+});

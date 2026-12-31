@@ -11,7 +11,11 @@ type Summary = {
   previous?: string;
 };
 const id = z.number().int().positive();
-const limit = (value: string) => safe(value);
+const segment = (s: string) => encodeURIComponent(s).replaceAll('(', '%28').replaceAll(')', '%29');
+export function proposalLink(repository: string, url?: string) {
+  const prefix = 'https://github.com/' + repository + '/pull/';
+  if (url?.startsWith(prefix) && /^[1-9]\d*$/.test(url.slice(prefix.length))) return url;
+}
 const conclusions = {
   failure: 'Needs a fix',
   action_required: 'Unverified behavior',
@@ -24,16 +28,17 @@ export function describe({ assessment: a, origin, locations, previous, proposal 
   const url = origin + '/qa/reviews/' + a.id;
   const lines = ['**Twright · ' + conclusions[a.conclusion] + '** · `' + head.slice(0, 12) + '`', ''];
   for (const finding of a.findings.slice(0, 10)) {
-    lines.push('### ' + safe(finding.title), safe(finding.impact), '');
+    lines.push(
+      '### [' + safe(finding.title) + '](' + url + '#finding/' + segment(finding.id) + ')',
+      safe(finding.impact),
+      '',
+    );
     for (const key of finding.observations.slice(0, 3)) {
       const o = a.observations.find((x) => x.id === key)!;
       const q = a.questions.find((x) => x.id === o.question)!;
       const loc = locations[q.id] ?? (o.method === 'source' ? o : undefined);
       if (loc) {
-        const path = loc.path
-          .split('/')
-          .map((s) => encodeURIComponent(s).replaceAll('(', '%28').replaceAll(')', '%29'))
-          .join('/');
+        const path = loc.path.split('/').map(segment).join('/');
         lines.push(
           '[View changed code](https://github.com/' + repository + '/blob/' + head + '/' + path + '#L' + loc.line + ')',
         );
@@ -46,8 +51,8 @@ export function describe({ assessment: a, origin, locations, previous, proposal 
         )
       )
         lines.push('[View CI step](' + o.evidence + ')');
-      else if (o.method !== 'source') lines.push('Reproduce · ' + o.actions.map(safe).join(' → '));
-      lines.push('Expected · ' + limit(q.expected), 'Observed · ' + limit(o.actual));
+      else if (o.method !== 'source') lines.push('Reproduce · ' + o.actions.map(safe).join(' → ').slice(0, 300));
+      lines.push('Expected · ' + safe(q.expected), 'Observed · ' + safe(o.actual));
       const kind = attribution(a, key);
       if (kind === 'new_regression') lines.push('This behavior passed on the base revision.');
       if (kind === 'pre_existing') lines.push('The same failure occurred on the base revision.');
@@ -56,15 +61,13 @@ export function describe({ assessment: a, origin, locations, previous, proposal 
   }
   if (a.conclusion === 'success') {
     for (const o of a.observations.filter((o) => o.revision === head && o.verdict === 'passed').slice(0, 12))
-      lines.push(
-        'Verified · ' + limit(a.questions.find((q) => q.id === o.question)!.expected) + ' → ' + limit(o.actual),
-      );
+      lines.push('Verified · ' + safe(a.questions.find((q) => q.id === o.question)!.expected) + ' → ' + safe(o.actual));
   }
   for (const q of a.questions.filter((q) => q.gap).slice(0, 8)) {
     const gap = q.gap!;
     lines.push(
       '**Unverified** · ' +
-        limit(q.expected) +
+        safe(q.expected) +
         ' — ' +
         safe(gap.reason) +
         ' ' +
@@ -75,12 +78,7 @@ export function describe({ assessment: a, origin, locations, previous, proposal 
   }
   lines.push('', '[Open PR review](' + url + ')');
   if (previous) lines.push('[Earlier review](' + origin + '/qa/reviews/' + previous + ')');
-  if (
-    proposal &&
-    proposal.startsWith('https://github.com/' + repository + '/pull/') &&
-    /^\d+$/.test(proposal.slice(('https://github.com/' + repository + '/pull/').length))
-  )
-    lines.push('[Review proposed tests](' + proposal + ')');
+  if (proposalLink(repository, proposal)) lines.push('[Review proposed tests](' + proposal + ')');
   const marker = '<!-- twright-review:' + repository + '#' + pr + ' -->';
   const body = lines.join('\n');
   if (body.length > 58000) throw Error('Summary is too large');
@@ -109,6 +107,7 @@ export async function publish(
     status: z.string(),
     conclusion: z.string().nullish(),
     html_url: z.string(),
+    output: z.object({ summary: z.string().nullish() }).optional(),
   });
   const checks = async () => {
     const all = [];
@@ -150,7 +149,7 @@ export async function publish(
   };
   const check = await checks();
   const output = { title, summary: body };
-  if (!check || check.conclusion !== a.conclusion || check.status !== 'completed') {
+  if (!check || check.conclusion !== a.conclusion || check.status !== 'completed' || check.output?.summary !== body) {
     const result = { status: 'completed', conclusion: a.conclusion, details_url: url, output };
     try {
       if (check) await write('/check-runs/' + check.id, 'PATCH', result);
@@ -166,7 +165,12 @@ export async function publish(
     }
   }
   const recorded = await checks();
-  if (!recorded || recorded.status !== 'completed' || recorded.conclusion !== a.conclusion)
+  if (
+    !recorded ||
+    recorded.status !== 'completed' ||
+    recorded.conclusion !== a.conclusion ||
+    recorded.output?.summary !== body
+  )
     throw Error('Unconfirmed Check');
   const comment = await comments();
   if (comment?.body !== body) {

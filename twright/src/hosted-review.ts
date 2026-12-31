@@ -20,7 +20,7 @@ import {
   safe,
   schema,
 } from './review-evidence.js';
-import { publish, type Query } from './review-publication.js';
+import { proposalLink, publish, type Query } from './review-publication.js';
 
 type Binding = {
   id: string;
@@ -39,7 +39,7 @@ type Viewer = {
   authorize(
     id: string,
     repository: string,
-    permission: 'report' | 'source' | 'stop' | 'spend' | 'publish',
+    permission: 'report' | 'source' | 'stop' | 'spend' | 'publish' | 'video' | 'trace' | 'live',
   ): Promise<boolean>;
 };
 type RequestType = 'automatic' | 'propose' | 'full';
@@ -535,8 +535,8 @@ export async function createReviewRoutes(services: Services, io = providers(serv
         });
         await authorize();
         a = assessments.save(a.id, a.version, append(a, suite.evidence));
-        job.proposal = suite.proposal;
-        job.maintenance = suite.maintenance;
+        job.proposal = proposalLink(s.repository, suite.proposal);
+        job.maintenance = safe(suite.maintenance);
         save(job);
       }
     } catch (error) {
@@ -724,7 +724,15 @@ export async function createReviewRoutes(services: Services, io = providers(serv
           const job = read(String(row.id));
           if (!job) continue;
           const a = assessments.get(job.id)!;
-          reviews.push({ assessment: { ...a, observations: [] }, title: job.title, state: job.state });
+          reviews.push({
+            assessment: {
+              ...a,
+              questions: a.questions.map((q) => ({ ...q, requirement: 'Private' })),
+              observations: [],
+            },
+            title: safe(job.title),
+            state: job.state,
+          });
         }
       }
       return response(200, { reviews: reviews.sort((a, b) => b.assessment.created - a.assessment.created) });
@@ -755,11 +763,13 @@ export async function createReviewRoutes(services: Services, io = providers(serv
         ? a
         : {
             ...a,
+            questions: a.questions.map((q) => ({ ...q, requirement: 'Private' })),
             observations: a.observations
               .filter((o) => o.method !== 'source')
-              .map((o) => ({ ...o, evidence: 'private' })),
+              .map((o) => ({ ...o, comparison: undefined, evidence: 'private' })),
           },
-      title,
+      title: safe(title),
+      canStop: jobs.has(a.id) && (await viewer.authorize(a.scope.binding, a.scope.repository, 'stop')),
       state,
       maintenance,
       comment,
