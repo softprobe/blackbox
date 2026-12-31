@@ -144,3 +144,29 @@ it('reads committed regression bundles and Markdown at the chosen SHA, without l
   ]);
   expect(found[0]?.probe?.driver).toEqual(values['driver.mjs']);
 });
+
+it('discovers and selects a full inventory regardless of the authoring budget', async () => {
+  const { discoverSuite } = await import('../src/qa-suite.js');
+  const values: Record<string, string> = {
+    'scenario.flow.md': '---\nname: Same name\n---\n\n## Steps\n1. Retry.\n\n## Expected Outcome\n- Receipt.',
+    'driver.mjs': 'driver',
+    'case.injection.ts': 'callback',
+    'case.json': JSON.stringify({
+      handlers: ['retry'],
+      visible: 'Receipt',
+      deliveries: [{ operation: 'pay', outcome: 200 }],
+    }),
+  };
+  const tree = Array.from({ length: 88 }, (_, index) => ({
+    path: 'twright/regressions/' + index.toString(16).padStart(16, '0') + '/case.json',
+    sha: head,
+  }));
+  const found = await discoverSuite(
+    async (url) => ({ type: 'file', encoding: 'base64', content: btoa(values[url.split('?')[0]!.split('/').pop()!]!) }),
+    head,
+    tree,
+  );
+  const ask = vi.fn();
+  expect((await planSuite(found, 'saved', 'full', [], {}, ask)).reuse).toHaveLength(88);
+  expect(ask).not.toHaveBeenCalled();
+});

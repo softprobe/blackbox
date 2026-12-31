@@ -233,10 +233,11 @@ it('retains an unconfirmed create response for late reconciliation with no secon
   db.close();
 });
 
-it('requires two new objectives for PRs and validates server scope', async () => {
+it('allows existing coverage without generating tests and validates server scope', async () => {
   const plan = (additions: string[]) =>
     planSuite([], 'extend', 'Review', [], {}, async () => ({ reuse: [], additions }), true);
-  await expect(plan(['one'])).rejects.toThrow();
+  expect((await plan([])).additions).toEqual([]);
+  expect((await plan(['one'])).additions).toEqual(['one']);
   await expect(plan(['one', 'one'])).rejects.toThrow();
   expect((await plan(['one', 'two'])).additions).toHaveLength(2);
   const h = 'd'.repeat(64);

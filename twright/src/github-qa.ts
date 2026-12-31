@@ -734,6 +734,11 @@ export async function runQA(args: string[], live?: Live) {
         origins = suite.map((e) => e.source);
       } else entries.push(...(await explore(config, goal, context, run, author)));
 
+      if (!entries.length) {
+        await live?.cloud?.workspace.close();
+        await finish('neutral', { title: 'No applicable test cases', summary: 'No test ran. No coverage claimed.' });
+        return;
+      }
       const failed = entries.filter((e) => e.first.verdict === 'mismatch');
       let reason: Diagnosis | undefined;
       if (failed.length && !v.case && live?.strategy !== 'saved') {
