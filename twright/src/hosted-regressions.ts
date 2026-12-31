@@ -7,6 +7,7 @@ import { type ActionsJob, matchCI } from './qa-ci.js';
 import { attempts } from './qa-dispatch.js';
 import { digest } from './qa-hosting.js';
 import { type Invoke, observeArex, observeCheck } from './regression-execution.js';
+import { observeFlow } from './regression-flow.js';
 import { definition, type FrozenCase, inventory, proposed, type Query, selectCases } from './regression-manifest.js';
 import { publishTests } from './regression-publication.js';
 import { RegressionStore, type StoredCase, type SuiteResult } from './regression-store.js';
@@ -161,6 +162,7 @@ export function createRegressions(
     const snapshot = store.begin(ctx.assessment, items);
     const claimed = new Set<string>();
     async function execute(item: StoredCase, q: ReviewQuestion): Promise<Runtime> {
+      if (item.id.startsWith('flow:')) return observeFlow(item, q, head, ctx.invoke);
       const { plan, probe } = definition(item.id, item.files);
       if (plan) {
         q.expected = safe(plan.rule);

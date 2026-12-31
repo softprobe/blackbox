@@ -12,7 +12,7 @@ import type { StoredCase } from './regression-store.js';
 import { evaluate } from './review-evidence.js';
 
 export type Invoke = (
-  tool: 'http' | 'browser' | 'command',
+  tool: 'http' | 'browser' | 'command' | 'twright',
   input: Record<string, unknown>,
 ) => Promise<InvestigationObservation>;
 export type Target = { head: string; repository: string };

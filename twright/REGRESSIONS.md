@@ -21,3 +21,14 @@ opt in to automatic test PRs when connecting a repository. Otherwise a
 maintainer authorizes publication separately. A test PR targets the exact
 application branch that was checked. A declined proposal leaves the finding
 and earlier results intact.
+
+### Running reviewed Playwright flows
+
+For a standard Twright workspace, commit the Markdown, approved review, Playwright
+plan, driver and referenced sources. A Playwright plan with visible assertions
+runs against the PR's offline application. Use a root npm start script that
+listens on PORT. The browser uses the configured localhost URL, viewport and
+timeout. Use relative imports or built-in modules in the driver. The observer
+receives the exact reviewed files. It cannot import replacements from the PR.
+A missing or stale approval, a custom verifier or an unsupported browser leaves
+the test blocked. Arex packages use the separately configured injection host.

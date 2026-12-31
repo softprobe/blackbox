@@ -1,12 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it, vi } from 'vitest';
+import { createPlan } from '../src/agent-plan.js';
 import { createRegressions } from '../src/hosted-regressions.js';
 import type { InvestigationObservation } from '../src/investigation.js';
 import { type Assessment, assess } from '../src/qa-assessment.js';
 import type { ActionsJob } from '../src/qa-ci.js';
 import { frozenVersion, prefix, type Query } from '../src/regression-manifest.js';
 import { evaluate, type Proposal } from '../src/review-evidence.js';
+import { loadWorkspace } from '../src/workspace.js';
 
 type Request = Parameters<ReturnType<typeof createRegressions>['run']>[0];
 const repository = 'test/widget',
@@ -318,5 +323,70 @@ it('uses an equivalent trusted CI result once, waits for running jobs, never cit
     expect(invoke).toHaveBeenCalledTimes(['reuse', 'follow'].includes(mode) ? 0 : 1);
     expect(assess(scope, result.evidence)).toBe(mode === 'follow' ? 'action_required' : 'success');
     if (mode === 'reuse') expect(result.evidence.observations[0]?.method).toBe('ci');
+  }
+});
+
+it('loads a current approved Twright plan without importing the driver and checks independent visible labels', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'reviewed-test-'));
+  const flow = 'twright/flows/status.flow.md',
+    out = 'twright/plans/status/playwright.plan.json';
+  const review = 'twright/reviews/status.json';
+  const source: Record<string, string> = {
+    'twright/config.yaml': 'target: {baseUrl: http://localhost:8001}',
+    'package.json': JSON.stringify({ scripts: { start: 'node server.js' } }),
+    [flow]:
+      '---\nname: Status\n---\n## Steps\n1. Open status.\n## Expected Outcome\n- Show the status. `{"visible":"Ready","selector":"h1"}`',
+    'status.mjs':
+      "throw Error('controller must not import this module'); export function open(){} export function check(){}",
+  };
+  try {
+    await mkdir(join(root, 'twright/flows'), { recursive: true });
+    await mkdir(join(root, 'twright/plans/status'), { recursive: true });
+    for (const [name, data] of Object.entries(source)) await writeFile(join(root, name), data);
+    const { plan } = await createPlan(await loadWorkspace(root), {
+      flow,
+      out,
+      driver: 'playwright',
+      module: 'status.mjs',
+      bindings: [{ use: 'open' }, { use: 'check' }],
+    });
+    for (const path of [out, review]) source[path] = await readFile(join(root, path), 'utf8');
+    for (const mode of ['pass', 'fail', 'unreviewed', 'stale', 'wrong version', 'no labels']) {
+      const files = { ...source };
+      if (mode === 'stale') files['status.mjs'] += ' ';
+      if (mode === 'unreviewed') delete files[review];
+      const { ctx, suite, invoke } = fixture(files);
+      ctx.request = 'full';
+      invoke.mockImplementation(async (method, input) => ({
+        id: randomUUID(),
+        sha: head,
+        method,
+        input,
+        runId: 1234,
+        output: {
+          version: mode === 'wrong version' ? '0'.repeat(64) : frozenVersion(source),
+          items: plan.items.map((i) => ({
+            id: i.id,
+            evidence: 'Ready',
+            labels: i.kind === 'check' && mode !== 'no labels' ? [mode === 'fail' ? 'Offline' : 'Ready'] : undefined,
+          })),
+        },
+      }));
+      const result = await suite.run(ctx);
+      const expected = mode === 'pass' ? 'success' : mode === 'fail' ? 'failure' : 'action_required';
+      expect(assess(scope, result.evidence), mode).toBe(expected);
+      expect(invoke, mode).toHaveBeenCalledTimes(['unreviewed', 'stale'].includes(mode) ? 0 : 1);
+      if (mode === 'fail') {
+        expect(result.evidence.observations[0]).toMatchObject({ actual: 'Offline', method: 'test' });
+        expect(suite.store.view(ctx.assessment.id, true)?.cases[0]).toMatchObject({
+          id: 'flow:status',
+          title: 'Status',
+          status: 'failed',
+          steps: [{ line: 5, status: 'passed' }],
+        });
+      }
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

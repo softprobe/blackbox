@@ -7,6 +7,7 @@ import type { InvestigationObservation } from './investigation.js';
 import { digest } from './qa-hosting.js';
 import { regressionFiles } from './qa-regression.js';
 import type { Proposal } from './review-evidence.js';
+import { parseSource } from './workspace.js';
 
 export type Query = Awaited<ReturnType<typeof connect>>['query'];
 const identity = z.string().regex(/^[A-Za-z0-9][\w-]{0,79}$/);
@@ -143,31 +144,42 @@ export async function inventory(query: Query, base: string) {
     try {
       for (const file of group) files[file.path] = await read(file);
       if (id.startsWith('flow:')) {
-        const root = 'twright/plans/' + id.slice(5) + '/';
-        const plans = tree.filter((f) => f.path.startsWith(root) && f.path.endsWith('.plan.json'));
-        for (const file of plans) {
-          const raw = (files[file.path] = await read(file));
-          const deps = z.array(z.object({ source: z.string() })).parse(JSON.parse(raw).dependencies);
-          for (const { source } of deps) {
-            const dep = tree.find((t) => t.path === source);
-            if (!dep) throw Error('Missing dependency');
-            files[source] = await read(dep);
-          }
+        const stem = id.slice(5);
+        const flow = 'twright/flows/' + stem + '.flow.md';
+        const planFile = 'twright/plans/' + stem + '/playwright.plan.json';
+        const review = 'twright/reviews/' + stem + '.json';
+        const plan = tree.find((t) => t.path === planFile);
+        if (!plan) throw Error('No reviewed plan at this revision.');
+        files[planFile] = await read(plan);
+        const deps = z.array(z.object({ source: z.string() })).parse(JSON.parse(files[planFile]).dependencies);
+        const config = ['twright/config.yaml', 'twright.config.yaml'].filter((file) => paths.has(file));
+        if (config.length !== 1 || !paths.has(review)) throw Error('Missing review or configuration.');
+        const inputs = new Set([...config, review, ...deps.map((d) => d.source)]);
+        for (const name of inputs) {
+          if (Object.hasOwn(files, name)) continue;
+          const file = tree.find((t) => t.path === name);
+          if (!file) throw Error('Missing dependency');
+          files[name] = await read(file);
         }
-        throw Error(
-          plans.length
-            ? 'The reviewed suite needs its original driver and verifier.'
-            : 'No reviewed plan at this revision.',
-        );
+        const title = parseSource(flow, files[flow]!).frontmatter.name ?? stem;
+        result.push({
+          id,
+          title,
+          framework: 'twright',
+          version: frozenVersion(files),
+          files,
+          change: 'existing',
+          selected: false,
+          reason: 'Outside targeted scope.',
+        });
+        continue;
       }
       result.push(entry(id, files));
     } catch (error) {
       const blocked =
         id.startsWith('flow:') &&
         error instanceof Error &&
-        ['The reviewed suite needs its original driver and verifier.', 'No reviewed plan at this revision.'].includes(
-          error.message,
-        )
+        ['Missing review or configuration.', 'No reviewed plan at this revision.'].includes(error.message)
           ? error.message
           : 'Missing or invalid regression files.';
       result.push({
