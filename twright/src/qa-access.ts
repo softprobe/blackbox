@@ -17,6 +17,33 @@ const memberships = z.object({
   workspaces: z.array(workspace),
   selected_workspace_id: z.uuid().nullish(),
 });
+const traceDetail = z.object({
+  trace: z.object({ trace_id: z.string(), session_id: z.string(), span_count: z.number().int() }),
+  next_span_cursor: z.null().optional(),
+  spans: z.array(
+    z.object({
+      trace_id: z.string(),
+      session_id: z.string(),
+      span_id: z.string().regex(/^[0-9a-f]{16}$/),
+      span_kind: z.string().nullish(),
+    }),
+  ),
+});
+
+function serverSpan(value: unknown, session: string, trace: string) {
+  const data = traceDetail.parse(value);
+  if (
+    data.trace.session_id !== session ||
+    data.trace.trace_id !== trace ||
+    data.trace.span_count !== data.spans.length ||
+    data.spans.some((s) => s.trace_id !== trace || s.session_id !== session) ||
+    new Set(data.spans.map((s) => s.span_id)).size !== data.spans.length
+  )
+    return;
+  const servers = data.spans.filter((s) => s.span_kind === 'SERVER');
+  if (servers.length === 1 && servers[0]!.span_id !== '0000000000000000') return servers[0]!.span_id;
+}
+
 const account = z.object({ id, login: z.string() });
 const repository = z.object({
   id,
@@ -66,6 +93,7 @@ export type Viewer = {
   githubId: number;
   userId: string;
   bindings(): Promise<Binding[]>;
+  traceSpan?(bindingId: string, repository: string, session: string, trace: string): Promise<string | undefined>;
   authorize(bindingId: string, repository: string, permission: Permission): Promise<boolean>;
 };
 type Session = {
@@ -166,10 +194,15 @@ export class HostedAccess {
   private async workspaces(token: string) {
     return memberships.parse(await json(this.origin + '/api/workspaces', token));
   }
-  private async current(s: Session) {
+  private async current(s: Session, selectedWorkspace?: string) {
     if (!s.blackbox || s.expires <= Date.now()) throw Error('Sign in required');
     const data = await this.workspaces(s.blackbox.token);
     if (data.user_id !== s.blackbox.id) throw Error('Account changed');
+    if (selectedWorkspace) {
+      const selected =
+        data.selected_workspace_id ?? (data.workspaces.length === 1 ? data.workspaces[0]?.id : undefined);
+      if (selected !== selectedWorkspace) throw Error('Workspace changed');
+    }
     return data.workspaces;
   }
   private async personal(s: Session, name: string) {
@@ -184,7 +217,7 @@ export class HostedAccess {
         const b = this.binding(name);
         if (!b || b.id !== bindingId || (!this.config.hosted.funded && permission === 'spend')) return false;
         const [roles, personal, app] = await Promise.all([
-          this.current(s),
+          this.current(s, permission === 'trace' ? b.workspace : undefined),
           this.personal(s, name),
           appInstallation(this.config.credentials, name, this.config.hosted.slug),
         ]);
@@ -204,6 +237,18 @@ export class HostedAccess {
       githubId: s.github.id,
       userId: s.blackbox!.id,
       authorize,
+      traceSpan: async (bindingId, name, session, trace) => {
+        if (!/^[!-~]{1,128}$/.test(session) || !/^[0-9a-f]{32}$/.test(trace) || /^0+$/.test(trace)) return;
+        if (!(await authorize(bindingId, name, 'trace'))) return;
+        try {
+          const qs = new URLSearchParams({ session_id: session });
+          const detail = await json(this.origin + '/v1/traces/' + trace + '?' + qs, s.blackbox!.token);
+          const span = serverSpan(detail, session, trace);
+          if (span && (await authorize(bindingId, name, 'trace'))) return span;
+        } catch {
+          // Trace capture is optional and can expire independently of the test.
+        }
+      },
       bindings: async () => {
         const result: Binding[] = [];
         for (const row of this.db.prepare('SELECT binding FROM qa_connections WHERE active=1').all()) {

@@ -24,11 +24,10 @@ type Services = {
   assessments: Pick<AssessmentStore, 'get'>;
   regressions: {
     view(id: string, source: boolean): { head: string; cases: Case[] } | undefined;
+    capture(id: string, run: string): { session: string; trace: string } | undefined;
     media(id: string, run: string): string | undefined;
     live(id: string, caseId: string): { step?: number; frame?: string; message?: string } | undefined;
   };
-  // Only an authoritative workspace lookup can establish a session/trace association.
-  spanForRun?: (review: Assessment, item: Case) => Promise<{ trace: string; span: string } | undefined>;
 };
 
 const headers = {
@@ -101,8 +100,8 @@ function matches(review: Assessment, c: Case, params: URLSearchParams) {
   );
 }
 
-export function createReviewPages({ assessments, regressions, spanForRun }: Services) {
-  return async (request: Request, viewer: Pick<Viewer, 'authorize'>) => {
+export function createReviewPages({ assessments, regressions }: Services) {
+  return async (request: Request, viewer: Pick<Viewer, 'authorize' | 'traceSpan'>) => {
     const url = new URL(request.url);
     if (request.method !== 'GET') return unavailable();
     if (url.pathname === '/qa/reviews') return page();
@@ -147,10 +146,12 @@ export function createReviewPages({ assessments, regressions, spanForRun }: Serv
     }
     const recording = !!run && (await allowed('video')) && !!regressions.media(review.id, run.id);
     let explorer: string | undefined;
-    if (run && spanForRun && (await allowed('trace'))) {
-      const seen = await spanForRun(review, item);
-      if (seen && /^[a-f0-9]{32}$/.test(seen.trace) && /^[a-f0-9]{16}$/.test(seen.span))
-        explorer = '/explorer/?trace=' + seen.trace + '&span=' + seen.span;
+    if (run && viewer.traceSpan) {
+      const capture = regressions.capture(review.id, run.id);
+      if (capture) {
+        const span = await viewer.traceSpan(binding, repository, capture.session, capture.trace);
+        if (span) explorer = '/explorer/?' + new URLSearchParams({ trace: capture.trace, span });
+      }
     }
     return Response.json(
       {

@@ -15,7 +15,7 @@ Choose **Inspect test run** on a finding. Hosted Watch opens the saved case at i
 
 The case browser keeps the complete suite count when filtered. Live view shows frames while a test runs. Start a recording with the player controls when available. The plan, Markdown, generated driver, Arex injection, and run logs come from the same saved version. Native tests can have source without Markdown. Missing artifacts stay unavailable. Hosted Watch is read-only and does not connect to a local editor.
 
-A Blackbox link requires trace access and a verified span in the same workspace, session and run. An uploaded browser trace digest alone cannot locate an Explorer span. A host without an authorized span lookup omits this link.
+A Blackbox link requires trace access and a verified span in the same workspace, session and run. An uploaded browser trace digest alone cannot locate an Explorer span. For an Arex test with one verified request trace, Watch checks the trace in the selected Blackbox workspace. **Open span in Blackbox** opens Explorer in another tab and leaves Watch on the failed check. The link is omitted if the workspace differs, the capture is missing or incomplete, or several server spans could match.
 
 ## Hosted service
 

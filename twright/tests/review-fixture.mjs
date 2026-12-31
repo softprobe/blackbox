@@ -159,16 +159,14 @@ export async function fixture({ clip, frame, preview = false } = {}) {
   ];
   const regressions = {
     view: (id) => (id === assessment.id ? { head, cases } : undefined),
+    capture: (id, runId) =>
+      id === assessment.id && runId === run.id ? { trace: 'a'.repeat(32), session: 'owner' } : undefined,
     media: (id, runId) => (id === assessment.id && runId === run.id ? clip : undefined),
     live: () => ({ frame, message: 'Checking keyboard focus' }),
   };
   const pages = createReviewPages({
     assessments,
     regressions,
-    spanForRun: async (review, item) =>
-      review.id === assessment.id && item.run?.id === run.id
-        ? { trace: 'a'.repeat(32), span: 'b'.repeat(16) }
-        : undefined,
   });
   const overview = { assessment, state: 'complete', title: 'Improve keyboard navigation in checkout' };
   const detail = {
@@ -207,6 +205,8 @@ export async function fixture({ clip, frame, preview = false } = {}) {
   };
   const rights = new Set(['report', 'source']);
   const viewer = {
+    traceSpan: async (binding, repository, session, trace) =>
+      rights.has('trace') && session === 'owner' && trace === 'a'.repeat(32) ? 'b'.repeat(16) : undefined,
     authorize: async (binding, repository, key) =>
       binding === scope.binding && repository === scope.repository && rights.has(key),
   };

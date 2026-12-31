@@ -227,3 +227,60 @@ it('keeps machine routes separate and does not expose the legacy dashboard or re
     await rm(data, { recursive: true, force: true });
   }
 });
+
+it('selects only one verified server span and drops a link on ambiguity, workspace change, or access revocation', async () => {
+  const s = session();
+  const viewer = await s.link();
+  await s.connect();
+  const b = s.access.binding(repository)!;
+  const trace = 'a'.repeat(32),
+    span = 'b'.repeat(16);
+  const capture = { trace_id: trace, session_id: 'session+qa' };
+  const server = { ...capture, span_id: span, span_kind: 'SERVER' };
+  const detail = { trace: { ...capture, span_count: 1 }, spans: [server] };
+  const read = () => viewer.traceSpan!(b.id, repository, capture.session_id, trace);
+  const requestTrace = vi.fn(() => Response.json(detail));
+  const base = s.calls.getMockImplementation()!;
+  s.calls.mockImplementation(async (url, opts) => {
+    if (url.startsWith(origin + '/v1/traces/')) {
+      expect(url).toBe(origin + '/v1/traces/' + trace + '?session_id=session%2Bqa');
+      expect(new Headers(opts.headers).get('authorization')).toBe('Bearer bb');
+      return requestTrace();
+    }
+    return base(url, opts);
+  });
+  expect(await read()).toBe(span);
+  const client = { ...server, span_kind: 'CLIENT', span_id: '1'.repeat(16) };
+  const two = { trace: { ...capture, span_count: 2 }, spans: [client, server] };
+  requestTrace.mockImplementationOnce(() => Response.json(two));
+  expect(await read()).toBe(span);
+  for (const bad of [
+    { ...detail, spans: [] },
+    { ...detail, spans: [client] },
+    { ...detail, spans: [{ ...server, session_id: 'other' }] },
+    { ...detail, spans: [{ ...server, trace_id: 'c'.repeat(32) }] },
+    { ...detail, trace: { ...detail.trace, session_id: 'other' } },
+    { ...detail, next_span_cursor: 'more' },
+    { ...two, spans: [server, { ...server, span_id: 'c'.repeat(16) }] },
+    { ...two, spans: [server, { ...client, span_id: server.span_id }] },
+  ]) {
+    requestTrace.mockImplementationOnce(() => Response.json(bad));
+    expect(await read()).toBeUndefined();
+  }
+  requestTrace.mockImplementationOnce(() => new Response(null, { status: 404 }));
+  expect(await read()).toBeUndefined();
+  requestTrace.mockImplementationOnce(() => {
+    s.identity.selected_workspace_id = randomUUID();
+    return Response.json(detail);
+  });
+  expect(await read()).toBeUndefined();
+  requestTrace.mockClear();
+  expect(await read()).toBeUndefined();
+  s.identity.selected_workspace_id = workspace;
+  s.role.role = 'viewer';
+  expect(await read()).toBeUndefined();
+  s.role.role = 'owner';
+  s.permissions.pull = false;
+  expect(await read()).toBeUndefined();
+  expect(requestTrace).not.toHaveBeenCalled();
+});
