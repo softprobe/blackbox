@@ -33,3 +33,7 @@ regression with `@twright full regression`, or a test proposal with
 A stopped or interrupted review requires an explicit new request before it can
 spend more. The publisher reconciles uncertain GitHub writes by reading back
 the App's check and comment. It never regenerates evidence to retry a write.
+
+The controller may submit a frozen Twright bundle to the isolated worker for
+regression verification. This operation requires a head revision and a verified
+worker lease. It is private to the controller and unavailable through MCP.

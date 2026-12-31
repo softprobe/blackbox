@@ -242,6 +242,15 @@ it('binds commands to one signed workflow, task and source digest before recordi
     output,
     id: work.id,
   });
+  const saved = { revision: 'head', runtime: 'node', start: 'npm start', port: 3000, bundle: 'reviewed' };
+  await expect(s.invoke('twright', { ...saved, revision: 'base' })).rejects.toThrow();
+  const replay = s.invoke('twright', saved);
+  const next = (await (await worker('next')).json()).work;
+  expect(next).toMatchObject({ method: 'twright', sha: head, input: saved });
+  await worker('snapshot', { id: next.id });
+  const observed = { version: '4'.repeat(64), items: [{ id: 'case-1' }] };
+  expect((await worker('result', { id: next.id, archive, output: observed })).status).toBe(200);
+  expect(await replay).toMatchObject({ method: 'twright', sha: head, runId: 52, output: observed });
   await s.close();
   expect(calls.filter((p) => p.endsWith('/dispatches'))).toHaveLength(1);
   expect(calls.filter((p) => p.endsWith('/cancel'))).toHaveLength(1);

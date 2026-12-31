@@ -73,7 +73,13 @@ const tools = {
     schema: z.strictObject({ ...service, path, actions: z.array(action).max(24) }),
   },
 };
+// Controller-only. Register only tools above with the remote MCP client.
+const savedTest = z.strictObject({ ...service, revision: z.literal('head'), bundle: z.string().min(1).max(300000) });
 const output = {
+  twright: z.strictObject({
+    items: z.array(z.record(z.string(), z.unknown())).min(1).max(128),
+    version: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
   command: z.strictObject({ exit: z.number().int(), text: z.string().max(32768) }),
   http: z.strictObject({
     responses: z
@@ -86,7 +92,7 @@ const output = {
 export type InvestigationObservation = {
   id: string;
   sha: string;
-  method: 'source' | 'command' | 'http' | 'browser';
+  method: 'source' | 'command' | 'http' | 'browser' | 'twright';
   input: Record<string, unknown>;
   output: Record<string, unknown>;
   runId?: number;
@@ -183,8 +189,10 @@ export class InvestigationBroker {
     };
     let calls = 0;
     const trustedCommand = tools.command.schema.extend({ command: z.string().min(1).max(49152) });
-    const invoke = async (name: keyof typeof tools, raw: unknown) => {
-      const input = (name === 'command' ? trustedCommand : tools[name].schema).parse(raw);
+    const invoke = async (name: keyof typeof tools | 'twright', raw: unknown) => {
+      const input = (name === 'twright' ? savedTest : name === 'command' ? trustedCommand : tools[name].schema).parse(
+        raw,
+      );
       const commit = scope[input.revision];
       const key = { id: randomUUID(), sha: commit, input };
       await authorize();
