@@ -117,6 +117,10 @@ export async function observeArex(
     [{ run: 1, url: '/watch/' + video }],
   );
   const run = data.cases[0]!.runs[0]!;
+  // dashboardData checked the session owner and every delivery against Java receipts.
+  // first.trace is a ZIP digest. Only the delivery trace IDs refer to backend requests.
+  const traces = new Set(first.deliveries.map((d) => d.traceId));
+  if (traces.size === 1) item.capture = { session: first.session, trace: first.deliveries[0]!.traceId };
   item.mediaPath = mediaPath;
   item.video = video;
   item.steps = run.steps;

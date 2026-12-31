@@ -21,6 +21,7 @@ export type StoredCase = FrozenCase & {
   steps?: { line: number; status: string }[];
   video?: string;
   mediaPath?: string;
+  capture?: { session: string; trace: string };
 };
 export type SuiteResult = { evidence: ReviewEvidence; maintenance: string; proposal?: string };
 type Snapshot = {
@@ -117,7 +118,7 @@ export class RegressionStore {
       selection: snapshot.scope.selection,
       maintenance: snapshot.result?.maintenance ?? 'Verifying regression tests.',
       proposal: snapshot.result?.proposal,
-      cases: snapshot.cases.map(({ mediaPath: _, files, steps, logs, video, run, ...row }) => ({
+      cases: snapshot.cases.map(({ mediaPath: _, capture: _capture, files, steps, logs, video, run, ...row }) => ({
         ...row,
         title: includeSource ? row.title : safe(row.title),
         reason: includeSource ? row.reason : safe(row.reason),
@@ -125,6 +126,9 @@ export class RegressionStore {
         ...(includeSource ? { files, steps, logs, video } : {}),
       })),
     };
+  }
+  capture(id: string, runId: string) {
+    return this.load(id)?.cases.find((c) => c.run?.id === runId)?.capture;
   }
   media(id: string, runId: string) {
     return this.load(id)?.cases.find((c) => c.run?.id === runId)?.mediaPath;
