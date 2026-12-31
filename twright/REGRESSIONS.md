@@ -32,3 +32,12 @@ timeout. Use relative imports or built-in modules in the driver. The observer
 receives the exact reviewed files. It cannot import replacements from the PR.
 A missing or stale approval, a custom verifier or an unsupported browser leaves
 the test blocked. Arex packages use the separately configured injection host.
+
+### Waiting for CI
+
+When an approved test matches a running Actions step on this head, Twright
+tracks that run, job, attempt and step. It completes other selected work,
+releases the investigation worker and refreshes one Actions inventory for
+all waiting cases. A confirmed result updates the existing Check. Twright
+does not dispatch the test while CI owns it. A missing or conflicting result
+or a wait that exceeds the review time limit leaves the case blocked.

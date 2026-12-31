@@ -9,6 +9,7 @@ type Summary = {
   locations: Record<string, Citation>;
   proposal?: string;
   previous?: string;
+  waiting?: boolean;
 };
 const id = z.number().int().positive();
 const segment = (s: string) => encodeURIComponent(s).replaceAll('(', '%28').replaceAll(')', '%29');
@@ -23,10 +24,11 @@ const conclusions = {
   neutral: 'No applicable checks',
 };
 
-export function describe({ assessment: a, origin, locations, previous, proposal }: Summary) {
+export function describe({ assessment: a, origin, locations, previous, proposal, waiting }: Summary) {
   const { repository, pr, head } = a.scope;
   const url = origin + '/qa/reviews/' + a.id;
-  const lines = ['**Twright · ' + conclusions[a.conclusion] + '** · `' + head.slice(0, 12) + '`', ''];
+  const title = waiting ? 'Waiting for CI' : conclusions[a.conclusion];
+  const lines = ['**Twright · ' + title + '** · `' + head.slice(0, 12) + '`', ''];
   for (const finding of a.findings.slice(0, 10)) {
     lines.push(
       '### [' + safe(finding.title) + '](' + url + '?finding=' + segment(finding.id) + ')',
@@ -82,7 +84,7 @@ export function describe({ assessment: a, origin, locations, previous, proposal 
   const marker = '<!-- twright-review:' + repository + '#' + pr + ' -->';
   const body = lines.join('\n');
   if (body.length > 58000) throw Error('Summary is too large');
-  return { url, marker, body: marker + '\n' + body, title: conclusions[a.conclusion] };
+  return { url, marker, body: marker + '\n' + body, title };
 }
 
 // Every retry reads back App-owned identifiers before considering a write.
@@ -149,8 +151,13 @@ export async function publish(
   };
   const check = await checks();
   const output = { title, summary: body };
-  if (!check || check.conclusion !== a.conclusion || check.status !== 'completed' || check.output?.summary !== body) {
-    const result = { status: 'completed', conclusion: a.conclusion, details_url: url, output };
+  const status = summary.waiting ? 'in_progress' : 'completed';
+  const matches = (value?: z.infer<typeof checkSchema>) =>
+    value?.status === status &&
+    (summary.waiting ? value.conclusion == null : value.conclusion === a.conclusion) &&
+    value.output?.summary === body;
+  if (!matches(check)) {
+    const result = { status, ...(!summary.waiting && { conclusion: a.conclusion }), details_url: url, output };
     try {
       if (check) await write('/check-runs/' + check.id, 'PATCH', result);
       else
@@ -165,13 +172,7 @@ export async function publish(
     }
   }
   const recorded = await checks();
-  if (
-    !recorded ||
-    recorded.status !== 'completed' ||
-    recorded.conclusion !== a.conclusion ||
-    recorded.output?.summary !== body
-  )
-    throw Error('Unconfirmed Check');
+  if (!recorded || !matches(recorded)) throw Error('Unconfirmed Check');
   const comment = await comments();
   if (comment?.body !== body) {
     try {

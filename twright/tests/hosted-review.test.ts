@@ -2,7 +2,9 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createRegressions } from '../src/hosted-regressions.js';
 import { createReviewRoutes } from '../src/hosted-review.js';
 import type { InvestigationObservation } from '../src/investigation.js';
 import { QaStore } from '../src/qa-store.js';
@@ -27,6 +29,8 @@ const open = {
   head: ref('feature', 'a'),
   base: ref('main', 'b'),
 };
+const workflow =
+  'jobs:\n  node:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v6\n      - name: Test\n        run: npm test\n';
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
@@ -61,6 +65,9 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
     ciReads: 0,
     count: 2,
     ci: false,
+    savedCI: false,
+    checkWrites: [] as string[],
+    releasedOnPoll: false,
     statusOnly: false,
     action: 'synchronize',
     eligible: true,
@@ -83,7 +90,9 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
       return controls.diff ? [{ filename: 'server.js', status: 'modified', patch: '+new' }] : [];
     if (path.startsWith('/actions/runs?')) {
       controls.ciReads++;
-      if (controls.ci)
+      if (controls.savedCI && controls.ciReads === 3)
+        controls.releasedOnPoll = controls.closed === 1 && controls.released === 1;
+      if (controls.ci || controls.savedCI)
         return {
           total_count: 1,
           workflow_runs: [
@@ -103,7 +112,11 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
         };
       return { total_count: 0, workflow_runs: [] };
     }
-    if (path.startsWith('/actions/runs/5/attempts/1/jobs?'))
+    if (path.startsWith('/actions/runs/5/attempts/1/jobs?')) {
+      const state =
+        controls.savedCI && controls.ciReads < 3
+          ? { status: 'in_progress', conclusion: null }
+          : { status: 'completed', conclusion: 'failure' };
       return {
         total_count: 1,
         jobs: [
@@ -114,18 +127,17 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
             head_sha: open.head.sha,
             name: 'node',
             labels: ['ubuntu-24.04'],
-            status: 'completed',
-            conclusion: 'failure',
+            ...state,
             steps: [
               { name: 'Run actions/checkout@v6', number: 2, status: 'completed', conclusion: 'success' },
-              { name: 'Test', number: 3, status: 'completed', conclusion: 'failure' },
+              { name: 'Test', number: 3, ...state },
             ],
           },
         ],
       };
+    }
     if (path.startsWith('/contents/.github/workflows/ci.yml?')) {
-      const data =
-        'jobs:\n  node:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v6\n      - name: Test\n        run: npm test\n';
+      const data = workflow;
       return {
         type: 'file',
         path: '.github/workflows/ci.yml',
@@ -136,6 +148,8 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
         content: Buffer.from(data).toString('base64'),
       };
     }
+    if (path.startsWith('/check-runs') && method !== 'GET')
+      controls.checkWrites.push(method + ' ' + (raw as { status: string }).status);
     if (path.startsWith('/check-runs/') && method === 'PATCH')
       return Object.assign(checks[Number(path.split('/').at(-1)) - 1]!, body);
     if (path.startsWith('/commits/')) return { check_runs: checks };
@@ -469,4 +483,76 @@ it('replays frozen tests without a second model run or permission to publish a t
   expect(controls.launches).toBe(1);
   expect(received).toEqual(['automatic', id]);
   expect(denied).toEqual([true, true]);
+});
+
+it('releases compute, follows a saved case to the final CI failure and updates one Check without dispatch', async () => {
+  const db = new DatabaseSync(':memory:');
+  cleanups.push(async () => {
+    db.close();
+  });
+  const blob = (data: string) =>
+    createHash('sha1')
+      .update('blob ' + Buffer.byteLength(data) + '\0' + data)
+      .digest('hex');
+  const workflowBlob = blob(workflow);
+  const inputs = createHash('sha256')
+    .update(JSON.stringify([workflowBlob, '.github/workflows/ci.yml', 'push', 'node', 'Test', 'npm test']))
+    .digest('hex');
+  const file = JSON.stringify({
+    title: 'Saved check',
+    rule: 'All records are returned',
+    method: 'http',
+    input: {},
+    check: { field: 'status', op: 'equals', value: 200 },
+    ci: { workflowBlob, job: 'node', step: 'Test', command: 'npm test', environment: 'ubuntu-24.04', inputs },
+  });
+  const sha = blob(file);
+  const suite = createRegressions(
+    {
+      store: { db },
+      config: {
+        origin: host,
+        credentials: '',
+        data: '.',
+        dispatchRepository: 'internal/review',
+        hosted: { blackboxOrigin: origin },
+      },
+    },
+    async () => ({
+      query: async (path) => {
+        if (path === '/git/trees/' + open.base.sha + '?recursive=1')
+          return {
+            truncated: false,
+            tree: [{ path: 'twright/regressions/items/check.json', type: 'blob', mode: '100644', sha }],
+          };
+        if (path === '/git/blobs/' + sha)
+          return { sha, encoding: 'base64', content: Buffer.from(file).toString('base64') };
+        throw Error('Unexpected request');
+      },
+    }),
+  );
+  const invoke = vi.fn(async (): Promise<never> => {
+    throw Error('Unexpected dispatch');
+  });
+  const { send, idle, controls, checks, latest, comments } = await setup((ctx) =>
+    suite.run({ ...ctx, selectedCases: ['items'], invoke }),
+  );
+  controls.savedCI = true;
+  controls.count = 3;
+  await send();
+  await idle();
+  expect(controls.releasedOnPoll).toBe(true);
+  expect(controls.released).toBe(1);
+  expect(controls.ciReads).toBe(3);
+  expect(invoke).not.toHaveBeenCalled();
+  const result = latest();
+  expect(result.observations.filter((o) => o.method === 'ci')).toMatchObject([
+    { verdict: 'failed', run: { caseId: 'items' } },
+  ]);
+  expect(result.questions.some((q) => q.gap)).toBe(false);
+  expect(suite.store.view(result.id, true)?.cases[0]?.status).toBe('failed');
+  expect(checks).toMatchObject([{ status: 'completed', conclusion: 'failure' }]);
+  expect(controls.checkWrites).toEqual(['POST in_progress', 'PATCH completed']);
+  expect(comments).toHaveLength(1);
+  expect(comments[0]?.body).toContain('/actions/runs/5/job/8#step:3:1');
 });

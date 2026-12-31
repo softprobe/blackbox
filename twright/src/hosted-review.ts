@@ -42,6 +42,7 @@ type Regressions = (ctx: {
   replayOf?: string;
   previousId?: string;
   refreshCI?: () => Promise<ActionsJob[]>;
+  waitForCI?: (pending: ReviewEvidence, reconcile: (jobs: ActionsJob[]) => boolean) => Promise<void>;
   invoke: Session['invoke'];
 }) => Promise<{ evidence: ReviewEvidence; maintenance: string; proposal?: string }>;
 type Services = {
@@ -335,14 +336,14 @@ export async function createReviewRoutes(services: Services, io = providers(serv
       await current();
       signal.throwIfAborted();
     }
-    async function post() {
+    async function post(waiting = false) {
       job.state = 'publishing';
       save(job);
       await current();
       const writer = await io.github(s.repository, true);
       if (writer.app.slug !== config.hosted.slug) throw Error('Wrong publisher');
       const links = await publish(
-        { assessment: a, origin, locations: job.locations, proposal: job.proposal, previous: job.previous },
+        { assessment: a, origin, locations: job.locations, proposal: job.proposal, previous: job.previous, waiting },
         writer,
         async () => {
           await current();
@@ -401,6 +402,12 @@ export async function createReviewRoutes(services: Services, io = providers(serv
         },
       });
     let session = startSession();
+    async function release() {
+      if (!job.debit || job.debit.end !== undefined) return;
+      await session.close();
+      job.debit.end = Date.now();
+      save(job);
+    }
     async function investigate(files: Awaited<ReturnType<typeof changes>>) {
       job.ci = await ci().catch(() => []);
       save(job);
@@ -540,6 +547,7 @@ export async function createReviewRoutes(services: Services, io = providers(serv
         if (a.findings.length) await post();
         job.state = 'investigating';
         save(job);
+        const beforeSuite = a;
         const suite = await services.regressions!({
           assessment: a,
           request: job.request,
@@ -565,6 +573,28 @@ export async function createReviewRoutes(services: Services, io = providers(serv
             save(job);
             return job.ci;
           },
+          waitForCI: async (pending, reconcile) => {
+            await release();
+            await authorize();
+            a = assessments.save(a.id, a.version, append(beforeSuite, pending));
+            if (!beforeSuite.findings.length) {
+              await post(!a.findings.length);
+              job.state = 'investigating';
+              save(job);
+            }
+            // One refresh per round for all outstanding tests. Leave enough
+            // time to report an incomplete result when the review expires.
+            while (Date.now() + 10000 < deadline) {
+              await authorize();
+              const fresh = await ci().catch(() => undefined);
+              await authorize();
+              if (!fresh) break;
+              job.ci = fresh;
+              save(job);
+              if (!reconcile(fresh) || Date.now() + 10000 >= deadline) break;
+              await wait(10000, undefined, { signal });
+            }
+          },
           invoke: session.invoke,
           authorizeWrite: async () => {
             await authorize();
@@ -573,7 +603,7 @@ export async function createReviewRoutes(services: Services, io = providers(serv
           },
         });
         await authorize();
-        a = assessments.save(a.id, a.version, append(a, suite.evidence));
+        a = assessments.save(a.id, a.version, append(beforeSuite, suite.evidence));
         job.proposal = proposalLink(s.repository, suite.proposal);
         job.maintenance = safe(suite.maintenance);
         save(job);
@@ -591,9 +621,7 @@ export async function createReviewRoutes(services: Services, io = providers(serv
         ),
       );
     } finally {
-      await session.close();
-      job.debit.end = Date.now();
-      save(job);
+      await release();
     }
     if (!job.replayOf) {
       const gaps = empty();
