@@ -9,3 +9,27 @@ Source inspection uses read-only GitHub trees and blobs. A runtime question star
 Construct one InvestigationBroker per hosted service and run recover before accepting jobs. Route requests under /api/investigations/ to its handle method. For each authorized assessment, open a fresh session with its cancellation signal. Pass the session's server to CursorCloud.workspace. Persist the observations with that assessment and close both the session and agent in finally blocks. Revoke work on permission changes, cancellation and supersession. A missing worker, unsupported runtime or failed setup leaves an unanswered question.
 
 The investigation controller and trusted workflow must agree on the HTTPS origin and dispatcher repository. Keep existing Travel OTA injection jobs on their specialized worker. The general worker has no injection, publishing or production access.
+
+## Review a pull request
+
+The hosted reviewer accepts signed pull request events for connected repositories.
+Open a ready pull request from the same repository. No custom workflow or prompt
+is required. The GitHub App needs read access to Actions and contents, access to
+pull request comments, and permission to publish Checks. Subscribe to pull
+request and issue comment events. The App posts one summary per pull request.
+The linked private report retains earlier observations when a new push arrives.
+
+The agent identifies risks, reads the existing CI jobs and chooses an investigation.
+A judgment about the running application requires an authenticated observation.
+Twright evaluates concrete assertions against a recorded HTTP response, browser
+state or reviewed CI command. Shell output helps discovery. An unavailable tool
+or missing observation leaves an explicit gap. A fix must answer the original
+question again at the new revision. A matching passing base provides evidence
+that the change introduced a failure.
+
+A maintainer can request a closer look with `@twright check …`, a full
+regression with `@twright full regression`, or a test proposal with
+`@twright propose tests`. Changing a requirement never authorizes a write.
+A stopped or interrupted review requires an explicit new request before it can
+spend more. The publisher reconciles uncertain GitHub writes by reading back
+the App's check and comment. It never regenerates evidence to retry a write.
