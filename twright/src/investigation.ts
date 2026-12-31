@@ -182,9 +182,9 @@ export class InvestigationBroker {
       scope.signal.throwIfAborted();
     };
     let calls = 0;
+    const trustedCommand = tools.command.schema.extend({ command: z.string().min(1).max(49152) });
     const invoke = async (name: keyof typeof tools, raw: unknown) => {
-      if (++calls > 80) throw Error('Tool budget exhausted');
-      const input = tools[name].schema.parse(raw);
+      const input = (name === 'command' ? trustedCommand : tools[name].schema).parse(raw);
       const commit = scope[input.revision];
       const key = { id: randomUUID(), sha: commit, input };
       await authorize();
@@ -205,6 +205,7 @@ export class InvestigationBroker {
     };
     const call = async (name: keyof typeof tools, raw: unknown) => {
       try {
+        if (++calls > 80) throw Error('Tool budget exhausted');
         const observation = await invoke(name, raw);
         return { content: [{ type: 'text' as const, text: JSON.stringify(observation) }] };
       } catch {
