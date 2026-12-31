@@ -63,8 +63,6 @@ export function runnerError(e: unknown) {
     return 'Cursor could not complete the plan. Check the cloud account and retry with a more specific goal.';
   if (message.includes('Adapter failed'))
     return 'The sandbox could not complete the attempt. Check its private adapter log.';
-  if (message.includes('Could not reproduce'))
-    return 'The second attempt did not reproduce the failure. No defect was reported.';
   if (message.includes('upload failed'))
     return 'The investigation finished but publication failed. The evidence remains on the runner.';
   return 'The runner could not verify this investigation. Inspect the private runner log.';

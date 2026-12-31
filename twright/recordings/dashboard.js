@@ -264,13 +264,12 @@ function render() {
     );
   const verdict = r.base ? (r.matched ? 'Base passed' : 'Base failed') :
     c.comparison === 'matched' ? 'New regression' : c.comparison === 'mismatch' ? 'Pre-existing failure' :
-    c.failed ? 'Failure reproduced' : 'Passed';
+    c.failed ? 'Failed' : 'Passed';
   const status = el('span', verdict, 'badge ' + (r.matched ? 'passed' : 'failed'));
   $('meta').replaceChildren(
     status,
     el('span', r.driver[0].toUpperCase() + r.driver.slice(1)),
     label('clock', (r.elapsed / 1000).toFixed(1) + ' s'),
-    el('span', c.runs.length + (c.runs.length === 1 ? ' attempt' : ' attempts')),
   );
   if (c.origin) $('meta').append(el('span', c.origin === 'Cursor' ? 'New · Cursor' : 'Saved regression'));
   $('actions').replaceChildren();
@@ -315,7 +314,7 @@ function render() {
   });
   const select = $('attempts');
   select.replaceChildren();
-  c.runs.forEach((item, i) => select.append(new Option(item.base ? 'PR base · ' + item.base.slice(0, 8) : i ? 'Reproduction' : 'First attempt', i)));
+  c.runs.forEach((item, i) => select.append(new Option(item.base ? 'PR base · ' + item.base.slice(0, 8) : i ? 'Archived run' : 'Tested revision', i)));
   select.value = attempt;
   select.hidden = c.runs.length < 2;
   select.onchange = () => {
@@ -387,7 +386,7 @@ function overview(panel) {
     if (split > 0) box.append(el('code', message.slice(split + 1).replace('[origin]', '')));
     if (r.exception && r.outcome === 'passed')
       box.append(
-        el('p', 'The expected text appeared. The uncaught exception still failed this attempt.', 'explanation'),
+        el('p', 'The expected text appeared. The uncaught exception still failed this test.', 'explanation'),
       );
     left.append(box);
   }

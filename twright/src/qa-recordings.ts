@@ -5,7 +5,7 @@ type Code = { driver: string; injection: string };
 export type Recording = {
   title: string;
   status: string;
-  repeat?: boolean;
+  base?: boolean;
   poster?: boolean;
   run?: number;
   code?: Code;
@@ -21,7 +21,7 @@ export async function saveRecording(
   rows: Recording[],
   title: string,
   status: string,
-  repeat = false,
+  base = false,
   run = rows.length + 1,
   code?: Code,
 ) {
@@ -40,15 +40,15 @@ export async function saveRecording(
     (s) => s.isFile(),
     () => false,
   );
-  rows.push({ title, status, repeat, poster, run, code });
+  rows.push({ title, status, base, poster, run, code });
   const cards = rows.map((row, i) => {
     const dir = 'run-' + (row.run ?? i + 1);
     const previous = rows[i - 1];
-    const label = row.repeat
-      ? 'Reproduction'
+    const label = row.base
+      ? 'PR base'
       : previous?.status === 'repair' && previous.title === row.title
         ? 'Repaired driver'
-        : 'First attempt';
+        : 'Test run';
     return `<article>
 <header><span>Run ${String(row.run ?? i + 1).padStart(2, '0')} · ${label}</span><strong>${escape(row.status)}</strong></header>
 <h2>${escape(row.title)}</h2>

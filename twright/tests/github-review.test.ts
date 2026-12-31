@@ -247,10 +247,19 @@ it.each([
   expect(vi.mocked(connect).mock.calls.every((c) => c[2].contents === 'read')).toBe(true);
   expect(state.pr).toBe(0);
 });
-it('rejects one-off failures and external links, supports separate decisions per test', () => {
+it('accepts verified failures on the head and rejects invalid archived evidence and external links', () => {
+  const failed = { ...first, verdict: 'mismatch', facts: { ...first.facts, modal: 'Missing receipt' } };
+  const single = readReport({ ...report, entries: [{ probe, first: failed }] }, repository);
+  expect(summary(single, [])).toContain('**Failed**');
   expect(() =>
-    readReport({ ...report, entries: [{ probe, first: { ...first, verdict: 'mismatch' } }] }, repository),
-  ).toThrow();
+    readReport(
+      { ...report, base, entries: [{ probe, first: failed, baseline: { ...first, build: base } }] },
+      repository,
+    ),
+  ).toThrow('base comparison');
+  expect(() => readReport({ ...report, entries: [{ probe, first: failed, repeat: failed }] }, repository)).toThrow(
+    'Unverified',
+  );
   expect(() => readReport({ ...report, check: 'https://other.org/runs/902' }, repository)).toThrow();
   const body = summary(readReport({ ...report, entries: [...report.entries, ...report.entries] }, repository), []);
   expect(selected(body, body.replace('[ ]', '[x]'), 2)).toEqual([0]);
@@ -376,4 +385,38 @@ it.each([
   const replay = await planSuite(existing, 'saved', 'Replay', [], {}, ask);
   expect(ask).not.toHaveBeenCalled();
   expect(replay.reuse.map((item) => item.probe)).toEqual([probe, other]);
+});
+
+it('publishes a saved failure without a generated test, baseline, or repository write token', async () => {
+  const state = github();
+  const failed = { ...first, verdict: 'mismatch', facts: { ...first.facts, modal: 'Missing receipt' } };
+  const result = await automaticReview(
+    'app',
+    repository,
+    { ...report, base, origins: ['twright/regressions/' + '1'.repeat(16)], entries: [{ probe, first: failed }] },
+    'https://qa.example/runs/' + 'b'.repeat(32),
+    new AbortController().signal,
+  );
+  expect(result.comment).toBe(19);
+  expect(result.testPR).toBeUndefined();
+  expect(state.pr).toBe(0);
+  expect(state.body).toContain('**Failed**');
+  expect(state.body).not.toMatch(/Add as regression|Compared with base|New regression/);
+  expect(vi.mocked(connect).mock.calls.every((c) => c[2].contents === 'read')).toBe(true);
+});
+
+it('can publish one authorized test and report the head failure without attributing it to a specific change', async () => {
+  const state = github();
+  const failed = { ...first, verdict: 'mismatch', facts: { ...first.facts, modal: 'No receipt' } };
+  const result = await automaticReview(
+    'app',
+    repository,
+    { ...report, base, origins: ['Cursor'], entries: [{ probe, first: failed }] },
+    'https://qa.example/runs/' + 'b'.repeat(32),
+    new AbortController().signal,
+  );
+  expect(result).toEqual({ comment: 19, testPR: 23 });
+  expect(state.tree).toHaveLength(4);
+  expect(state.body).toContain('**Failed**');
+  expect(state.body).not.toMatch(/New regression|Pre-existing failure|Compared with base/);
 });
