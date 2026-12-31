@@ -109,7 +109,6 @@ async function runs(request, env, id, auth, hash) {
       !/^[a-f0-9]{40}$/.test(run.head) ||
       !Array.isArray(run.cases) ||
       !run.cases.length ||
-      run.cases.length > 4 ||
       !Number.isSafeInteger(run.started)
     )
       return reply(400);

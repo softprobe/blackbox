@@ -8,7 +8,7 @@ import { connect } from './github-app.js';
 import { hostVideos } from './qa-hosting.js';
 import { type Recording, saveRecording } from './qa-recordings.js';
 import { loadCase } from './qa-regression.js';
-import { discoverSuite, type Live, type Planned, planSuite } from './qa-suite.js';
+import { discoverSuite, type Execution, type Live, type Planned, planSuite } from './qa-suite.js';
 import { ask } from './suite-authors.js';
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -65,6 +65,7 @@ const decision = z.union([
   z.strictObject({ finish: z.string().trim().min(1).max(4000) }),
   z.strictObject({ read: z.array(path).min(1).max(4) }),
 ]);
+
 export function validateProbe(value: unknown) {
   const test = proposal.parse(value);
   const match = /^---\nname: (.+)\n---\n+## Steps\n+([\s\S]+?)\n+## Expected Outcome\n+- (.+)$/.exec(test.markdown);
@@ -215,7 +216,14 @@ async function sources(query: Query, p: Profile, head: string, pr?: Pull) {
   return { files, diff, read, target };
 }
 
-async function execute(config: Profile, cwd: string, output: string, head: string, test: Probe, live?: Live) {
+export async function execute(
+  config: Profile,
+  cwd: string,
+  output: string,
+  head: string,
+  test: Probe,
+  live?: Execution,
+) {
   await mkdir(output, { mode: 0o700 });
   const env = Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'LANG', 'USER'].map((k) => [k, process.env[k]]));
   let sequence = 0,
@@ -734,6 +742,11 @@ export async function runQA(args: string[], live?: Live) {
         origins = suite.map((e) => e.source);
       } else entries.push(...(await explore(config, goal, context, run, author)));
 
+      if (!entries.length) {
+        await live?.cloud?.workspace.close();
+        await finish('neutral', { title: 'No applicable test cases', summary: 'No test ran. No coverage claimed.' });
+        return;
+      }
       const failed = entries.filter((e) => e.first.verdict === 'mismatch');
       let reason: Diagnosis | undefined;
       if (failed.length && !v.case && live?.strategy !== 'saved') {

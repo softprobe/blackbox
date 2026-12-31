@@ -27,8 +27,7 @@ const schema = info.extend({
     .array(
       z.object({ probe: source, first: observation, repeat: observation.optional(), baseline: observation.optional() }),
     )
-    .min(1)
-    .max(4),
+    .min(1),
 });
 const result = z.object({
   results: z

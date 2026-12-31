@@ -56,8 +56,7 @@ export function readReport(raw: unknown, repo: string) {
             baseline: observation.optional(),
           }),
         )
-        .min(1)
-        .max(4),
+        .min(1),
     })
     .parse(raw);
   const entries = parsed.entries.map(({ probe, first, repeat, baseline }) => {
