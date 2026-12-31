@@ -33,6 +33,10 @@ const result = z.strictObject({
   question: text,
   revision: sha,
   actual: text,
+  comparison: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
   verdict: z.enum(['passed', 'failed']),
   evidence: text,
 });
@@ -131,7 +135,13 @@ export function attribution(review: Assessment, id: string) {
   );
   if (!matches.length) return 'unknown';
   if (matches.every((o) => o.verdict === 'passed')) return 'new_regression';
-  return matches.every((o) => o.verdict === 'failed' && o.actual === head.actual) ? 'pre_existing' : 'unknown';
+  return matches.every(
+    (o) =>
+      o.verdict === 'failed' &&
+      (head.comparison ? o.comparison === head.comparison : !o.comparison && o.actual === head.actual),
+  )
+    ? 'pre_existing'
+    : 'unknown';
 }
 
 export class AssessmentStore {
