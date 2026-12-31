@@ -16,6 +16,7 @@ const text = z.string().trim().min(1).max(350);
 const check = z.strictObject({
   field: z.enum(['text', 'url', 'focus', 'status', 'body']),
   response: z.number().int().min(0).max(7).optional(),
+  context: text.optional(),
   path: z
     .array(z.union([z.string().min(1), z.number().int().nonnegative()]))
     .max(12)

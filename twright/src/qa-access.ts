@@ -191,6 +191,21 @@ export class HostedAccess {
     if (install.id !== binding.installation || this.binding(binding.repository)?.id !== binding.id)
       throw Error('Repository is disconnected.');
   }
+  async authorizeCommand(binding: Binding, githubId: number, permission: 'spend' | 'publish') {
+    const linked = this.db.prepare('SELECT subject FROM qa_accounts WHERE github=?').get(githubId);
+    if (!linked) return false;
+    for (const [key, session] of this.sessions) {
+      if (session.github.id !== githubId || session.blackbox?.id !== linked.subject || session.expires <= Date.now())
+        continue;
+      if (
+        (await this.viewer(session).authorize(binding.id, binding.repository, permission)) &&
+        this.sessions.get(key) === session &&
+        session.expires > Date.now()
+      )
+        return true;
+    }
+    return false;
+  }
   private async workspaces(token: string) {
     return memberships.parse(await json(this.origin + '/api/workspaces', token));
   }

@@ -49,7 +49,16 @@ const observation = z.discriminatedUnion('method', [
     assertion: text,
     executor: text,
     actions: z.array(text).min(1),
-    run: z.strictObject({ id: text, caseId: text, version: text, step: positive.optional() }).optional(),
+    run: z
+      .strictObject({
+        id: text,
+        caseId: text,
+        version: text,
+        step: positive.optional(),
+        assessmentId: text.optional(),
+        supports: text.optional(),
+      })
+      .optional(),
   }),
 ]);
 const finding = z.strictObject({

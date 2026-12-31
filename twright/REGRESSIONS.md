@@ -32,3 +32,21 @@ timeout. Use relative imports or built-in modules in the driver. The observer
 receives the exact reviewed files. It cannot import replacements from the PR.
 A missing or stale approval, a custom verifier or an unsupported browser leaves
 the test blocked. Arex packages use the separately configured injection host.
+
+### Waiting for CI
+
+When an approved test matches a running Actions step on this head, Twright
+tracks that run, job, attempt and step. It completes other selected work,
+releases the investigation worker and refreshes one Actions inventory for
+all waiting cases. A confirmed result updates the existing Check. Twright
+does not dispatch the test while CI owns it. A missing or conflicting result
+or a wait that exceeds the review time limit leaves the case blocked.
+
+### Linking a finding to a saved test
+
+A failed verification and its saved regression share one report only when the
+proposal cites that exact verification, the saved version ran on the same
+build, and the inputs, assertion, environment and observed mismatch agree.
+The report links to that run. Similar titles alone carry no weight. A
+follow-up on the same PR revision keeps the original run identity. Watch
+checks access and review scope again before it opens that snapshot.

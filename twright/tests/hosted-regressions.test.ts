@@ -440,3 +440,60 @@ it('leaves empty native suites and forged source results blocked', async () => {
   expect(assess(scope, result.evidence)).toBe('action_required');
   expect(suite.store.view(ctx.assessment.id, true)?.cases[0]?.status).toBe('blocked');
 });
+
+it('shares the CI refresh across cases, follows exact job identities and blocks a replacement attempt', async () => {
+  const inventory: Record<string, string> = {};
+  const jobs: ActionsJob[] = [];
+  for (let n = 0; n < 25; n++) {
+    const ci = {
+      job: 'tests',
+      step: 'Check ' + n,
+      workflowBlob: base,
+      command: 'test ' + n,
+      environment: 'linux',
+      inputs: 'fixture',
+    };
+    Object.assign(inventory, files('id' + n, { ci }));
+    jobs.push({
+      repository,
+      head,
+      job: n + 1,
+      run: 1,
+      event: 'push',
+      attempt: 1,
+      name: ci.job,
+      workflow: 'test.yml',
+      checkout: 'head',
+      url: 'https://github.com/' + repository + '/actions/runs/1/job/' + (n + 1),
+      workflowBlob: base,
+      environment: 'linux',
+      status: 'in_progress',
+      conclusion: null,
+      steps: [
+        { name: ci.step, number: 3, command: ci.command, inputs: ci.inputs, status: 'in_progress', conclusion: null },
+      ],
+    });
+  }
+  const { ctx, suite, invoke } = fixture(inventory);
+  const refresh = vi.fn(async () => jobs);
+  ctx.request = 'full';
+  ctx.refreshCI = refresh;
+  ctx.waitForCI = async (pending, update) => {
+    expect(pending.questions.every((q) => q.gap)).toBe(true);
+    expect(update(jobs)).toBe(true);
+    const finished = structuredClone(jobs);
+    finished[0]!.attempt++;
+    for (const job of finished) {
+      const result = { status: 'completed', conclusion: 'success' };
+      Object.assign(job, result);
+      Object.assign(job.steps[0]!, result);
+    }
+    expect(update(finished)).toBe(true);
+  };
+  const result = await suite.run(ctx);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(result.evidence.observations).toHaveLength(24);
+  expect(result.evidence.questions.filter((q) => q.gap)).toHaveLength(1);
+  expect(suite.store.view(ctx.assessment.id, true)?.cases[0]?.status).toBe('blocked');
+});

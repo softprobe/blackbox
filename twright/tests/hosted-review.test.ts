@@ -2,10 +2,13 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createRegressions } from '../src/hosted-regressions.js';
 import { createReviewRoutes } from '../src/hosted-review.js';
 import type { InvestigationObservation } from '../src/investigation.js';
 import { QaStore } from '../src/qa-store.js';
+import { createReviewPages } from '../src/review-pages.js';
 import { describe } from '../src/review-publication.js';
 
 const repository = 'team/service';
@@ -27,6 +30,8 @@ const open = {
   head: ref('feature', 'a'),
   base: ref('main', 'b'),
 };
+const workflow =
+  'jobs:\n  node:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v6\n      - name: Test\n        run: npm test\n';
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
@@ -61,6 +66,10 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
     ciReads: 0,
     count: 2,
     ci: false,
+    savedCI: false,
+    saveCase: false,
+    checkWrites: [] as string[],
+    releasedOnPoll: false,
     statusOnly: false,
     action: 'synchronize',
     eligible: true,
@@ -73,6 +82,11 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
     drop: false,
     unreachable: false,
     command: '@twright check iOS Safari',
+    commentTime: '',
+    commentUser: 27,
+    sender: 27,
+    edited: false,
+    commandPublish: true,
   };
   const checks: Record<string, unknown>[] = [];
   const comments: { id: number; user: { type: string; login: string }; body: string; html_url: string }[] = [];
@@ -83,7 +97,9 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
       return controls.diff ? [{ filename: 'server.js', status: 'modified', patch: '+new' }] : [];
     if (path.startsWith('/actions/runs?')) {
       controls.ciReads++;
-      if (controls.ci)
+      if (controls.savedCI && controls.ciReads === 3)
+        controls.releasedOnPoll = controls.closed === 1 && controls.released === 1;
+      if (controls.ci || controls.savedCI)
         return {
           total_count: 1,
           workflow_runs: [
@@ -103,7 +119,11 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
         };
       return { total_count: 0, workflow_runs: [] };
     }
-    if (path.startsWith('/actions/runs/5/attempts/1/jobs?'))
+    if (path.startsWith('/actions/runs/5/attempts/1/jobs?')) {
+      const state =
+        controls.savedCI && controls.ciReads < 3
+          ? { status: 'in_progress', conclusion: null }
+          : { status: 'completed', conclusion: 'failure' };
       return {
         total_count: 1,
         jobs: [
@@ -114,18 +134,17 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
             head_sha: open.head.sha,
             name: 'node',
             labels: ['ubuntu-24.04'],
-            status: 'completed',
-            conclusion: 'failure',
+            ...state,
             steps: [
               { name: 'Run actions/checkout@v6', number: 2, status: 'completed', conclusion: 'success' },
-              { name: 'Test', number: 3, status: 'completed', conclusion: 'failure' },
+              { name: 'Test', number: 3, ...state },
             ],
           },
         ],
       };
+    }
     if (path.startsWith('/contents/.github/workflows/ci.yml?')) {
-      const data =
-        'jobs:\n  node:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v6\n      - name: Test\n        run: npm test\n';
+      const data = workflow;
       return {
         type: 'file',
         path: '.github/workflows/ci.yml',
@@ -136,6 +155,8 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
         content: Buffer.from(data).toString('base64'),
       };
     }
+    if (path.startsWith('/check-runs') && method !== 'GET')
+      controls.checkWrites.push(method + ' ' + (raw as { status: string }).status);
     if (path.startsWith('/check-runs/') && method === 'PATCH')
       return Object.assign(checks[Number(path.split('/').at(-1)) - 1]!, body);
     if (path.startsWith('/commits/')) return { check_runs: checks };
@@ -167,10 +188,12 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
       comments[0]!.body = body.body;
       return comments[0];
     }
-    if (path === '/collaborators/owner/permission') return { user: { login: 'owner' }, permission: 'admin' };
     if (path === '/issues/comments/42')
       return {
-        user: { login: 'owner' },
+        id: 42,
+        user: { login: 'owner', type: 'User', id: controls.commentUser },
+        created_at: controls.commentTime,
+        updated_at: controls.edited ? '2020-01-01T00:00:00Z' : controls.commentTime,
         issue_url: 'https://api.github.com/repos/team/service/issues/7',
         body: controls.command,
       };
@@ -206,6 +229,7 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
                 impact: 'The total is incorrect.',
                 next: 'Include all items.',
                 severity: 'high',
+                ...(controls.saveCase && { save: { framework: 'twright', id: 'same', reason: 'Protect the count' } }),
                 check: controls.statusOnly
                   ? { evidence: 'receipt-' + controls.launches, field: 'status', op: 'equals', value: 200 }
                   : {
@@ -257,6 +281,8 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
         regressions,
         access: {
           binding: () => (controls.eligible ? binding : undefined),
+          authorizeCommand: async (_binding, id, permission) =>
+            id === 27 && (permission !== 'publish' || controls.commandPublish),
           assertActive: async () => {
             if (controls.deny) throw Error('Revoked');
           },
@@ -271,6 +297,7 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
     rmSync(root, { recursive: true, force: true });
   });
   const send = (pr = controls.pull, id = randomUUID(), key = config.webhookSecret, isReply = false) => {
+    if (isReply && !controls.commentTime) controls.commentTime = new Date().toISOString();
     const body = JSON.stringify({
       action: isReply ? 'created' : controls.action,
       repository: open.head.repo,
@@ -278,7 +305,13 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
       ...(isReply
         ? {
             issue: { number: 7, pull_request: {} },
-            comment: { id: 42, body: controls.command, user: { login: 'owner', type: 'User' } },
+            sender: { id: controls.sender },
+            comment: {
+              id: 42,
+              body: controls.command,
+              created_at: controls.commentTime,
+              user: { id: 27, login: 'owner', type: 'User' },
+            },
           }
         : { pull_request: pr }),
     });
@@ -299,6 +332,8 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
     useBudget: () =>
       store.db.prepare("UPDATE qa_reviews SET data=json_set(data,'$.debit.start',1,'$.debit.end',300001)").run(),
     controls,
+    assessments: store.assessments,
+    viewer,
     checks,
     comments,
     send,
@@ -447,6 +482,56 @@ it('retains retest obligations across missing observations and a different passi
   expect(latest().conclusion).toBe('action_required');
   expect(latest().questions.some((q) => q.gap?.reason.startsWith('Retest needed'))).toBe(true);
 });
+it('rejects a delayed command for a previous review, including a retarget using the same commits', async () => {
+  const { send, idle, controls, latest, checks } = await setup();
+  await send();
+  await idle();
+  controls.commentTime = new Date(latest().created).toISOString();
+  controls.command = '@twright full regression';
+  controls.pull.head = ref('feature', 'f');
+  await send();
+  await idle();
+  const reviewed = latest();
+  expect((await send(undefined, undefined, undefined, true)).status).toBe(403);
+  controls.commentTime = new Date().toISOString();
+  controls.pull.base.ref = 'release';
+  expect((await send(undefined, undefined, undefined, true)).status).toBe(403);
+  await idle();
+  expect(latest().id).toBe(reviewed.id);
+  expect(checks).toHaveLength(2);
+});
+it('rejects a different numeric comment author even with the same login and rechecks before a test PR write', async () => {
+  let writes = 0;
+  const { send, idle, controls, latest, checks } = await setup(async (ctx) => {
+    if (ctx.request === 'propose') {
+      controls.commandPublish = false;
+      await ctx.authorizeWrite();
+      writes++;
+    }
+    return { evidence: { questions: [], findings: [], observations: [] }, maintenance: 'No new tests.' };
+  });
+  controls.count = 3;
+  await send();
+  await idle();
+  const target = latest().id;
+  controls.command = '@twright propose tests';
+  controls.commentUser = 12;
+  expect((await send(undefined, undefined, undefined, true)).status).toBe(403);
+  expect(latest().id).toBe(target);
+  controls.commentUser = 27;
+  controls.sender = 12;
+  expect((await send(undefined, undefined, undefined, true)).status).toBe(403);
+  controls.sender = 27;
+  controls.edited = true;
+  expect((await send(undefined, undefined, undefined, true)).status).toBe(403);
+  expect(latest().id).toBe(target);
+  controls.edited = false;
+  expect((await send(undefined, undefined, undefined, true)).status).toBe(202);
+  await idle();
+  expect(controls.commandPublish).toBe(false);
+  expect(writes).toBe(0);
+  expect(checks).toHaveLength(1);
+});
 it('replays frozen tests without a second model run or permission to publish a test PR', async () => {
   const received: string[] = [];
   const denied: boolean[] = [];
@@ -469,4 +554,165 @@ it('replays frozen tests without a second model run or permission to publish a t
   expect(controls.launches).toBe(1);
   expect(received).toEqual(['automatic', id]);
   expect(denied).toEqual([true, true]);
+});
+
+it('releases compute, follows a saved case to the final CI failure and updates one Check without dispatch', async () => {
+  const db = new DatabaseSync(':memory:');
+  cleanups.push(async () => {
+    db.close();
+  });
+  const blob = (data: string) =>
+    createHash('sha1')
+      .update('blob ' + Buffer.byteLength(data) + '\0' + data)
+      .digest('hex');
+  const workflowBlob = blob(workflow);
+  const inputs = createHash('sha256')
+    .update(JSON.stringify([workflowBlob, '.github/workflows/ci.yml', 'push', 'node', 'Test', 'npm test']))
+    .digest('hex');
+  const file = JSON.stringify({
+    title: 'Saved check',
+    rule: 'All records are returned',
+    method: 'http',
+    input: {},
+    check: { field: 'status', op: 'equals', value: 200 },
+    ci: { workflowBlob, job: 'node', step: 'Test', command: 'npm test', environment: 'ubuntu-24.04', inputs },
+  });
+  const sha = blob(file);
+  const suite = createRegressions(
+    {
+      store: { db },
+      config: {
+        origin: host,
+        credentials: '',
+        data: '.',
+        dispatchRepository: 'internal/review',
+        hosted: { blackboxOrigin: origin },
+      },
+    },
+    async () => ({
+      query: async (path) => {
+        if (path === '/git/trees/' + open.base.sha + '?recursive=1')
+          return {
+            truncated: false,
+            tree: [{ path: 'twright/regressions/items/check.json', type: 'blob', mode: '100644', sha }],
+          };
+        if (path === '/git/blobs/' + sha)
+          return { sha, encoding: 'base64', content: Buffer.from(file).toString('base64') };
+        throw Error('Unexpected request');
+      },
+    }),
+  );
+  const invoke = vi.fn(async (): Promise<never> => {
+    throw Error('Unexpected dispatch');
+  });
+  const { send, idle, controls, checks, latest, comments } = await setup((ctx) =>
+    suite.run({ ...ctx, selectedCases: ['items'], invoke }),
+  );
+  controls.savedCI = true;
+  controls.count = 3;
+  await send();
+  await idle();
+  expect(controls.releasedOnPoll).toBe(true);
+  expect(controls.released).toBe(1);
+  expect(controls.ciReads).toBe(3);
+  expect(invoke).not.toHaveBeenCalled();
+  const result = latest();
+  expect(result.observations.filter((o) => o.method === 'ci')).toMatchObject([
+    { verdict: 'failed', run: { caseId: 'items' } },
+  ]);
+  expect(result.questions.some((q) => q.gap)).toBe(false);
+  expect(suite.store.view(result.id, true)?.cases[0]?.status).toBe('failed');
+  expect(checks).toMatchObject([{ status: 'completed', conclusion: 'failure' }]);
+  expect(controls.checkWrites).toEqual(['POST in_progress', 'PATCH completed']);
+  expect(comments).toHaveLength(1);
+  expect(comments[0]?.body).toContain('/actions/runs/5/job/8#step:3:1');
+});
+
+it('links a matching saved failure to the one-off report and retains access to the original run on a follow-up', async () => {
+  const db = new DatabaseSync(':memory:');
+  cleanups.push(async () => {
+    db.close();
+  });
+  // Same title and observed value but a different assertion and no shared proposal.
+  const file = JSON.stringify({
+    title: 'Item count is missing a row',
+    rule: open.body,
+    method: 'http',
+    input: { revision: 'head', runtime: 'node', requests: [{ method: 'GET', path: '/items' }] },
+    check: { field: 'body', path: ['count'], op: 'equals', value: 4 },
+  });
+  const sha = createHash('sha1')
+    .update('blob ' + Buffer.byteLength(file) + '\0' + file)
+    .digest('hex');
+  const suite = createRegressions(
+    {
+      store: { db },
+      config: {
+        origin: host,
+        credentials: '',
+        data: '.',
+        dispatchRepository: 'internal/review',
+        hosted: { blackboxOrigin: origin },
+      },
+    },
+    async () => ({
+      query: async (path) => {
+        if (path === '/git/trees/' + open.base.sha + '?recursive=1')
+          return {
+            truncated: false,
+            tree: [{ path: 'twright/regressions/other/check.json', type: 'blob', mode: '100644', sha }],
+          };
+        if (path === '/git/blobs/' + sha)
+          return { sha, encoding: 'base64', content: Buffer.from(file).toString('base64') };
+        throw Error('Unexpected request');
+      },
+    }),
+  );
+  const { send, idle, controls, latest, comments, assessments, viewer } = await setup((ctx) =>
+    suite.run({
+      ...ctx,
+      selectedCases: ['other'],
+      invoke: async (method, input) => ({
+        id: randomUUID(),
+        sha: open.head.sha,
+        method,
+        input,
+        runId: 456,
+        output: { responses: [{ status: 200, body: '{"count":2}' }] },
+      }),
+    }),
+  );
+  controls.saveCase = true;
+  await send();
+  await idle();
+  const primary = latest();
+  expect(primary.findings).toHaveLength(2);
+  expect(primary.findings[0]!.observations).toHaveLength(2);
+  expect(primary.findings[1]!.observations).toHaveLength(1);
+  const original = primary.findings[0]!.observations[0];
+  expect(primary.observations.find((o) => o.id === primary.findings[0]!.observations[1])).toMatchObject({
+    run: { assessmentId: primary.id, caseId: 'same', supports: original },
+  });
+  expect(primary.observations.find((o) => o.id === primary.findings[1]!.observations[0])).toMatchObject({
+    run: { caseId: 'other' },
+  });
+  const pages = createReviewPages({ assessments, regressions: suite.store });
+  async function watch() {
+    const link = /\[Inspect test run\]\(([^)]+)\)/.exec(comments[0]!.body)?.[1];
+    expect(link).toContain('/qa/watch/' + latest().id + '?');
+    return pages(new Request(link!.replace('/qa/watch/', '/qa/api/watch/')), viewer);
+  }
+  const result = await (await watch()).json();
+  expect(result.item.id).toBe('same');
+  expect(result.item.files).toBeDefined();
+  await send(undefined, undefined, undefined, true);
+  await idle();
+  expect(latest().id).not.toBe(primary.id);
+  expect(suite.store.view(latest().id, false)).toBeUndefined();
+  expect((await (await watch()).json()).item.run.id).toBe(result.item.run.id);
+  controls.raw = false;
+  expect((await (await watch()).json()).item.files).toBeUndefined();
+  controls.report = false;
+  expect((await watch()).status).toBe(404);
+  expect(controls.launches).toBe(1);
 });

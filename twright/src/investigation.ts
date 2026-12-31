@@ -69,7 +69,7 @@ const tools = {
   },
   browser: {
     description:
-      'Start the app in a fresh offline workspace and observe the final page in Chromium. Use Playwright selectors. wait waits for visible.',
+      'Start the app in a fresh offline workspace and observe the final page in Chromium. Use Playwright selectors. For exclusions finish with wait on a visible result marker inside the page body.',
     schema: z.strictObject({ ...service, path, actions: z.array(action).max(24) }),
   },
 };
@@ -87,7 +87,13 @@ const output = {
       .min(1)
       .max(8),
   }),
-  browser: z.strictObject({ url: z.string().max(4096), text: z.string().max(32768), focus: z.string().max(2048) }),
+  browser: z.strictObject({
+    status: z.number().int().min(200).max(299),
+    ready: z.boolean(),
+    url: z.string().max(4096),
+    text: z.string().max(32768),
+    focus: z.string().max(2048).nullable(),
+  }),
 };
 export type InvestigationObservation = {
   id: string;

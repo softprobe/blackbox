@@ -57,6 +57,9 @@ try {
   await click(/View latest review/);
   await page.goto(env.review + '?finding=focus');
   await see('Inspect test run');
+  assert.equal(await page.getByRole('heading', { name: 'Expected', exact: true }).count(), 1);
+  assert.equal(await page.getByRole('link', { name: /View verification/ }).count(), 1);
+  assert.equal(await page.getByRole('link', { name: /Inspect test run/ }).count(), 1);
   assert.equal(await page.locator('pre,video').count(), 0);
   const target = new URL(await page.getByRole('link', { name: /Inspect test run/ }).getAttribute('href'), env.origin);
   assert.equal(target.searchParams.get('step'), '2');
