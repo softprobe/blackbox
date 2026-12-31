@@ -157,7 +157,6 @@ async function hosted(config: HostedConfig, factory: HostedFactory = reviewServi
   });
   const serve = async (request: Request) => {
     const url = new URL(request.url);
-    if (url.pathname === '/healthz') return new Response('ok');
     if (url.origin === config.origin) {
       if (
         (url.pathname === '/api/github/webhook' ||
@@ -181,6 +180,10 @@ async function hosted(config: HostedConfig, factory: HostedFactory = reviewServi
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     try {
+      if (req.method === 'GET' && req.url === '/healthz') {
+        res.end('ok');
+        return;
+      }
       const origin = 'https://' + req.headers.host;
       if (origin !== config.hosted.blackboxOrigin && origin !== config.origin) {
         res.writeHead(404);

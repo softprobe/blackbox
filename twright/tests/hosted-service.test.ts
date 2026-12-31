@@ -215,6 +215,13 @@ it('serves signed GitHub reviews, callbacks and private evidence on the default 
     expect(JSON.parse(result.text)).toEqual({ location: target });
   };
   try {
+    const pod = 'http://127.0.0.1:' + port;
+    expect(await send(pod + '/healthz')).toMatchObject({ status: 200, text: 'ok' });
+    expect((await send(pod + '/healthz?extra=1')).status).toBe(404);
+    expect((await send(pod + '/healthz', '')).status).toBe(404);
+    expect((await send(pod + '/qa/available')).status).toBe(404);
+    expect((await send(pod + '/api/github/webhook', '{}')).status).toBe(404);
+    expect((await send(origin + '/qa/available')).status).toBe(204);
     expect((await send(origin + '/qa/api/reviews')).status).toBe(401);
     expect((await send(callbacks + '/qa/api/reviews')).status).toBe(404);
     await signIn('/qa/reviews');
