@@ -43,6 +43,7 @@ async function api(token: string, path: string, method = 'GET', body?: unknown) 
     );
   }
   if (!response.ok) throw Error('GitHub ' + method + ' ' + path + ' returned ' + response.status);
+  if (response.status === 202 && path.endsWith('/cancel')) return null;
   return response.json() as Promise<unknown>;
 }
 
@@ -61,6 +62,35 @@ async function installationToken(file: string, repository: string, permissions: 
     }),
   );
   return { app, root, granted };
+}
+
+// Follow only the GitHub archive redirect, without forwarding the installation token.
+export async function sourceArchive(file: string, repository: string, commit: string, signal: AbortSignal) {
+  const { root, granted } = await installationToken(file, repository, { contents: 'read' });
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+  const response = await fetch('https://api.github.com' + root + '/tarball/' + sha.parse(commit), {
+    headers: { Authorization: 'Bearer ' + granted.token, 'X-GitHub-Api-Version': version },
+    redirect: 'manual',
+    signal: deadline,
+  });
+  if (response.status !== 302) throw Error('Source archive unavailable');
+  const location = new URL(response.headers.get('location')!);
+  if (
+    location.origin !== 'https://codeload.github.com' ||
+    !location.pathname.startsWith(root.slice(6) + '/') ||
+    !location.pathname.endsWith('/' + commit)
+  )
+    throw Error('Unexpected source archive location');
+  const archive = await fetch(location, { redirect: 'error', signal: deadline });
+  if (!archive.ok || !archive.body) throw Error('Cannot download source archive');
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of archive.body) {
+    size += chunk.byteLength;
+    if (size > 32 * 1024 * 1024) throw Error('Source archive exceeds the worker limit');
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
 }
 
 export async function dispatchToken(file: string, repository: string) {
