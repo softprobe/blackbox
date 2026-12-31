@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { dispatchToken } from './github-app.js';
-import type { Live } from './qa-suite.js';
+import type { Execution } from './qa-suite.js';
 
 export function attempts(credentials: string, repository: string, origin: string) {
   const ports = new Map<string, number>();
@@ -54,7 +54,7 @@ export async function dispatchAttempt(
   cwd: string,
   output: string,
   input: Record<string, unknown>,
-  live: Live,
+  live: Execution,
 ) {
   const { cloud, signal } = live;
   if (!cloud) throw Error('Missing cloud adapter.');

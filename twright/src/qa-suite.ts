@@ -23,6 +23,9 @@ export type Progress = {
   result?: string;
   discovered?: number;
 };
+export type Execution = Pick<Live, 'signal' | 'update'> & {
+  cloud?: Pick<NonNullable<Live['cloud']>, 'dispatch' | 'bind'>;
+};
 export type Live = {
   expectedHead: string;
   strategy: Strategy;
@@ -64,6 +67,7 @@ const plan = z.strictObject({
   reuse: z.array(z.string()),
   additions: z.array(z.string().trim().min(1).max(180)).max(4),
 });
+
 export async function planSuite(
   existing: Existing[],
   strategy: Strategy,
