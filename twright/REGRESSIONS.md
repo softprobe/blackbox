@@ -41,3 +41,12 @@ releases the investigation worker and refreshes one Actions inventory for
 all waiting cases. A confirmed result updates the existing Check. Twright
 does not dispatch the test while CI owns it. A missing or conflicting result
 or a wait that exceeds the review time limit leaves the case blocked.
+
+### Linking a finding to a saved test
+
+A failed verification and its saved regression share one report only when the
+proposal cites that exact verification, the saved version ran on the same
+build, and the inputs, assertion, environment and observed mismatch agree.
+The report links to that run. Similar titles alone carry no weight. A
+follow-up on the same PR revision keeps the original run identity. Watch
+checks access and review scope again before it opens that snapshot.

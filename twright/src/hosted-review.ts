@@ -211,6 +211,20 @@ function append(a: ReviewEvidence, b: ReviewEvidence): ReviewEvidence {
   };
 }
 
+// Only a saved assertion derived from the cited observation can support
+// that finding. Keep both observations and their independent run identities.
+function appendSuite(before: Assessment, suite: ReviewEvidence): ReviewEvidence {
+  const findings = structuredClone(before.findings);
+  for (const report of suite.findings) {
+    const row = report.observations.length === 1 && suite.observations.find((o) => o.id === report.observations[0]);
+    const source = row && row.method !== 'source' && row.run?.supports;
+    const original = source && findings.find((f) => f.observations.includes(source));
+    if (original) original.observations.push(...report.observations);
+    else findings.push(report);
+  }
+  return { ...append(before, suite), findings };
+}
+
 function ciResults(jobs: ActionsJob[], keys: string[]) {
   const proof = empty();
   const candidates = nativeChecks(jobs);
@@ -566,8 +580,12 @@ export async function createReviewRoutes(services: Services, io = providers(serv
           if (!evidence.questions.some((q) => q.id === row.id)) evidence.questions.push(row);
         for (const row of previous.observations.filter((o) => carry(o.question)))
           if (!evidence.observations.some((o) => o.id === row.id)) evidence.observations.push(row);
-        for (const row of previous.findings.filter((f) => carry(f.id)))
-          if (!evidence.findings.some((f) => f.id === row.id)) evidence.findings.push(row);
+        const retained = new Set(evidence.observations.map((o) => o.id));
+        for (const row of previous.findings.filter((f) => carry(f.id))) {
+          const observations = row.observations.filter((id) => retained.has(id));
+          if (observations.length && !evidence.findings.some((f) => f.id === row.id))
+            evidence.findings.push({ ...row, observations });
+        }
         if (old) {
           job.selectedCases ??= old.selectedCases;
           if (!job.replayOf) job.proposals.push(...old.proposals);
@@ -613,7 +631,7 @@ export async function createReviewRoutes(services: Services, io = providers(serv
           waitForCI: async (pending, reconcile) => {
             await release();
             await authorize();
-            a = assessments.save(a.id, a.version, append(beforeSuite, pending));
+            a = assessments.save(a.id, a.version, appendSuite(beforeSuite, pending));
             if (!beforeSuite.findings.length) {
               await post(!a.findings.length);
               job.state = 'investigating';
@@ -640,7 +658,7 @@ export async function createReviewRoutes(services: Services, io = providers(serv
           },
         });
         await authorize();
-        a = assessments.save(a.id, a.version, append(beforeSuite, suite.evidence));
+        a = assessments.save(a.id, a.version, appendSuite(beforeSuite, suite.evidence));
         job.proposal = proposalLink(s.repository, suite.proposal);
         job.maintenance = safe(suite.maintenance);
         save(job);

@@ -347,17 +347,15 @@ export function evaluateReview(
       }
       if (result.verdict === 'failed') {
         const title = safe(p.title);
-        const existing = findings.find((f) => f.title === title && f.next === safe(p.next));
-        if (existing) existing.observations.push(result.id);
-        else
-          findings.push({
-            id: hash(id),
-            title,
-            impact: safe(p.impact),
-            severity: p.severity,
-            next: safe(p.next),
-            observations: [result.id],
-          });
+        // Identical checks were removed above. Titles and advice are not identities.
+        findings.push({
+          id: hash(id),
+          title,
+          impact: safe(p.impact),
+          severity: p.severity,
+          next: safe(p.next),
+          observations: [result.id],
+        });
         if (p.base) {
           try {
             observations.push(evaluate(locate(p.base, review.scope.base), p, id));

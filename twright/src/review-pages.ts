@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import type { Viewer } from './qa-access.js';
 import { type Assessment, type AssessmentStore, attribution } from './qa-assessment.js';
 import { digest } from './qa-hosting.js';
@@ -116,7 +117,25 @@ export function createReviewPages({ assessments, regressions }: Services) {
     if (route[1] === 'reviews') return page();
     const params = url.searchParams;
     const source = !route[3] && route[1] === 'api/watch' && (await allowed('source'));
-    const snapshot = regressions.view(review.id, source && params.has('case'));
+    let snapshotId = review.id;
+    let snapshot = regressions.view(snapshotId, source && params.has('case'));
+    if (!snapshot) {
+      // Same-head follow-ups can cite the preceding immutable suite. Do not
+      // infer ownership from query parameters, timestamps or the latest run.
+      const carried = review.observations.filter((o) => o.method !== 'source' && o.run?.assessmentId);
+      const first = carried[0];
+      const priorId = first && first.method !== 'source' && first.run?.assessmentId;
+      const owner = priorId && priorId !== review.id && assessments.get(priorId);
+      if (
+        owner &&
+        isDeepStrictEqual({ ...review.scope, selection: owner.scope.selection }, owner.scope) &&
+        carried.every((o) => owner.observations.some((old) => isDeepStrictEqual(old, o))) &&
+        (await viewer.authorize(owner.scope.binding, owner.scope.repository, 'report'))
+      ) {
+        snapshotId = owner.id;
+        snapshot = regressions.view(snapshotId, source && params.has('case'));
+      }
+    }
     const all = snapshot?.head === head ? snapshot.cases : [];
     if (!params.size && !route[3] && route[1] === 'api/watch') {
       const comparisons = Object.fromEntries(
@@ -132,22 +151,22 @@ export function createReviewPages({ assessments, regressions }: Services) {
     const run = item.run;
     if (route[3] === 'video') {
       if (!run || !(await allowed('video'))) return unavailable();
-      const path = regressions.media(review.id, run.id);
+      const path = regressions.media(snapshotId, run.id);
       const hash = regressions
-        .view(review.id, true)
+        .view(snapshotId, true)
         ?.cases.find((c) => c.id === item.id && c.run?.id === run.id)?.video;
       return path && hash ? video(path, hash, request.headers.get('range')) : unavailable();
     }
     const live = item.status === 'running' && (await allowed('live'));
     if (route[3] === 'live') {
       if (!live) return unavailable();
-      const frame = regressions.live(review.id, item.id);
+      const frame = regressions.live(snapshotId, item.id);
       return Response.json({ step: frame?.step, frame: frame?.frame, message: frame?.message }, { headers });
     }
-    const recording = !!run && (await allowed('video')) && !!regressions.media(review.id, run.id);
+    const recording = !!run && (await allowed('video')) && !!regressions.media(snapshotId, run.id);
     let explorer: string | undefined;
     if (run && viewer.traceSpan) {
-      const capture = regressions.capture(review.id, run.id);
+      const capture = regressions.capture(snapshotId, run.id);
       if (capture) {
         const span = await viewer.traceSpan(binding, repository, capture.session, capture.trace);
         if (span) explorer = '/explorer/?' + new URLSearchParams({ trace: capture.trace, span });

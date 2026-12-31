@@ -46,6 +46,16 @@ function resolve(input: unknown, records = [record]) {
     claim.rule,
   ).evidence;
 }
+it('keeps independent failed checks separate even when their titles and advice match', () => {
+  const status = { ...claim, check: { evidence: 'r', field: 'status', op: 'equals', value: 201 } };
+  const result = evaluateReview(
+    review,
+    { questions: [claim, status, claim], gaps: [], maintenance: 'Use existing coverage' },
+    [record],
+    claim.rule,
+  );
+  expect(result.evidence.findings.map((f) => f.observations.length)).toEqual([1, 1]);
+});
 it('computes a mismatching head and equivalent passing base from recorded bodies', () => {
   const data = resolve({ ...claim, base: 'b' }, [
     record,

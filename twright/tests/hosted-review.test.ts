@@ -8,6 +8,7 @@ import { createRegressions } from '../src/hosted-regressions.js';
 import { createReviewRoutes } from '../src/hosted-review.js';
 import type { InvestigationObservation } from '../src/investigation.js';
 import { QaStore } from '../src/qa-store.js';
+import { createReviewPages } from '../src/review-pages.js';
 import { describe } from '../src/review-publication.js';
 
 const repository = 'team/service';
@@ -66,6 +67,7 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
     count: 2,
     ci: false,
     savedCI: false,
+    saveCase: false,
     checkWrites: [] as string[],
     releasedOnPoll: false,
     statusOnly: false,
@@ -227,6 +229,7 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
                 impact: 'The total is incorrect.',
                 next: 'Include all items.',
                 severity: 'high',
+                ...(controls.saveCase && { save: { framework: 'twright', id: 'same', reason: 'Protect the count' } }),
                 check: controls.statusOnly
                   ? { evidence: 'receipt-' + controls.launches, field: 'status', op: 'equals', value: 200 }
                   : {
@@ -329,6 +332,8 @@ async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['reg
     useBudget: () =>
       store.db.prepare("UPDATE qa_reviews SET data=json_set(data,'$.debit.start',1,'$.debit.end',300001)").run(),
     controls,
+    assessments: store.assessments,
+    viewer,
     checks,
     comments,
     send,
@@ -621,4 +626,93 @@ it('releases compute, follows a saved case to the final CI failure and updates o
   expect(controls.checkWrites).toEqual(['POST in_progress', 'PATCH completed']);
   expect(comments).toHaveLength(1);
   expect(comments[0]?.body).toContain('/actions/runs/5/job/8#step:3:1');
+});
+
+it('links a matching saved failure to the one-off report and retains access to the original run on a follow-up', async () => {
+  const db = new DatabaseSync(':memory:');
+  cleanups.push(async () => {
+    db.close();
+  });
+  // Same title and observed value but a different assertion and no shared proposal.
+  const file = JSON.stringify({
+    title: 'Item count is missing a row',
+    rule: open.body,
+    method: 'http',
+    input: { revision: 'head', runtime: 'node', requests: [{ method: 'GET', path: '/items' }] },
+    check: { field: 'body', path: ['count'], op: 'equals', value: 4 },
+  });
+  const sha = createHash('sha1')
+    .update('blob ' + Buffer.byteLength(file) + '\0' + file)
+    .digest('hex');
+  const suite = createRegressions(
+    {
+      store: { db },
+      config: {
+        origin: host,
+        credentials: '',
+        data: '.',
+        dispatchRepository: 'internal/review',
+        hosted: { blackboxOrigin: origin },
+      },
+    },
+    async () => ({
+      query: async (path) => {
+        if (path === '/git/trees/' + open.base.sha + '?recursive=1')
+          return {
+            truncated: false,
+            tree: [{ path: 'twright/regressions/other/check.json', type: 'blob', mode: '100644', sha }],
+          };
+        if (path === '/git/blobs/' + sha)
+          return { sha, encoding: 'base64', content: Buffer.from(file).toString('base64') };
+        throw Error('Unexpected request');
+      },
+    }),
+  );
+  const { send, idle, controls, latest, comments, assessments, viewer } = await setup((ctx) =>
+    suite.run({
+      ...ctx,
+      selectedCases: ['other'],
+      invoke: async (method, input) => ({
+        id: randomUUID(),
+        sha: open.head.sha,
+        method,
+        input,
+        runId: 456,
+        output: { responses: [{ status: 200, body: '{"count":2}' }] },
+      }),
+    }),
+  );
+  controls.saveCase = true;
+  await send();
+  await idle();
+  const primary = latest();
+  expect(primary.findings).toHaveLength(2);
+  expect(primary.findings[0]!.observations).toHaveLength(2);
+  expect(primary.findings[1]!.observations).toHaveLength(1);
+  const original = primary.findings[0]!.observations[0];
+  expect(primary.observations.find((o) => o.id === primary.findings[0]!.observations[1])).toMatchObject({
+    run: { assessmentId: primary.id, caseId: 'same', supports: original },
+  });
+  expect(primary.observations.find((o) => o.id === primary.findings[1]!.observations[0])).toMatchObject({
+    run: { caseId: 'other' },
+  });
+  const pages = createReviewPages({ assessments, regressions: suite.store });
+  async function watch() {
+    const link = /\[Inspect test run\]\(([^)]+)\)/.exec(comments[0]!.body)?.[1];
+    expect(link).toContain('/qa/watch/' + latest().id + '?');
+    return pages(new Request(link!.replace('/qa/watch/', '/qa/api/watch/')), viewer);
+  }
+  const result = await (await watch()).json();
+  expect(result.item.id).toBe('same');
+  expect(result.item.files).toBeDefined();
+  await send(undefined, undefined, undefined, true);
+  await idle();
+  expect(latest().id).not.toBe(primary.id);
+  expect(suite.store.view(latest().id, false)).toBeUndefined();
+  expect((await (await watch()).json()).item.run.id).toBe(result.item.run.id);
+  controls.raw = false;
+  expect((await (await watch()).json()).item.files).toBeUndefined();
+  controls.report = false;
+  expect((await watch()).status).toBe(404);
+  expect(controls.launches).toBe(1);
 });

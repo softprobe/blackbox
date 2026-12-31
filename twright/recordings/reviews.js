@@ -252,6 +252,8 @@ function review(data, suite) {
           (c) =>
             c.id === o.run.caseId && c.version === o.run.version && c.run?.id === o.run.id && c.status === 'failed',
         );
+      if (c && o.run.supports && failed.some((original) => original.id === o.run.supports))
+        return section(spread(div(node('strong', c.title), note(c.id, ' · ', short(c.version))), testLink(c, f.id)));
       return section(
         node(
           'div.pair',

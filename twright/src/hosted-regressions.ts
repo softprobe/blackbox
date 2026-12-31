@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import { connect } from './github-app.js';
 import type { InvestigationObservation } from './investigation.js';
 import type { Assessment, ReviewEvidence, ReviewObservation, ReviewQuestion } from './qa-assessment.js';
@@ -46,7 +47,7 @@ type Request = {
 type Runtime = Exclude<ReviewObservation, { method: 'source' }>;
 type Github = (repo: string, write: boolean) => Promise<{ query: Query }>;
 
-function select(ctx: Request, existing: FrozenCase[], full: boolean) {
+function select(ctx: Request, existing: FrozenCase[], full: boolean, origins: Map<string, string>) {
   const changes = new Map<string, FrozenCase>();
   const selected = new Set(ctx.selectedCases);
   for (const p of ctx.proposals) {
@@ -59,6 +60,7 @@ function select(ctx: Request, existing: FrozenCase[], full: boolean) {
     )
       throw Error('Unverified proposal');
     const item = proposed(p, r);
+    if (!p.save.arex) origins.set(item.version, r.id);
     if (existing.some((c) => c.id === item.id && c.version === item.version)) {
       selected.add(item.id);
       continue;
@@ -70,10 +72,44 @@ function select(ctx: Request, existing: FrozenCase[], full: boolean) {
   return selectCases(existing, [...changes.values()], [...selected], full);
 }
 
-function record(evidence: ReviewEvidence, item: StoredCase, q: ReviewQuestion, result: Runtime) {
+function supportingObservation(review: Assessment, result: Runtime, source?: string) {
+  if (!source || result.verdict !== 'failed' || !result.comparison) return;
+  const originals = review.observations.filter(
+    (o) =>
+      o.method !== 'source' &&
+      !o.run &&
+      o.evidence === source &&
+      o.revision === result.revision &&
+      o.verdict === 'failed' &&
+      (o.method === result.method || result.method === 'native') &&
+      o.environment === result.environment &&
+      o.inputs === result.inputs &&
+      o.assertion === result.assertion &&
+      o.comparison === result.comparison &&
+      isDeepStrictEqual(o.actions, result.actions),
+  );
+  return originals.length === 1 ? originals[0]!.id : undefined;
+}
+
+function record(
+  evidence: ReviewEvidence,
+  item: StoredCase,
+  q: ReviewQuestion,
+  result: Runtime,
+  review: Assessment,
+  source?: string,
+) {
   const id = q.id + '-run';
   const step = item.steps?.findIndex((s) => s.status === 'failed') ?? -1;
-  const run = { id, ...(step >= 0 && { step: step + 1 }), caseId: item.id, version: item.version };
+  const supports = supportingObservation(review, result, source);
+  const run = {
+    id,
+    ...(step >= 0 && { step: step + 1 }),
+    caseId: item.id,
+    version: item.version,
+    assessmentId: review.id,
+    ...(supports && { supports }),
+  };
   item.run = {
     id,
     step: run.step,
@@ -139,6 +175,7 @@ export function createRegressions(
       });
     }
     let items: FrozenCase[] = [];
+    const origins = new Map<string, string>();
     let tested: ReturnType<RegressionStore['tested']> | undefined;
     try {
       if (ctx.replayOf) items = store.replay(ctx.replayOf, scope);
@@ -149,8 +186,9 @@ export function createRegressions(
       } else {
         const existing = await read(repository, base);
         try {
-          items = select(ctx, existing, full);
+          items = select(ctx, existing, full, origins);
         } catch {
+          origins.clear();
           gap('selection', 'A suggested test could not be matched to a verified observation or approved version.');
           items = selectCases(
             existing,
@@ -254,7 +292,7 @@ export function createRegressions(
         store.save(snapshot);
         const result = await execute(item, q);
         await authorize();
-        if (result) record(evidence, item, q, result);
+        if (result) record(evidence, item, q, result, ctx.assessment, origins.get(item.version));
       } catch {
         item.status = 'blocked';
         item.reason = item.blocked ?? 'The selected test could not be verified.';
@@ -277,7 +315,7 @@ export function createRegressions(
             const match = matchCI(jobs, expected);
             if (match.decision !== 'reuse' || match.key !== key) continue;
             delete q.gap;
-            record(evidence, item, q, fromCI(item, q, expected, match));
+            record(evidence, item, q, fromCI(item, q, expected, match), ctx.assessment);
             pending.delete(key);
           }
           store.save(snapshot);

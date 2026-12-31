@@ -37,6 +37,18 @@ export function describe({ assessment: a, origin, locations, previous, proposal,
     );
     for (const key of finding.observations.slice(0, 3)) {
       const o = a.observations.find((x) => x.id === key)!;
+      if (o.method !== 'source' && o.run?.supports && finding.observations.includes(o.run.supports)) {
+        const run = o.run;
+        const params = new URLSearchParams({
+          case: run.caseId,
+          version: run.version,
+          run: run.id,
+          finding: finding.id,
+        });
+        if (run.step) params.set('step', String(run.step));
+        lines.push('[Inspect test run](' + origin + '/qa/watch/' + a.id + '?' + params + ')');
+        continue;
+      }
       const q = a.questions.find((x) => x.id === o.question)!;
       const loc = locations[q.id] ?? (o.method === 'source' ? o : undefined);
       if (loc) {

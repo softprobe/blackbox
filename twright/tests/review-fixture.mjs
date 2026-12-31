@@ -84,7 +84,9 @@ export async function fixture({ clip, frame, preview = false } = {}) {
         verdict: 'passed',
         actual: 'The cart receives focus.',
       },
-      { ...dialog, id: 'regression', question: 'save', method: 'test', run, evidence: 'recording' },
+      { ...dialog, id: 'verified-focus', question: 'save', evidence: 'focused-element' },
+      { ...dialog, id: 'regression', question: 'save', method: 'test',
+        run: { ...run, supports: 'verified-focus', assessmentId: current.id }, evidence: 'recording' },
     ],
     findings: [
       {
@@ -101,7 +103,7 @@ export async function fixture({ clip, frame, preview = false } = {}) {
         severity: 'medium',
         impact: 'Keyboard users lose their place after exiting the dialog.',
         next: 'Restore focus to the button that opened checkout.',
-        observations: ['regression'],
+        observations: ['verified-focus', 'regression'],
       },
     ],
   });
