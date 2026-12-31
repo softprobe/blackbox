@@ -8,6 +8,7 @@ import { CursorCloud } from './cursor-cloud.js';
 import { connect } from './github-app.js';
 import { profile, runQA } from './github-qa.js';
 import { automaticReview } from './github-review.js';
+import { HostedAccess, type HostedConfig, hostedConfig, type Viewer } from './qa-access.js';
 import { pendingChecks } from './qa-checks.js';
 import { dashboardData } from './qa-dashboard.js';
 import { attempts } from './qa-dispatch.js';
@@ -17,7 +18,7 @@ import { QaStore } from './qa-store.js';
 
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
 const path = z.string().startsWith('/');
-export const configSchema = z
+const profileConfig = z
   .strictObject({
     data: path,
     profile: path,
@@ -39,7 +40,19 @@ export const configSchema = z
     goal: z.string().trim().min(1).max(2000),
   })
   .refine((c) => c.operatorHashes.every((h) => c.viewerHashes.includes(h)));
+export const configSchema = z.union([hostedConfig, profileConfig]);
 type Config = z.infer<typeof configSchema>;
+export type HostedRoutes = {
+  handle(request: Request, viewer: Viewer): Promise<Response>;
+  machine(request: Request): Promise<Response>;
+  disconnect(bindingId: string): void;
+  close(): Promise<void>;
+};
+export type HostedFactory = (services: {
+  store: QaStore;
+  access: HostedAccess;
+  config: HostedConfig;
+}) => Promise<HostedRoutes>;
 
 async function publish(
   directory: string,
@@ -79,8 +92,19 @@ async function publish(
 
 async function incoming(req: IncomingMessage, origin: string) {
   const path = req.url ?? '/';
-  if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('?')) return;
-  const maximum = path.startsWith('/api/attempts/') ? 1024 * 1024 : path === '/api/github/webhook' ? 1500000 : 14000;
+  if (
+    !path.startsWith('/') ||
+    path.startsWith('//') ||
+    path.includes('\\') ||
+    (path.includes('?') && !path.startsWith('/qa/'))
+  )
+    return;
+  const maximum =
+    path.startsWith('/api/attempts/') || path.startsWith('/api/investigations/')
+      ? 1024 * 1024
+      : path === '/api/github/webhook'
+        ? 1500000
+        : 14000;
   if (Number(req.headers['content-length']) > maximum) return;
   let length = 0;
   const parts: Buffer[] = [];
@@ -107,7 +131,83 @@ async function purgeRuns(root: string) {
   }
 }
 
-export async function service(config: Config) {
+async function hosted(config: HostedConfig, factory?: HostedFactory) {
+  await mkdir(config.data, { recursive: true, mode: 0o700 });
+  const store = new QaStore(join(config.data, 'qa.sqlite'));
+  const access = new HostedAccess(store.db, config, (id) => routes?.disconnect(id));
+  const routes: HostedRoutes | undefined = await factory?.({ store, access, config });
+  const missing = async () => new Response('PR review is unavailable.', { status: 503 });
+  const serve = async (request: Request) => {
+    const url = new URL(request.url);
+    if (url.pathname === '/healthz') return new Response('ok');
+    if (url.origin === config.origin) {
+      if (
+        (url.pathname === '/api/github/webhook' ||
+          url.pathname.startsWith('/api/attempts/') ||
+          url.pathname.startsWith('/api/investigations/')) &&
+        request.method === 'POST' &&
+        !url.search
+      )
+        return routes ? routes.machine(request) : missing();
+      if (url.pathname === '/' && request.method === 'GET')
+        return Response.redirect(config.hosted.blackboxOrigin + '/qa', 303);
+      return new Response(null, { status: 404 });
+    }
+    if (url.pathname === '/qa/available' && request.method === 'GET' && routes)
+      return new Response(null, { status: 204, headers: { 'X-Twright': 'available' } });
+    if (url.pathname === '/qa') return Response.redirect(config.hosted.blackboxOrigin + '/qa/reviews', 303);
+    return access.handle(request, (r, v) => (routes ? routes.handle(r, v) : missing()));
+  };
+  const server = createServer({ requestTimeout: 30000, headersTimeout: 10000 }, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    try {
+      const origin = 'https://' + req.headers.host;
+      if (origin !== config.hosted.blackboxOrigin && origin !== config.origin) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const request = await incoming(req, origin);
+      const result = request ? await serve(request) : new Response(null, { status: 413 });
+      for (const [name, val] of result.headers)
+        if (!['cache-control', 'referrer-policy'].includes(name)) res.setHeader(name, val);
+      res.writeHead(result.status);
+      if (result.body) {
+        const reader = result.body.getReader();
+        res.once('close', () => void reader.cancel().catch(() => {}));
+        while (!res.destroyed) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!res.write(value))
+            await new Promise<void>((resolve) => {
+              const release = () => {
+                res.off('drain', release);
+                res.off('close', release);
+                resolve();
+              };
+              res.once('drain', release);
+              res.once('close', release);
+            });
+        }
+      }
+    } catch {
+      if (!res.headersSent) res.writeHead(500);
+    }
+    res.end();
+  });
+  return {
+    server,
+    async close() {
+      await Promise.all([routes?.close(), new Promise<void>((resolve) => server.close(() => resolve()))]);
+      store.db.close();
+    },
+  };
+}
+
+export async function service(config: Config, factory?: HostedFactory) {
+  if ('hosted' in config) return hosted(config, factory);
   const { repository, revision } = profile.parse(JSON.parse(await readFile(config.profile, 'utf8')));
   if (revision !== 'head') throw Error('Cloud adapter must verify the exact SHA.');
   const root = join(config.data, 'investigations');
@@ -237,7 +337,7 @@ export async function service(config: Config) {
   };
 }
 
-async function main(args: string[]) {
+async function main(args: string[], factory?: HostedFactory) {
   const {
     values: { config: file },
   } = parseArgs({ args, options: { config: { type: 'string' } } });
@@ -246,7 +346,7 @@ async function main(args: string[]) {
   if (!st.isFile() || st.uid !== process.getuid!() || (st.mode & 0o077) !== 0)
     throw Error('Use an owner-only configuration.');
   const config = configSchema.parse(JSON.parse(await readFile(file, 'utf8')));
-  const host = await service(config);
+  const host = await service(config, factory);
   let stopping = false;
   const stop = () => {
     if (stopping) return;
@@ -259,8 +359,8 @@ async function main(args: string[]) {
   process.on('SIGINT', stop);
   host.server.listen(8787, '0.0.0.0', () => console.log('Twright QA listening on port 8787'));
 }
-export async function startServer(args: string[]) {
-  await main(args).catch((error) => {
+export async function startServer(args: string[], factory?: HostedFactory) {
+  await main(args, factory).catch((error) => {
     console.error('Cannot start Twright QA. Check config, profile and storage.', error.code ?? error.name);
     process.exitCode = 1;
   });

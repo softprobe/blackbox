@@ -405,6 +405,23 @@ impl GatewayRepository {
         &self.schema
     }
 
+    pub async fn enable_review_access(&self, ws: Uuid, user: Uuid) -> Result<bool> {
+        let row = sqlx::query(gsql::ENABLE_REVIEW_ACCESS)
+            .bind(ws)
+            .bind(user)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.is_some())
+    }
+
+    pub async fn capture_role(&self, ws: Uuid, user: Uuid) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(gsql::CAPTURE_ROLE)
+            .bind(ws)
+            .bind(user)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
     pub async fn list_user_memberships(&self, user_id: Uuid) -> Result<Vec<(Uuid, String)>> {
         let rows = sqlx::query(gsql::LIST_USER_MEMBERSHIPS)
             .bind(user_id)
@@ -2317,6 +2334,44 @@ mod tests {
         repo.create_workspace_with_owner(ws_b, "Beta WS", owner_id)
             .await
             .expect("create ws_b");
+
+        let reader = Uuid::new_v4();
+        for workspace in [ws_a, ws_b] {
+            sqlx::query(
+                "INSERT INTO workspace_members(workspace_id,user_id,role) VALUES ($1,$2,'viewer')",
+            )
+            .bind(workspace)
+            .bind(reader)
+            .execute(repo.pool())
+            .await
+            .unwrap();
+        }
+        assert!(!repo.enable_review_access(ws_a, reader).await.unwrap());
+        assert_eq!(
+            repo.capture_role(ws_a, reader).await.unwrap().as_deref(),
+            Some("viewer")
+        );
+        for _ in 0..2 {
+            assert!(repo.enable_review_access(ws_a, owner_id).await.unwrap());
+        }
+        assert_eq!(
+            repo.capture_role(ws_a, reader).await.unwrap().as_deref(),
+            Some("report")
+        );
+        assert_eq!(
+            repo.capture_role(ws_a, owner_id).await.unwrap().as_deref(),
+            Some("owner")
+        );
+        assert_eq!(
+            repo.capture_role(ws_b, reader).await.unwrap().as_deref(),
+            Some("viewer")
+        );
+        sqlx::query("DELETE FROM workspace_members WHERE user_id = $1")
+            .bind(reader)
+            .execute(repo.pool())
+            .await
+            .unwrap();
+        assert!(repo.capture_role(ws_a, reader).await.unwrap().is_none());
 
         let key_a = mint_spk_ingestion_key();
         let key_a_id = Uuid::new_v4();

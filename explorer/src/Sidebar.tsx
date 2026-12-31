@@ -43,6 +43,15 @@ export function Sidebar({
     catch { return false; }
   });
   const [workspacePopoverOpen, setWorkspacePopoverOpen] = useState(false);
+  const [hasTwright, setHasTwright] = useState(false);
+  useEffect(() => {
+    if (!workspacePopoverOpen || !workspace || !userProfile || hasTwright) return;
+    const controller = new AbortController();
+    fetch("/qa/available", { signal: controller.signal, redirect: "error" })
+      .then(response => { if (response.status === 204 && response.headers.get("X-Twright") === "available") setHasTwright(true); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [workspacePopoverOpen, workspace, userProfile, hasTwright]);
   const [workspaceSwitching, setWorkspaceSwitching] = useState(false);
   const [workspaceSwitchError, setWorkspaceSwitchError] = useState<string | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -301,6 +310,12 @@ export function Sidebar({
                   {workspace.role ? <span className="workspace-role">{workspace.role}</span> : null}
                 </div>
               </div>
+            </section>
+          ) : null}
+
+          {hasTwright && workspace && userProfile ? (
+            <section className="workspace-popover-section">
+              <a href="/qa/reviews" target="_blank" rel="noopener noreferrer">Twright · Pull requests ↗</a>
             </section>
           ) : null}
 

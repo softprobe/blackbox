@@ -279,3 +279,7 @@ CREATE TABLE IF NOT EXISTS workspace_slack_installations (
     updated_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT workspace_slack_installations_team_uidx UNIQUE (team_id)
 );
+
+CREATE TABLE IF NOT EXISTS workspace_review_access (
+    workspace_id uuid PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE
+);

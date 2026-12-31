@@ -25,6 +25,7 @@ type Stage =
   | "requested";
 
 type SignupViewProps = {
+  twright?: boolean;
   onReady: (workspace: WorkspaceView) => void;
   initialStage?: Stage;
   inviteToken?: string;
@@ -51,7 +52,7 @@ function getUtmParams(): UtmParams {
   };
 }
 
-export function SignupView({ onReady, initialStage = "access", inviteToken, onDeleteAccount }: SignupViewProps) {
+export function SignupView({ twright, onReady, initialStage = "access", inviteToken, onDeleteAccount }: SignupViewProps) {
   const t = useT();
   const [stage, setStage] = useState<Stage>(initialStage);
   const [email, setEmail] = useState("");
@@ -61,7 +62,7 @@ export function SignupView({ onReady, initialStage = "access", inviteToken, onDe
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [utmParams, setUtmParams] = useState<UtmParams>({});
-  const inviteRedirect = inviteToken
+  const inviteRedirect = twright ? authCallbackUrl() + "?twright=link" : inviteToken
     ? (() => {
         const url = new URL(authCallbackUrl());
         url.searchParams.set("invite", inviteToken);
