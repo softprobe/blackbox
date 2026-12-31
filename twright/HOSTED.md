@@ -8,6 +8,10 @@ caching, access logs containing query strings, and direct access to
 recording storage. Preserve the original host. Use one controller per
 private volume.
 
+The chart checks readiness and liveness directly on the pod IP. Only
+`GET /healthz` accepts any Host and returns the static body `ok`. Use the
+Blackbox origin and `GET /qa/available` to check the public browser route.
+
 In the GitHub App, configure the callback
 `https://<blackbox-host>/qa/auth/github/callback`, the signed webhook
 `https://<twright-host>/api/github/webhook`, and pull request and issue

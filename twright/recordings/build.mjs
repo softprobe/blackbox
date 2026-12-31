@@ -28,3 +28,16 @@ if (!site.includes('/* dashboard assets */ null')) throw Error('Missing dashboar
 const bundle = site.replace('/* dashboard assets */ null', () => JSON.stringify({ html, script }));
 await mkdir(new URL('../dist/', import.meta.url), { recursive: true });
 await writeFile(new URL('../dist/qa-site.mjs', import.meta.url), bundle);
+
+// Compile the authenticated review shell with Watch branding. No local runner scripts are included.
+const reviewScript = await read('reviews.js');
+const review = (await read('../src/templates/review.html'))
+  .replace('<!-- watch styles -->', () => part('<style>', '</style>') + '</style>')
+  .replace('<!-- watch brand -->', () => part('<div class="brand">', '<span class="divider">'))
+  .replaceAll(
+    '__TWRIGHT_FAVICON__',
+    'data:image/svg+xml,' + encodeURIComponent((await read('../src/templates/favicon.svg')).trim()),
+  )
+  .replace('/* review */', () => reviewScript);
+await mkdir(new URL('../dist/templates/', import.meta.url), { recursive: true });
+await writeFile(new URL('../dist/templates/review.html', import.meta.url), review);

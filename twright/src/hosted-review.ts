@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { CursorCloud } from './cursor-cloud.js';
 import { connect } from './github-app.js';
 import { InvestigationBroker, type InvestigationObservation } from './investigation.js';
+import type { Binding, Viewer } from './qa-access.js';
 import { type Assessment, type ReviewEvidence, type ReviewScope } from './qa-assessment.js';
 import { type ActionsJob, readActionsCI } from './qa-ci.js';
 import type { QaStore } from './qa-store.js';
@@ -23,26 +24,6 @@ import {
 } from './review-evidence.js';
 import { proposalLink, publish, type Query } from './review-publication.js';
 
-type Binding = {
-  id: string;
-  workspace: string;
-  repository: string;
-  repositoryId: number;
-  installation: number;
-  budgetMinutes: number;
-  automaticTests: boolean;
-  fullRegression: boolean;
-};
-type Viewer = {
-  githubId: number;
-  userId: string;
-  bindings(): Promise<Binding[]>;
-  authorize(
-    id: string,
-    repository: string,
-    permission: 'report' | 'source' | 'stop' | 'spend' | 'publish' | 'video' | 'trace' | 'live',
-  ): Promise<boolean>;
-};
 type RequestType = 'automatic' | 'propose' | 'full';
 type Session = ReturnType<InvestigationBroker['open']>;
 type Regressions = (ctx: {

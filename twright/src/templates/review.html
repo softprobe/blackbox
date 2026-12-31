@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pull requests · Twright</title>
+<link rel="icon" href="__TWRIGHT_FAVICON__">
+<!-- watch styles -->
+<style>
+:root{--ink:#1b2d29;--sub:#576963;--line:#dce4df;--green:#17604a;--mist:#f6f8f7;background:var(--mist);color:var(--ink);line-height:1.5;overflow-wrap:anywhere}
+body{font-size:15px}
+a{color:var(--green);font-weight:600;text-decoration:none}
+a:hover{text-decoration:underline}
+a.btn:hover{background:#eef5f1;text-decoration:none}
+a.btn.primary:hover{background:#114232}
+.wrap{width:min(1140px,93%);margin:auto}
+.topbar{padding:0;height:auto;min-height:66px}
+.topbar .wrap,.spread,.lineup,.trail{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.topbar .wrap,.spread{justify-content:space-between}
+.topbar .wrap{padding-block:12px}
+.topbar .brand{color:var(--ink);font-size:22px}
+.topbar .mark{width:27px;height:27px}
+.trail,.note,.lineup,.small{font-size:13px;color:var(--sub)}
+.trail{gap:16px}
+.trail b{font-weight:500}
+.lineup{gap:8px}
+.trail form{margin:0}
+.trail button{font-size:13px;background:transparent;color:var(--sub);border:0;padding:0}
+.trail button:hover{text-decoration:underline}
+main{padding-block:38px 60px}
+h1{font-size:clamp(24px,3.3vw,32px);letter-spacing:-.035em;line-height:1.22;margin:10px 0}
+h2{font-size:18px;line-height:1.3}
+h3{font-size:15px;margin:0}
+p{margin:.4em 0 0}
+h2+p,.section>p{margin-top:.65em}
+.note,.small{line-height:1.6}
+code,pre{font:13px/1.5 ui-monospace,SFMono-Regular,monospace;background:#eef2f0;padding:3px 6px;border-radius:5px}
+pre{overflow:auto;white-space:pre-wrap;padding:13px;max-height:310px}
+nav.sections{display:flex;gap:24px;overflow:auto;border-bottom:1px solid var(--line);margin:24px 0}
+.sections a{display:flex;align-items:center;gap:7px;white-space:nowrap;color:var(--sub);font-size:14px;padding:12px 2px;border-bottom:3px solid transparent}
+.sections a:hover,.sections a[aria-current]{color:var(--green);border-bottom-color:var(--green);text-decoration:none}
+.count{padding:1px 7px;border-radius:8px;background:#e7ece9;font-size:12px;font-variant-numeric:tabular-nums}
+.columns{display:grid;grid-template-columns:minmax(0,2.1fr) minmax(260px,1fr);gap:22px;align-items:start}
+.box,.item{background:white;border:1px solid var(--line);border-radius:12px;padding:23px 25px;min-width:0}
+.box+.box,.item+.item,.item+.box,.space{margin-top:16px}
+.box>:first-child{margin-top:0}
+.callout{background:#e7f3ed;color:#164d3c;border-color:#cfe5da}
+.entry,.section{padding-block:18px}
+.entry+.entry,.section+.section{border-top:1px solid var(--line)}
+.section:first-child,.entry:first-child{padding-top:0}
+.section:last-child,.entry:last-child{padding-bottom:0}
+.entry p,.item p,.section p{color:#40534c}
+.label{font-weight:650;color:var(--ink)}
+a.item{display:block;color:var(--ink);font-weight:400}
+a.item:hover{border-color:#77a594;box-shadow:0 2px 5px #23694b0f;text-decoration:none}
+.item h2{margin:9px 0 5px}
+.item h2:after{content:" →";color:var(--green)}
+.item .note{margin-top:10px}
+.state{font-size:12px;font-weight:650;color:#42584f;background:#eff3f1;padding:3px 9px;border-radius:6px;display:inline-flex;align-items:center;gap:5px}
+.state:before{content:"";height:6px;width:6px;border-radius:50%;background:currentColor}
+.state.bad{color:#ab322c;background:#fff0ed}
+.state.warn{color:#82570f;background:#fff5de}
+.state.good{color:#13614a;background:#e6f4ed}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:18px}
+.pair>div{border-left:3px solid #60a287;padding-left:13px}
+.pair>div:last-child{border-color:#c95047}
+ol{list-style:decimal;margin:8px 0 0;padding-left:1.4em}
+li{padding:3px 0}
+li::marker{color:var(--green);font-weight:650}
+p+.lineup{margin-top:10px}
+summary{cursor:pointer;font-weight:600}
+input,select{font:inherit;max-width:100%;padding:8px 10px;border:1px solid #cfdad3;background:white;color:var(--ink);border-radius:7px}
+select{font-size:13px}
+[hidden]{display:none!important}
+@media(max-width:760px){
+ .columns,.pair{grid-template-columns:minmax(0,1fr)}
+ main{padding-top:22px}
+ .box,.item{padding:17px}
+ nav.sections{gap:0 12px;margin:16px 0;flex-wrap:wrap}
+ .sections a{padding:7px 1px;font-size:13px}
+ .trail,.lineup{gap:7px}
+ .topbar .trail b,.topbar .divider{display:none}
+ .topbar .brand{font-size:19px}
+}
+</style>
+</head>
+<body>
+<header class="topbar"><div class="wrap">
+<div class="trail"><!-- watch brand --><b>by Blackbox</b><span class="divider"></span><a href="/qa/reviews">Pull requests</a></div>
+<div class="trail"><a href="/qa/connect">Repositories</a><form action="/qa/auth/logout" method="post"><button>Sign out</button></form></div>
+</div></header>
+<main class="wrap"><p role="status">Loading review…</p></main>
+<script nonce="__NONCE__">
+'use strict';
+/* review */
+</script>
+</body>
+</html>
