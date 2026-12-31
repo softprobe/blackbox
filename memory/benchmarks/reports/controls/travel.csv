@@ -1,0 +1,25 @@
+system,history,id,category,errors,write_s,correct,f1,read_s,records,chars
+mem0,default,default-default,default,ModuleNotFoundError RuntimeError,3.5789962090202607,1,1.0,0.1586821249802597,1,32
+mem0,replace,replace-default,replace,,4.776275041978806,1,1.0,0.16490379197057337,1,32
+mem0,also,also-default,also,,5.457159583980683,1,1.0,0.10503241600235924,3,79
+mem0,scope,scope-trip-42,scope,,4.384863624989521,1,1.0,0.1547552499687299,2,58
+mem0,scope,scope-trip-43,scope,,4.384863624989521,1,1.0,0.2025749580352567,2,58
+mem0,scope,scope-default,scope,,4.384863624989521,1,1.0,0.11501075001433492,2,58
+mem0,withdraw,withdraw-default,withdraw,,4.222658332961146,0,0.0,0.15076933399541304,0,0
+mem0,confirm,confirm-default,confirm,,4.731397416966502,1,1.0,0.12402012496022508,1,26
+graphiti,default,default-default,default,ModuleNotFoundError,6.553820125001948,1,1.0,0.15281462500570342,1,44
+graphiti,replace,replace-default,replace,,10.24819887499325,1,1.0,0.1589112079818733,2,101
+graphiti,also,also-default,also,,9.833467165997718,1,1.0,0.22861337498761714,2,119
+graphiti,scope,scope-trip-42,scope,,11.096539666003082,1,1.0,0.14455445803469047,2,68
+graphiti,scope,scope-trip-43,scope,,11.096539666003082,1,1.0,0.1475191669887863,2,68
+graphiti,scope,scope-default,scope,,11.096539666003082,1,1.0,0.2190633330028504,2,68
+graphiti,withdraw,withdraw-default,withdraw,,7.371148583013564,0,0.0,0.1604042500257492,1,44
+graphiti,confirm,confirm-default,confirm,,9.500835833023302,1,1.0,0.13535329198930413,1,44
+hindsight,default,default-default,default,,3.09740587498527,1,1.0,0.18904683302389458,1,58
+hindsight,replace,replace-default,replace,,2.35943558299914,1,1.0,0.16581629100255668,2,149
+hindsight,also,also-default,also,,2.528693125001155,1,1.0,0.1545528330025263,3,143
+hindsight,scope,scope-trip-42,scope,,2.2845831669983454,1,1.0,0.159656208998058,2,117
+hindsight,scope,scope-trip-43,scope,,2.2845831669983454,1,1.0,0.1701005829963833,3,158
+hindsight,scope,scope-default,scope,,2.2845831669983454,1,1.0,0.16647808300331235,4,211
+hindsight,withdraw,withdraw-default,withdraw,,2.2893733749515377,1,1.0,0.14698495797347277,2,161
+hindsight,confirm,confirm-default,confirm,,2.0392492079990916,1,1.0,0.15475504199275747,2,109

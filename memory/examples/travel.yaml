@@ -1,0 +1,18 @@
+specVersion: blackbox.ontology.v1
+name: travel
+version: "1"
+entities:
+  Person:
+    key: [traveler_id]
+    properties: {traveler_id: string}
+  Airport:
+    key: [iata]
+    properties: {iata: string}
+relations:
+  departure_airport:
+    from: Person
+    to: Airport
+    description: Preferred departure airport as a three-letter uppercase IATA code
+    qualifiers: {task_id: string}
+    cardinality: one_per_scope
+    temporal: true

@@ -1,0 +1,10 @@
+workspace: demo
+upstream: http://127.0.0.1:4318
+profiles:
+  default:
+    ontology: requests.yaml
+    processor: rdf
+    version: "1"
+    options:
+      model: gemini-2.5-flash-lite
+      location: us-central1

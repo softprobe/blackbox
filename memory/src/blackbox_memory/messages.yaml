@@ -1,0 +1,21 @@
+specVersion: blackbox.ontology.v2
+name: conversations
+version: "2"
+root: https://schema.org/Message
+vocabulary: |
+  @prefix s: <https://schema.org/> .
+  @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+  s:Message rdfs:subClassOf s:CreativeWork .
+  s:SoftwareApplication rdfs:subClassOf s:CreativeWork .
+  s:City rdfs:subClassOf s:AdministrativeArea .
+  s:AdministrativeArea rdfs:subClassOf s:Place .
+shapes: |
+  @prefix s: <https://schema.org/> .
+  @prefix sh: <http://www.w3.org/ns/shacl#> .
+  @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+  [] a sh:NodeShape ; sh:targetClass s:Message ;
+     sh:property [ sh:path s:sender ; sh:nodeKind sh:IRI ; sh:minCount 1 ; sh:maxCount 1 ] ;
+     sh:property [ sh:path s:text ; sh:datatype xsd:string ; sh:minCount 1 ; sh:minLength 1 ] ;
+     sh:property [ sh:path s:dateSent ; sh:datatype xsd:dateTime ; sh:minCount 1 ] ;
+     sh:property [ sh:path s:mentions ; sh:node [ sh:property [
+        sh:path s:name ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ] ] .
