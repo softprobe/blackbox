@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,7 +31,7 @@ const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
-async function setup() {
+async function setup(regressions?: Parameters<typeof createReviewRoutes>[0]['regressions']) {
   const root = mkdtempSync(join(tmpdir(), 'qa-review-'));
   const binding = {
     id: 'binding',
@@ -60,6 +60,9 @@ async function setup() {
     released: 0,
     ciReads: 0,
     count: 2,
+    ci: false,
+    statusOnly: false,
+    action: 'synchronize',
     eligible: true,
     deny: false,
     report: true,
@@ -80,8 +83,61 @@ async function setup() {
       return controls.diff ? [{ filename: 'server.js', status: 'modified', patch: '+new' }] : [];
     if (path.startsWith('/actions/runs?')) {
       controls.ciReads++;
+      if (controls.ci)
+        return {
+          total_count: 1,
+          workflow_runs: [
+            {
+              id: 5,
+              head_sha: open.head.sha,
+              run_attempt: 1,
+              event: 'push',
+              repository: open.head.repo,
+              head_repository: open.head.repo,
+              pull_requests: [],
+              path: '.github/workflows/ci.yml',
+              status: 'completed',
+              conclusion: 'failure',
+            },
+          ],
+        };
       return { total_count: 0, workflow_runs: [] };
     }
+    if (path.startsWith('/actions/runs/5/attempts/1/jobs?'))
+      return {
+        total_count: 1,
+        jobs: [
+          {
+            id: 8,
+            run_id: 5,
+            run_attempt: 1,
+            head_sha: open.head.sha,
+            name: 'node',
+            labels: ['ubuntu-24.04'],
+            status: 'completed',
+            conclusion: 'failure',
+            steps: [
+              { name: 'Run actions/checkout@v6', number: 2, status: 'completed', conclusion: 'success' },
+              { name: 'Test', number: 3, status: 'completed', conclusion: 'failure' },
+            ],
+          },
+        ],
+      };
+    if (path.startsWith('/contents/.github/workflows/ci.yml?')) {
+      const data =
+        'jobs:\n  node:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v6\n      - name: Test\n        run: npm test\n';
+      return {
+        type: 'file',
+        path: '.github/workflows/ci.yml',
+        encoding: 'base64',
+        sha: createHash('sha1')
+          .update('blob ' + data.length + '\0' + data)
+          .digest('hex'),
+        content: Buffer.from(data).toString('base64'),
+      };
+    }
+    if (path.startsWith('/check-runs/') && method === 'PATCH')
+      return Object.assign(checks[Number(path.split('/').at(-1)) - 1]!, body);
     if (path.startsWith('/commits/')) return { check_runs: checks };
     if (path === '/check-runs' && method === 'POST') {
       checks.push({
@@ -132,11 +188,15 @@ async function setup() {
     cloud: {
       recover: async () => {},
       workspace: (_id, signal, log) => ({
-        ask: async () => {
+        ask: async (prompt) => {
           controls.launches++;
           log('workspace', 'run');
           if (controls.wait)
             await new Promise((_, reject) => signal.addEventListener('abort', () => reject(Error('Cancelled'))));
+          if (controls.ci) {
+            const context = JSON.parse(prompt.split('\n').at(-1)!);
+            return { questions: [], gaps: [], maintenance: 'Owned by CI.', ci: [context.trustedCI[0].key] };
+          }
           return {
             questions: [
               {
@@ -146,13 +206,15 @@ async function setup() {
                 impact: 'The total is incorrect.',
                 next: 'Include all items.',
                 severity: 'high',
-                check: {
-                  field: 'body',
-                  evidence: controls.wrongId ? 'unverified' : 'receipt-' + controls.launches,
-                  op: 'equals',
-                  value: 3,
-                  path: ['count'],
-                },
+                check: controls.statusOnly
+                  ? { evidence: 'receipt-' + controls.launches, field: 'status', op: 'equals', value: 200 }
+                  : {
+                      field: 'body',
+                      evidence: controls.wrongId ? 'unverified' : 'receipt-' + controls.launches,
+                      op: 'equals',
+                      value: 3,
+                      path: ['count'],
+                    },
               },
             ],
             gaps: [],
@@ -192,6 +254,7 @@ async function setup() {
       {
         config,
         store,
+        regressions,
         access: {
           binding: () => (controls.eligible ? binding : undefined),
           assertActive: async () => {
@@ -209,7 +272,7 @@ async function setup() {
   });
   const send = (pr = controls.pull, id = randomUUID(), key = config.webhookSecret, isReply = false) => {
     const body = JSON.stringify({
-      action: isReply ? 'created' : 'synchronize',
+      action: isReply ? 'created' : controls.action,
       repository: open.head.repo,
       installation: { id: 7 },
       ...(isReply
@@ -233,6 +296,8 @@ async function setup() {
   };
   const latest = () => store.assessments.latest(binding.id, repository, 7)!;
   return {
+    useBudget: () =>
+      store.db.prepare("UPDATE qa_reviews SET data=json_set(data,'$.debit.start',1,'$.debit.end',300001)").run(),
     controls,
     checks,
     comments,
@@ -340,4 +405,68 @@ it('rejects Markdown link and proposal injection', async () => {
     proposal: 'https://github.com/team/service/pull/7)(https://unexpected.test/8',
   });
   expect(body).not.toContain('unexpected.test');
+});
+it('uses an unchanged Actions step without mistaking a command failure for an application assertion', async () => {
+  const { controls, send, idle, latest, comments } = await setup();
+  controls.ci = true;
+  await send();
+  await idle();
+  expect(latest().observations).toMatchObject([{ method: 'ci', verdict: 'failed', executor: 'Actions 8' }]);
+  expect(comments[0]?.body).toContain('/actions/runs/5/job/8#step:3:1');
+});
+it('serializes redeliveries and never grants fresh time for edited requirements or exhausted requests', async () => {
+  const { controls, send, idle, latest, useBudget } = await setup();
+  await Promise.all([send(), send(), send()]);
+  await idle();
+  expect(controls.launches).toBe(1);
+  controls.action = 'edited';
+  controls.pull.title += ' (clarified)';
+  await send();
+  await idle();
+  expect(latest().questions[0]?.gap?.reason).toContain('requirements changed');
+  useBudget();
+  controls.command = '@twright check the result now';
+  await send(undefined, undefined, undefined, true);
+  await idle();
+  expect(latest().questions[0]?.gap?.reason).toContain('approved time');
+  expect(controls.launches).toBe(1);
+});
+it('retains retest obligations across missing observations and a different passing assertion', async () => {
+  const { controls, send, idle, latest } = await setup();
+  await send();
+  await idle();
+  controls.wrongId = true;
+  controls.pull.head = ref('feature', 'c');
+  await send();
+  await idle();
+  controls.wrongId = false;
+  controls.statusOnly = true;
+  controls.pull.head = ref('feature', 'd');
+  await send();
+  await idle();
+  expect(latest().conclusion).toBe('action_required');
+  expect(latest().questions.some((q) => q.gap?.reason.startsWith('Retest needed'))).toBe(true);
+});
+it('replays frozen tests without a second model run or permission to publish a test PR', async () => {
+  const received: string[] = [];
+  const denied: boolean[] = [];
+  const { controls, send, idle, latest } = await setup(async (ctx) => {
+    received.push(ctx.replayOf || ctx.request);
+    denied.push(
+      await ctx.authorizeWrite().then(
+        () => false,
+        () => true,
+      ),
+    );
+    return { evidence: { questions: [], findings: [], observations: [] }, maintenance: 'Test review pending.' };
+  });
+  await send();
+  await idle();
+  const id = latest().id;
+  controls.command = '@twright replay ' + id;
+  await send(undefined, undefined, undefined, true);
+  await idle();
+  expect(controls.launches).toBe(1);
+  expect(received).toEqual(['automatic', id]);
+  expect(denied).toEqual([true, true]);
 });

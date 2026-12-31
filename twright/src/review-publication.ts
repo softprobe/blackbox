@@ -29,7 +29,7 @@ export function describe({ assessment: a, origin, locations, previous, proposal 
   const lines = ['**Twright · ' + conclusions[a.conclusion] + '** · `' + head.slice(0, 12) + '`', ''];
   for (const finding of a.findings.slice(0, 10)) {
     lines.push(
-      '### [' + safe(finding.title) + '](' + url + '#finding/' + segment(finding.id) + ')',
+      '### [' + safe(finding.title) + '](' + url + '?finding=' + segment(finding.id) + ')',
       safe(finding.impact),
       '',
     );

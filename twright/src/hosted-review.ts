@@ -15,6 +15,7 @@ import {
   hash,
   instructions,
   nativeChecks,
+  openChecks,
   type Proposal,
   plan,
   safe,
@@ -58,6 +59,8 @@ type Regressions = (ctx: {
   proposals: Proposal[];
   selectedCases?: string[];
   replayOf?: string;
+  previousId?: string;
+  refreshCI?: () => Promise<ActionsJob[]>;
   invoke: Session['invoke'];
 }) => Promise<{ evidence: ReviewEvidence; maintenance: string; proposal?: string }>;
 type Services = {
@@ -96,6 +99,8 @@ type ReviewJob = {
     | 'interrupted';
   request: RequestType;
   followup?: string;
+  requirementEdit?: boolean;
+  debit?: { start: number; end?: number };
   actor?: string;
   replayOf?: string;
   ci: ActionsJob[];
@@ -290,6 +295,18 @@ export async function createReviewRoutes(services: Services, io = providers(serv
     return row ? JSON.parse(String(row.data)) : undefined;
   };
   let closing = false;
+  const deliveries = new Map<string, Promise<Response>>();
+  const spent = (scope: ReviewScope) => {
+    const rows = db
+      .prepare(`SELECT json_extract(data, '$.debit.start') start, json_extract(data, '$.debit.end') end
+      FROM qa_reviews JOIN qa_assessments USING (id)
+      WHERE binding=? AND repository=? AND pr=? AND json_extract(document, '$.scope.head')=?`)
+      .all(scope.binding, scope.repository, scope.pr, scope.head);
+    return rows.reduce(
+      (total, row) => total + (row.start ? Math.max(0, Number(row.end ?? Date.now()) - Number(row.start)) : 0),
+      0,
+    );
+  };
   const latest = (s: ReviewScope) => assessments.latest(s.binding, s.repository, s.pr);
   function cancel(id: string, reason: 'stopped' | 'superseded' | 'interrupted') {
     const active = jobs.get(id);
@@ -305,7 +322,9 @@ export async function createReviewRoutes(services: Services, io = providers(serv
     const s = a.scope;
     const previous = job.previous ? assessments.get(job.previous) : undefined;
     const old = job.previous ? read(job.previous) : undefined;
-    const remaining = Math.max(0, a.created + Math.min(binding.budgetMinutes, 30) * 60000 - Date.now());
+    const history = assessments.history(s.binding, s.repository, s.pr).filter((r) => r.id !== a.id);
+    const remaining = Math.max(0, Math.min(binding.budgetMinutes, 30) * 60000 - spent(s));
+    const deadline = Date.now() + remaining;
     const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(remaining)]);
     const active = async () => {
       abort.signal.throwIfAborted();
@@ -365,45 +384,66 @@ export async function createReviewRoutes(services: Services, io = providers(serv
       return;
     }
     const p = await current();
+    if (job.requirementEdit || !remaining) {
+      const reason = job.requirementEdit
+        ? blocked(
+            'The PR requirements changed.',
+            'Review the updated requirement',
+            'Repository maintainer',
+            'Ask Twright for a focused check on this revision.',
+          )
+        : blocked(
+            'The approved time for this revision has been used.',
+            undefined,
+            'Workspace owner',
+            'Review the time allowance before requesting another check.',
+          );
+      a = assessments.save(a.id, a.version, reason);
+      await post();
+      job.state = 'complete';
+      save(job);
+      return;
+    }
     job.state = 'investigating';
+    job.debit = { start: Date.now() };
     save(job);
     const ci = () => readActionsCI(query, s.repository, s.head, s.pr, s.base);
-    const session = broker.open({
-      ...s,
-      signal,
-      authorize,
-      checkCommand: async (command) => {
-        const matching = (jobs: ActionsJob[]) =>
-          nativeChecks(jobs).some((c) => c.spec.command === command.trim() && c.result.decision !== 'investigate');
-        if (matching(job.ci) || matching(await ci())) throw Error('Already owned by CI');
-      },
-    });
+    const startSession = () =>
+      broker.open({
+        ...s,
+        signal,
+        authorize,
+        checkCommand: async (command) => {
+          const matching = (jobs: ActionsJob[]) =>
+            nativeChecks(jobs).some((c) => c.spec.command === command.trim() && c.result.decision !== 'investigate');
+          if (matching(job.ci) || matching(await ci())) throw Error('Already owned by CI');
+        },
+      });
+    let session = startSession();
     async function investigate(files: Awaited<ReturnType<typeof changes>>) {
       job.ci = await ci().catch(() => []);
       save(job);
-      if (job.followup && /\b(iphone|ios|ipad|safari|android)\b/i.test(job.followup))
+      if (job.followup && /\b(iphone|ios|ipad|safari|android|mobile|firefox|webkit)\b/i.test(job.followup))
         return blocked(
           'Only desktop Chromium is available.',
           'Requested device coverage',
           'Workspace owner',
           'Connect an approved device and request the check again.',
         );
-      if (job.replayOf || job.request === 'propose' || (job.actor && job.request === 'full')) return empty();
+      if (job.replayOf || job.request === 'propose' || (!job.followup && job.actor && job.request === 'full'))
+        return empty();
       if (!files.length) return empty();
-      const prior =
-        previous && old
-          ? { assessment: previous, observations: old.observations, proposals: old.proposals }
-          : undefined;
-      const unresolved = prior?.assessment.observations
-        .filter((o) => o.verdict === 'failed' && o.revision === prior.assessment.scope.head)
-        .map((o) => {
-          const proposal = prior.proposals.find((t) => t.check.evidence === o.evidence);
-          return {
-            expected: prior.assessment.questions.find((q) => q.id === o.question)?.expected,
-            input: prior.observations.find((v) => v.id === o.evidence)?.input,
-            proposal,
-          };
-        });
+      const prior = openChecks(history).filter(({ failed }) => failed.revision !== s.head);
+      const unresolved = prior.map(({ assessment, failed, question }) => {
+        const priorJob = read(assessment);
+        const proposal = priorJob?.proposals.find((t) => t.check.evidence === failed.evidence);
+        return {
+          expected: question.expected,
+          input: priorJob?.observations.find((v) => v.id === failed.evidence)?.input,
+          proposal: proposal && { ...proposal, save: undefined },
+          caseId: failed.method === 'source' ? undefined : failed.run?.caseId,
+        };
+      });
       const covered = nativeChecks(job.ci).flatMap(({ result }) =>
         result.decision === 'investigate'
           ? []
@@ -474,13 +514,17 @@ export async function createReviewRoutes(services: Services, io = providers(serv
       const keys = raw.ci;
       const waiting = () =>
         nativeChecks(job.ci).some(({ result }) => result.decision === 'follow' && keys.includes(result.key));
-      while (waiting() && Date.now() + 10000 < a.created + remaining) {
+      if (waiting()) {
+        await session.close();
+        session = startSession();
+      }
+      while (waiting() && Date.now() + 10000 < deadline) {
         await wait(10000, undefined, { signal });
         await authorize();
         job.ci = await ci();
       }
       const fromCI = ciResults(job.ci, keys);
-      return raw.questions.length || raw.gaps.length || unresolved?.length ? append(result.evidence, fromCI) : fromCI;
+      return raw.questions.length || raw.gaps.length ? append(result.evidence, fromCI) : fromCI;
     }
     try {
       const files = await changes(query, s.pr);
@@ -492,22 +536,24 @@ export async function createReviewRoutes(services: Services, io = providers(serv
         previous.scope.base === s.base &&
         previous.scope.requirements === s.requirements
       ) {
-        for (const row of previous.questions)
+        const carry = (id: string) => !!job.followup || !id.startsWith('suite-');
+        for (const row of previous.questions.filter((q) => carry(q.id) && !(old?.requirementEdit && job.followup)))
           if (!evidence.questions.some((q) => q.id === row.id)) evidence.questions.push(row);
-        for (const row of previous.observations)
+        for (const row of previous.observations.filter((o) => carry(o.question)))
           if (!evidence.observations.some((o) => o.id === row.id)) evidence.observations.push(row);
-        for (const row of previous.findings)
+        for (const row of previous.findings.filter((f) => carry(f.id)))
           if (!evidence.findings.some((f) => f.id === row.id)) evidence.findings.push(row);
         if (old) {
-          job.proposals.push(...old.proposals);
+          job.selectedCases ??= old.selectedCases;
+          if (!job.replayOf) job.proposals.push(...old.proposals);
           job.observations.push(...old.observations);
           Object.assign(job.locations, old.locations);
         }
       }
       a = assessments.save(a.id, a.version, evidence);
       save(job);
-      const runSuite = services.regressions && (job.request !== 'automatic' || (files.length && !job.followup));
-      if (!runSuite && (s.selection === 'full' || job.request === 'propose'))
+      const runSuite = services.regressions && !job.followup && (files.length || job.actor);
+      if (!runSuite && !job.followup && (s.selection === 'full' || job.request === 'propose'))
         a = assessments.save(a.id, a.version, append(a, blocked('Regression execution is unavailable.')));
       if (runSuite) {
         if (a.findings.length) await post();
@@ -526,6 +572,18 @@ export async function createReviewRoutes(services: Services, io = providers(serv
           changedPaths: files.map((f) => f.filename),
           selectedCases: job.selectedCases,
           replayOf: job.replayOf,
+          previousId:
+            previous?.scope.head === s.head &&
+            previous.scope.base === s.base &&
+            previous.scope.requirements === s.requirements
+              ? previous.id
+              : undefined,
+          refreshCI: async () => {
+            await authorize();
+            job.ci = await ci();
+            save(job);
+            return job.ci;
+          },
           invoke: session.invoke,
           authorizeWrite: async () => {
             await authorize();
@@ -553,6 +611,18 @@ export async function createReviewRoutes(services: Services, io = providers(serv
       );
     } finally {
       await session.close();
+      job.debit.end = Date.now();
+      save(job);
+    }
+    if (!job.replayOf) {
+      const gaps = empty();
+      for (const item of openChecks([a, ...history])) {
+        if (item.assessment === a.id || item.failed.revision === s.head) continue;
+        const q = gapFor('Retest needed on the new revision.', item.question.expected);
+        if (!gaps.questions.some((row) => row.id === q.id) && !a.questions.some((row) => row.id === q.id))
+          gaps.questions.push(q);
+      }
+      if (gaps.questions.length) a = assessments.save(a.id, a.version, append(a, gaps));
     }
     await post();
     job.state = 'complete';
@@ -603,12 +673,31 @@ export async function createReviewRoutes(services: Services, io = providers(serv
       return response(200, { duplicate: true });
     const parsed = event.safeParse(await new Response(raw).json().catch(() => null));
     if (!parsed.success) return response(200, { ignored: true });
-    const { repository, installation, pull_request: sent, issue, comment, action } = parsed.data;
+    const { repository, installation, pull_request: sent, issue } = parsed.data;
     const b = access.binding(repository.full_name);
     if (!b || b.repositoryId !== repository.id || b.installation !== installation.id)
       return response(200, { ignored: true });
     const pr = kind === 'pull_request' ? sent?.number : issue?.number;
     if (!pr) return response(200, { ignored: true });
+    // Arrival order is untrusted. Always check the live PR after the preceding delivery has settled.
+    const slot = b.id + '#' + pr;
+    const pending = (deliveries.get(slot) ?? Promise.resolve())
+      .then(async () => {
+        if (closing || !config.hosted.funded || !isDeepStrictEqual(access.binding(b.repository), b))
+          return response(403);
+        return schedule(parsed.data, kind, b, pr, delivery);
+      })
+      .catch(() => response(503));
+    deliveries.set(slot, pending);
+    try {
+      return await pending;
+    } finally {
+      if (deliveries.get(slot) === pending) deliveries.delete(slot);
+    }
+  }
+
+  async function schedule(payload: z.infer<typeof event>, kind: string, b: Binding, pr: number, delivery: string) {
+    const { pull_request: sent, comment, action } = payload;
     let request: RequestType = b.fullRegression ? 'full' : 'automatic';
     let actor: string | undefined, followup: string | undefined, replayOf: string | undefined;
     const last = assessments.latest(b.id, b.repository, pr);
@@ -670,7 +759,9 @@ export async function createReviewRoutes(services: Services, io = providers(serv
       });
       if (!expected.safeParse(source).success || latest(scope)?.id !== last.id) return response(403);
     }
-    const ignored = last && !actor && isDeepStrictEqual(last.scope, scope);
+    if (closing || latest(scope)?.id !== last?.id || !isDeepStrictEqual(access.binding(b.repository), b))
+      return response(200, { ignored: true });
+    const ignored = last && !actor && isDeepStrictEqual({ ...last.scope, selection: scope.selection }, scope);
     db.exec('BEGIN IMMEDIATE');
     let job: ReviewJob | undefined;
     try {
@@ -689,6 +780,8 @@ export async function createReviewRoutes(services: Services, io = providers(serv
           request,
           actor,
           followup,
+          requirementEdit:
+            !actor && action === 'edited' && last?.scope.head === scope.head && last.scope.base === scope.base,
           replayOf,
           ci: [],
           observations: [],
@@ -806,6 +899,7 @@ export async function createReviewRoutes(services: Services, io = providers(serv
     },
     async close() {
       closing = true;
+      await Promise.all(deliveries.values());
       for (const id of jobs.keys()) cancel(id, 'interrupted');
       await Promise.all([...jobs.values()].map((j) => j.done));
     },

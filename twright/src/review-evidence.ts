@@ -235,7 +235,25 @@ export function nativeChecks(jobs: ActionsJob[]) {
 }
 
 export type Citation = { path: string; line: number };
-export type Prior = { assessment: Assessment; observations: Record[]; proposals: Proposal[] };
+type Retest = { assessment: string; failed: ReviewObservation; question: ReviewQuestion };
+
+// Newest first. A gap or skipped revision cannot retire an earlier finding.
+export function openChecks(history: readonly Assessment[]) {
+  const answers: { observation: ReviewObservation; question: ReviewQuestion }[] = [];
+  const pending: Retest[] = [];
+  for (const review of history) {
+    const head = review.observations.filter((o) => o.revision === review.scope.head);
+    for (const failed of head) {
+      if (failed.verdict !== 'failed') continue;
+      const question = review.questions.find((q) => q.id === failed.question)!;
+      if (!answers.some((a) => a.question.expected === question.expected && sameCheck(a.observation, failed)))
+        pending.push({ assessment: review.id, failed, question });
+    }
+    for (const observation of head)
+      answers.push({ observation, question: review.questions.find((q) => q.id === observation.question)! });
+  }
+  return pending;
+}
 export type Evaluation = {
   evidence: ReviewEvidence;
   proposals: Proposal[];
@@ -248,7 +266,7 @@ export function evaluateReview(
   raw: unknown,
   records: readonly Record[],
   description: string,
-  prior?: Prior,
+  prior: readonly Retest[] = [],
 ): Evaluation {
   const evidence: ReviewEvidence = { questions: [], observations: [], findings: [] };
   const { questions, observations, findings } = evidence;
@@ -290,13 +308,9 @@ export function evaluateReview(
         requirement: anchor ? String(anchor.output.path) : 'PR description',
         required: true,
       };
-      const previous = prior?.assessment.observations.find(
-        (o) => o.revision === prior.assessment.scope.head && o.verdict === 'failed' && sameCheck(o, result),
-      );
-      if (previous) {
-        const original = prior!.assessment.questions.find((o) => o.id === previous.question)!;
-        if (original.expected !== expected || original.requirement !== q.requirement) throw Error('Changed rule');
-      }
+      const previous = prior.find(({ failed }) => sameCheck(failed, result));
+      if (previous && (previous.question.expected !== expected || previous.question.requirement !== q.requirement))
+        throw Error('Changed rule');
       add(q);
       observations.push(result);
       proposals.push(p);
@@ -341,20 +355,6 @@ export function evaluateReview(
       add(gapFor('A proposed assertion lacks a verified observation or a cited expectation.'));
     }
   }
-  if (prior)
-    for (const before of prior.assessment.observations) {
-      if (before.revision !== prior.assessment.scope.head || before.verdict !== 'failed') continue;
-      const q = prior.assessment.questions.find((x) => x.id === before.question)!;
-      if (
-        !observations.some(
-          (o) =>
-            o.revision === review.scope.head &&
-            sameCheck(before, o) &&
-            questions.find((x) => x.id === o.question)?.expected === q.expected,
-        )
-      )
-        add(gapFor('Retest needed on the new revision.', q.expected));
-    }
   if (!questions.length) add(gapFor('No supported assertion was recorded.'));
   return { evidence, proposals, locations, maintenance: safe(data.maintenance) };
 }
@@ -364,6 +364,8 @@ function sameCheck(a: ReviewObservation, b: ReviewObservation) {
     return a.method === 'source' && b.method === 'source' && a.path === b.path && a.line === b.line;
   return (
     a.method === b.method &&
+    a.run?.caseId === b.run?.caseId &&
+    a.run?.version === b.run?.version &&
     a.inputs === b.inputs &&
     a.environment === b.environment &&
     a.assertion === b.assertion &&
