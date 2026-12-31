@@ -516,7 +516,10 @@ pub fn gateway_allows_without_workspace(pathname: &str, method: &Method) -> bool
     }
     if *method == Method::POST {
         if let Some(rest) = p.strip_prefix("/api/workspaces/") {
-            if let Some(ws) = rest.strip_suffix("/select") {
+            if let Some(ws) = rest
+                .strip_suffix("/select")
+                .or_else(|| rest.strip_suffix("/review-access"))
+            {
                 return !ws.is_empty() && !ws.contains('/');
             }
         }
@@ -1253,6 +1256,34 @@ async fn authenticate_direct_request(
     Ok(DirectAuthOutcome::Authenticated)
 }
 
+fn can_read_captures(role: &str) -> bool {
+    matches!(role, "owner" | "admin" | "member" | "viewer")
+}
+
+async fn require_capture_access(
+    state: &GatewayAppState,
+    subject: &str,
+    ws: Uuid,
+) -> Result<(), (StatusCode, Value)> {
+    let Some(repo) = state.repo() else {
+        return Ok(());
+    };
+    if state.is_local_mode() {
+        return Ok(());
+    }
+    if let Ok(uid) = Uuid::parse_str(subject) {
+        if let Ok(Some(role)) = repo.capture_role(ws, uid).await {
+            if can_read_captures(&role) {
+                return Ok(());
+            }
+        }
+    }
+    Err((
+        StatusCode::FORBIDDEN,
+        json!({"message":"Capture access required"}),
+    ))
+}
+
 pub async fn resolve_user_workspace_id(
     gateway: &GatewayAppState,
     user: &AuthenticatedUser,
@@ -1265,6 +1296,7 @@ pub async fn resolve_user_workspace_id(
                 json!({ "message": "No workspace membership for this user" }),
             ));
         }
+        require_capture_access(gateway, &user.id, pinned_ws).await?;
         return Ok((pinned_ws, true));
     }
     if gateway.is_fixture_mode() && user.id == FIXTURE_USER_UUID {
@@ -1276,6 +1308,7 @@ pub async fn resolve_user_workspace_id(
     let selected = load_selected_workspace_id(gateway, &user.id).await;
     let (picked_ws, need_picker) = pick_workspace_id(&memberships, selected);
     if let Some(ws_id) = picked_ws {
+        require_capture_access(gateway, &user.id, ws_id).await?;
         Ok((ws_id, false))
     } else if need_picker {
         Err((
@@ -1368,6 +1401,7 @@ pub async fn resolve_mcp_caller_workspace_auth(
             ));
         };
         if let Some(override_ws) = workspace_override {
+            require_capture_access(state, &user.id, override_ws).await?;
             let memberships = load_user_membership_ids(state, &user.id).await;
             if let Some(pinned_ws) = user.workspace_id {
                 if override_ws != pinned_ws || !memberships.contains(&pinned_ws) {
@@ -1741,6 +1775,17 @@ async fn prepare_gateway_request(
         identity.workspace_id = Some(override_ws);
     }
 
+    if !gateway_allows_without_workspace(path, method)
+        && identity.sub != "demo-visitor"
+        && identity.agent_id.is_none()
+    {
+        if let Some(ws) = identity.workspace_id {
+            require_capture_access(state, &identity.sub, ws)
+                .await
+                .map_err(|(status, body)| Box::new((status, Json(body)).into_response()))?;
+        }
+    }
+
     let Some(secret) = state.try_assertion_secret() else {
         return Err(Box::new(gateway_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2111,5 +2156,15 @@ mod tests {
             gateway_error(StatusCode::FORBIDDEN, "denied"),
         );
         assert!(keepalive.headers().get(header::CONNECTION).is_none());
+    }
+}
+
+#[test]
+fn report_readers_cannot_access_captures() {
+    for role in ["report", "unknown", ""] {
+        assert!(!can_read_captures(role));
+    }
+    for role in ["member", "admin", "owner", "viewer"] {
+        assert!(can_read_captures(role));
     }
 }

@@ -55,6 +55,10 @@ pub fn admin_api_routes_without_auth_config(state: GatewayAppState) -> Router {
             delete(workspaces::delete_workspace_handler),
         )
         .route(
+            "/api/workspaces/{ws_id}/review-access",
+            post(workspaces::enable_review_access_handler),
+        )
+        .route(
             "/api/workspaces/{ws_id}/select",
             post(workspaces::select_workspace_handler),
         )

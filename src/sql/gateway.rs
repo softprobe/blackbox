@@ -1,6 +1,8 @@
 //! Gateway PostgreSQL queries loaded from `src/sql/gateway/*.sql`.
 
 pub const BOOTSTRAP_TABLES: &str = include_str!("gateway/bootstrap_tables.sql");
+pub const ENABLE_REVIEW_ACCESS: &str = include_str!("gateway/enable_review_access.sql");
+pub const CAPTURE_ROLE: &str = include_str!("gateway/capture_role.sql");
 pub const HAS_SCHEMA: &str = include_str!("gateway/has_schema.sql");
 
 pub const LIST_USER_MEMBERSHIPS: &str = include_str!("gateway/list_user_memberships.sql");

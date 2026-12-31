@@ -230,7 +230,16 @@ async fn require_workspace_access(
                 "No workspace membership",
             )));
         };
-        if write && m.role == "viewer" {
+        if m.role == "viewer"
+            && (write
+                || repo
+                    .capture_role(workspace_id, user_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    != Some("viewer"))
+        {
             return Err(Box::new(gateway_error(
                 StatusCode::FORBIDDEN,
                 "Viewers cannot manage Workspace Ingestion Keys",
@@ -264,6 +273,21 @@ async fn require_workspace_access(
         )));
     }
     Ok(role)
+}
+
+pub async fn enable_review_access_handler(
+    State(state): State<GatewayAppState>,
+    identity: GatewayIdentity,
+    Path(workspace): Path<Uuid>,
+) -> Response {
+    if let (Some(repo), Some(uid)) = (state.repo(), identity.user_uuid()) {
+        if !identity.workspace_pinned
+            && matches!(repo.enable_review_access(workspace, uid).await, Ok(true))
+        {
+            return gateway_json(StatusCode::OK, json!({"workspace":workspace}));
+        }
+    }
+    gateway_error(StatusCode::FORBIDDEN, "Workspace owner required")
 }
 
 pub async fn list_workspaces_handler(
@@ -317,7 +341,7 @@ pub async fn list_workspaces_handler(
         if ids.is_empty() {
             return gateway_json(
                 StatusCode::OK,
-                json!({ "workspaces": [], "selected_workspace_id": Value::Null }),
+                json!({ "user_id": user_id, "workspaces": [], "selected_workspace_id": Value::Null }),
             );
         }
         let rows = match repo.list_active_workspaces_by_ids(&ids).await {
@@ -345,6 +369,7 @@ pub async fn list_workspaces_handler(
         return gateway_json(
             StatusCode::OK,
             json!({
+                "user_id": user_id,
                 "workspaces": workspaces,
                 "selected_workspace_id": selected_valid,
             }),
