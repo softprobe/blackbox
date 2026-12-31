@@ -317,6 +317,10 @@ it('uses an equivalent trusted CI result once, waits for running jobs, never cit
       ctx.ci[0]!.status = 'in_progress';
       Object.assign(ctx.ci[0]!.steps[0]!, { status: 'in_progress', conclusion: null });
     }
+    if (mode === 'reuse') {
+      ctx.ci = [];
+      ctx.refreshCI = async () => [job];
+    }
     if (mode === 'wrong head') ctx.ci[0]!.head = base;
     if (mode === 'changed check') ctx.changedPaths = [prefix('a') + 'check.json'];
     const result = await suite.run(ctx);
@@ -389,4 +393,50 @@ it('loads a current approved Twright plan without importing the driver and check
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+it('publishes already executed test bytes on explicit approval without launching another run', async () => {
+  const { ctx, suite, add, invoke, created } = fixture();
+  add('approved');
+  const first = await suite.run(ctx);
+  const id = ctx.assessment.id;
+  const next = await suite.run({
+    ...ctx,
+    request: 'propose',
+    previousId: id,
+    assessment: { ...ctx.assessment, id: randomUUID() },
+    observations: [],
+    proposals: [],
+  });
+  expect(next.proposal).toContain('/pull/12');
+  expect(created).toEqual(suite.store.view(id, true)?.cases[0]?.files);
+  expect(next.evidence).toEqual(first.evidence);
+  expect(invoke).toHaveBeenCalledTimes(1);
+  const stale = await suite.run({
+    ...ctx,
+    request: 'propose',
+    previousId: id,
+    assessment: { ...ctx.assessment, id: randomUUID(), scope: { ...scope, head: base } },
+  });
+  expect(stale.proposal).toBeUndefined();
+  expect(assess(scope, stale.evidence)).toBe('action_required');
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+it('leaves empty native suites and forged source results blocked', async () => {
+  const { ctx, suite, add, invoke } = fixture();
+  const proposed = add('empty');
+  proposed.save!.framework = 'native';
+  proposed.save!.native = { runtime: 'python', source: 'import unittest' };
+  invoke.mockImplementation(async (method, input) => ({
+    method,
+    input,
+    id: randomUUID(),
+    sha: head,
+    runId: 3,
+    output: { exit: 0, text: 'Ran 0 tests in 0.001s\nOK' },
+  }));
+  const result = await suite.run(ctx);
+  expect(assess(scope, result.evidence)).toBe('action_required');
+  expect(suite.store.view(ctx.assessment.id, true)?.cases[0]?.status).toBe('blocked');
 });

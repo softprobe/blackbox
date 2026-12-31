@@ -1,8 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import type { Assessment, ReviewEvidence } from './qa-assessment.js';
 import { digest } from './qa-hosting.js';
 import type { Progress } from './qa-suite.js';
 import { type FrozenCase, frozenVersion } from './regression-manifest.js';
+import { safe } from './review-evidence.js';
 
 export type StoredCase = FrozenCase & {
   status: 'unrun' | 'blocked' | 'pending' | 'running' | 'passed' | 'failed';
@@ -70,6 +72,16 @@ export class RegressionStore {
     if (existing && !existing.result) throw Error('Regression request already started.');
     return existing?.result;
   }
+  tested(id: string, scope: Assessment['scope']) {
+    const snapshot = this.load(id);
+    if (
+      !snapshot?.result ||
+      !isDeepStrictEqual({ ...scope, selection: snapshot.scope.selection }, snapshot.scope) ||
+      (scope.selection === 'full' && snapshot.scope.selection !== 'full')
+    )
+      throw Error('Stale test proposal.');
+    return { cases: snapshot.cases, evidence: snapshot.result.evidence };
+  }
   replay(id: string, scope: Assessment['scope']): FrozenCase[] {
     const snapshot = this.load(id);
     if (
@@ -107,6 +119,8 @@ export class RegressionStore {
       proposal: snapshot.result?.proposal,
       cases: snapshot.cases.map(({ mediaPath: _, files, steps, logs, video, run, ...row }) => ({
         ...row,
+        title: includeSource ? row.title : safe(row.title),
+        reason: includeSource ? row.reason : safe(row.reason),
         run: run && { ...run, actions: includeSource ? run.actions : [], evidence: includeSource ? run.evidence : '' },
         ...(includeSource ? { files, steps, logs, video } : {}),
       })),

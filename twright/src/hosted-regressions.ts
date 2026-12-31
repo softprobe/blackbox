@@ -37,6 +37,8 @@ type Request = {
   invoke: Invoke;
   maintenance: string;
   replayOf?: string;
+  previousId?: string;
+  refreshCI?: () => Promise<ActionsJob[]>;
   selectedCases?: string[];
   changedPaths: string[];
 };
@@ -136,9 +138,14 @@ export function createRegressions(
       });
     }
     let items: FrozenCase[] = [];
+    let tested: ReturnType<RegressionStore['tested']> | undefined;
     try {
       if (ctx.replayOf) items = store.replay(ctx.replayOf, scope);
-      else {
+      else if (ctx.request === 'propose' && ctx.previousId) {
+        tested = store.tested(ctx.previousId, scope);
+        items = tested.cases;
+        Object.assign(evidence, tested.evidence);
+      } else {
         const existing = await read(repository, base);
         try {
           items = select(ctx, existing, full);
@@ -160,6 +167,7 @@ export function createRegressions(
     }
     await authorize();
     const snapshot = store.begin(ctx.assessment, items);
+    if (tested) snapshot.cases = tested.cases;
     const claimed = new Set<string>();
     async function execute(item: StoredCase, q: ReviewQuestion): Promise<Runtime> {
       if (item.id.startsWith('flow:')) return observeFlow(item, q, head, ctx.invoke);
@@ -172,11 +180,13 @@ export function createRegressions(
           item.change === 'existing' &&
           !ctx.changedPaths.some((p) => Object.hasOwn(item.files, p))
         ) {
-          const match = matchCI(ctx.ci, { ...plan.ci, repository, head });
+          const jobs = ctx.refreshCI ? await ctx.refreshCI() : ctx.ci;
+          const match = matchCI(jobs, { ...plan.ci, repository, head });
           if (match.decision !== 'investigate' && !claimed.has(match.key)) {
             claimed.add(match.key);
             if (match.decision === 'follow') {
               item.status = 'pending';
+              item.logs = [match.url];
               throw Error('CI is still running.');
             }
             item.reason = 'Covered by the reviewed CI step.';
@@ -214,7 +224,7 @@ export function createRegressions(
       });
     }
     for (const item of snapshot.cases) {
-      if (!item.selected) continue;
+      if (tested || !item.selected) continue;
       const q: ReviewQuestion = {
         id: key + digest(item.id),
         expected: safe(item.title),
@@ -232,7 +242,7 @@ export function createRegressions(
         await authorize();
         record(evidence, item, q, result);
       } catch {
-        const pending = item.status === 'pending' && !signal.aborted;
+        const pending = item.status === 'pending' && !!item.logs && !signal.aborted;
         item.status = pending ? 'pending' : 'blocked';
         item.reason =
           item.blocked ?? (pending ? 'Waiting for the matching CI step.' : 'The selected test could not be verified.');
@@ -248,7 +258,10 @@ export function createRegressions(
     }
     const changes = snapshot.cases.filter((item) => item.change !== 'existing');
     const result: SuiteResult = { evidence, maintenance: safe(ctx.maintenance || 'No additional test was proposed.') };
-    if (ctx.replayOf) result.maintenance = 'Replayed the pinned test selection without generation.';
+    if (ctx.replayOf)
+      result.maintenance = snapshot.cases.some((c) => c.run)
+        ? 'Replayed the pinned test selection without generation.'
+        : 'No pinned test could be replayed.';
     else if (changes.length) {
       if (changes.some((i) => !i.run))
         result.maintenance = 'The proposed tests need verified execution before publication.';
@@ -263,7 +276,7 @@ export function createRegressions(
         try {
           await authorizeWrite();
           const { query } = await github(repository, true);
-          const url = new URL('/qa/reviews/' + id, config.hosted.blackboxOrigin).href;
+          const url = new URL('/qa/reviews/' + (tested ? ctx.previousId : id), config.hosted.blackboxOrigin).href;
           result.proposal = await publishTests(scope, changes, query, authorizeWrite, url);
           result.maintenance = 'Verified ' + changes.length + ' regression test changes in a separate PR.';
         } catch {

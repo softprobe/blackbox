@@ -24,9 +24,9 @@ export async function observeCheck(item: StoredCase, plan: Plan, head: string, q
     const file = nativeFile(plan.native);
     const path = prefix(item.id) + file;
     const source = item.files[path]!;
-    const command = (plan.native === 'node' ? 'node --test ' : 'python -m unittest ') + path;
+    const command = (plan.native === 'node' ? 'node --test --test-reporter=tap ' : 'python -m unittest ') + path;
     // Only the isolated worker receives untrusted source. The path is validated by prefix.
-    native = await invoke('command', {
+    const request = {
       runtime: plan.native,
       revision: 'head',
       command:
@@ -38,8 +38,31 @@ export async function observeCheck(item: StoredCase, plan: Plan, head: string, q
         path +
         ' && ' +
         command,
-    });
-    if (!native.runId || native.method !== 'command' || native.sha !== head) throw Error('No native execution');
+    };
+    native = await invoke('command', request);
+    if (
+      !native.runId ||
+      native.method !== 'command' ||
+      native.sha !== head ||
+      !isDeepStrictEqual(native.input, request)
+    )
+      throw Error('No native execution');
+    const output = String(native.output.text);
+    item.logs = ['Native process exited ' + native.output.exit, output];
+    const passed = native.output.exit === 0;
+    if (plan.native === 'node') {
+      if (
+        !/^# tests [1-9]\d*$/m.test(output) ||
+        !/^# skipped 0$/m.test(output) ||
+        !/^# cancelled 0$/m.test(output) ||
+        !(passed ? /^# pass [1-9]\d*$/m.test(output) : output.includes('ERR_ASSERTION'))
+      )
+        throw Error('Unconfirmed test execution');
+    } else if (
+      !/^Ran [1-9]\d* tests? in /m.test(output) ||
+      !(passed ? /^OK$/m.test(output) : /^AssertionError/m.test(output))
+    )
+      throw Error('Unconfirmed test execution');
   }
   const input = { ...plan.input, revision: 'head' };
   const record = await invoke(plan.method, input);
@@ -62,8 +85,8 @@ export async function observeCheck(item: StoredCase, plan: Plan, head: string, q
   if (native) {
     // A failing test process alone is not sufficient to claim a product defect.
     if (native.output.exit !== (observation.verdict === 'passed' ? 0 : 1)) throw Error('Native result did not agree');
-    item.logs = ['Native process exited ' + native.output.exit, String(native.output.text)];
     observation.method = 'native';
+    observation.executor = 'Actions ' + native.runId + ' with observation ' + record.runId;
   } else item.logs = ['Observed ' + observation.actual];
   return observation;
 }
