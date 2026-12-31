@@ -4,6 +4,13 @@ The hosted controller can give one Cursor Cloud Agent access to a pull request t
 
 Source inspection uses read-only GitHub trees and blobs. A runtime question starts a disposable Actions job on the trusted dispatcher repository. The workflow receives an opaque ID. It must authenticate the expected workflow, commit and run through GitHub OIDC before obtaining a temporary worker capability. The worker receives source archives from the controller, with no GitHub credentials. It can execute exploratory commands and independently observe HTTP responses and browser interactions on an isolated local service. Tool output, file contents and PR text are untrusted data. Only a recorded observation from the appropriate tool can support a runtime claim. Native command text alone cannot prove an application effect.
 
+Before asserting that text is absent in a browser, finish with a `wait` action on
+a visible result that identifies the completed view. Error documents and
+missing focus evidence leave a gap. For HTTP, check an expected error with
+`field: "status"`. Body assertions require a successful response. To exclude
+text, select a populated JSON field with `path` or supply a known positive
+substring of the response in `context`. Twright checks that marker independently.
+
 ## Controller integration
 
 Construct one InvestigationBroker per hosted service and run recover before accepting jobs. Route requests under /api/investigations/ to its handle method. For each authorized assessment, open a fresh session with its cancellation signal. Pass the session's server to CursorCloud.workspace. Persist the observations with that assessment and close both the session and agent in finally blocks. Revoke work on permission changes, cancellation and supersession. A missing worker, unsupported runtime or failed setup leaves an unanswered question.

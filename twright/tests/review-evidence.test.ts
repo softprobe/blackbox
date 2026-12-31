@@ -70,7 +70,7 @@ it('derives browser focus independently of the agent and anchors source findings
       ...record,
       method: 'browser',
       input: { path: '/', runtime: 'node', actions: [{ action: 'press', value: 'Escape' }] },
-      output: { focus: 'Email' },
+      output: { status: 200, focus: 'Email' },
     },
   ]);
   expect(res.observations[0]?.actual).toBe('Email');
@@ -115,14 +115,72 @@ it('does not copy browser text, HTTP response objects, URLs or multiline values 
       ...record,
       method: 'browser',
       input: { runtime: 'node', path: '/?customer=Private Customer', actions: [] },
-      output: { text: privateValue },
+      output: { status: 200, text: privateValue },
     },
   ]);
   const response = resolve({ ...claim, check: { ...claim.check, path: ['result'] } }, [
-    { ...record, output: { responses: [{ body: JSON.stringify({ result: { name: privateValue } }) }] } },
+    { ...record, output: { responses: [{ status: 200, body: JSON.stringify({ result: { name: privateValue } }) }] } },
   ]);
   for (const value of [page, response]) {
     expect(value.observations[0]?.actual).toMatch(/Differs/);
     expect(JSON.stringify(value)).not.toContain(privateValue);
   }
+});
+
+function browserCheck(
+  output: Record<string, unknown>,
+  field = 'text',
+  actions: object[] = [{ action: 'wait', selector: '#results' }],
+) {
+  return resolve({ ...claim, check: { evidence: 'r', field, op: 'excludes', value: 'Sold out' } }, [
+    {
+      ...record,
+      method: 'browser',
+      input: { runtime: 'node', path: '/', actions },
+      output,
+    },
+  ]);
+}
+
+it('requires successful browser navigation and a final positive readiness observation before asserting absence', () => {
+  const result = { status: 200, ready: true, text: 'Three available' };
+  for (const data of [
+    browserCheck({ ...result, status: 500 }),
+    browserCheck({ ...result, status: undefined }),
+    browserCheck({ ...result, ready: false, text: 'Loading' }),
+    browserCheck(result, 'text', []),
+    browserCheck(result, 'text', [
+      { action: 'wait', selector: '#results' },
+      { action: 'click', selector: 'button' },
+    ]),
+  ]) {
+    expect(data.observations).toEqual([]);
+    expect(data.questions[0]?.gap).toBeTruthy();
+  }
+  expect(browserCheck(result).observations[0]?.verdict).toBe('passed');
+  expect(browserCheck({ ...result, text: 'Sold out' }).observations[0]?.verdict).toBe('failed');
+});
+
+it('keeps unavailable focus distinct from an observed empty focus', () => {
+  const result = { status: 200, ready: true, text: 'Results' };
+  expect(browserCheck({ ...result, focus: null }, 'focus').questions[0]?.gap).toBeTruthy();
+  expect(browserCheck({ ...result, focus: '' }, 'focus').observations[0]?.verdict).toBe('passed');
+});
+
+it('requires HTTP success and a positive response context for exclusions but verifies explicit error status checks', () => {
+  const check = { evidence: 'r', field: 'body', op: 'excludes', value: 'Sold out' };
+  const inspect = (status: number, body: string, extra: object = {}) =>
+    resolve({ ...claim, check: { ...check, ...extra } }, [{ ...record, output: { responses: [{ status, body }] } }]);
+  for (const data of [
+    inspect(500, 'Results', { context: 'Results' }),
+    inspect(500, 'Service unavailable', { op: 'contains', value: 'unavailable' }),
+    inspect(200, 'Loading', { context: 'Results' }),
+    inspect(200, 'Loading'),
+    inspect(200, '{"state":""}', { path: ['state'] }),
+  ])
+    expect(data.questions[0]?.gap).toBeTruthy();
+  expect(inspect(500, 'Error', { field: 'status', op: 'equals', value: 500 }).observations[0]?.verdict).toBe('passed');
+  expect(inspect(500, 'Error', { field: 'status', op: 'equals', value: 200 }).observations[0]?.verdict).toBe('failed');
+  expect(inspect(200, 'Results', { context: 'Results' }).observations[0]?.verdict).toBe('passed');
+  expect(inspect(200, '{"state":"Sold out"}', { path: ['state'] }).observations[0]?.verdict).toBe('failed');
 });
