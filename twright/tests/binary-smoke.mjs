@@ -26,7 +26,34 @@ try {
   const dashboard = await site.fetch(new Request('https://review.example/runs'), {});
   assert.equal(dashboard.status, 200);
   assert.match(await dashboard.text(), /New QA run/);
-  console.log('The installed executable includes the hosted Twright dashboard.');
+  const { service } = await import(path.join(path.dirname(entry), 'qa-server.js'));
+  const hosted = await service({
+    data: path.join(root, 'reviews'),
+    credentials: path.join(root, 'not-provisioned'),
+    dispatchRepository: 'team/runner',
+    origin: 'https://callbacks.example',
+    cursorApiKey: 'unused',
+    webhookSecret: 'unused',
+    hosted: {
+      blackboxOrigin: 'https://review.example',
+      clientId: 'test',
+      clientSecret: 'unused',
+      slug: 'twright',
+      funded: false,
+    },
+  });
+  try {
+    const { createReviewPages } = await import(path.join(path.dirname(entry), 'review-pages.js'));
+    const page = createReviewPages({});
+    const response = await page(new Request('https://review.example/qa/reviews'), {});
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.match(html, /\/qa\/api\/reviews/);
+    assert.doesNotMatch(html, /__NONCE__|__TWRIGHT_FAVICON__|\/\* review \*\//);
+  } finally {
+    await hosted.close();
+  }
+  console.log('The installed executable includes the dashboard, review service and embedded report assets.');
   await run('init');
   assert.match(await run('validate'), /Validated 1 flows/);
   assert.deepEqual(await readdir(cwd), ['twright']);

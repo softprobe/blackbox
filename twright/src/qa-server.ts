@@ -8,6 +8,8 @@ import { CursorCloud } from './cursor-cloud.js';
 import { connect } from './github-app.js';
 import { profile, runQA } from './github-qa.js';
 import { automaticReview } from './github-review.js';
+import { createRegressions } from './hosted-regressions.js';
+import { createReviewRoutes } from './hosted-review.js';
 import { HostedAccess, type HostedConfig, hostedConfig, type Viewer } from './qa-access.js';
 import { pendingChecks } from './qa-checks.js';
 import { dashboardData } from './qa-dashboard.js';
@@ -15,6 +17,7 @@ import { attempts } from './qa-dispatch.js';
 import { digest, hostVideos, type LocalPublisher } from './qa-hosting.js';
 import { QaController, targets } from './qa-runner.js';
 import { QaStore } from './qa-store.js';
+import { createReviewPages } from './review-pages.js';
 
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
 const path = z.string().startsWith('/');
@@ -131,12 +134,27 @@ async function purgeRuns(root: string) {
   }
 }
 
-async function hosted(config: HostedConfig, factory?: HostedFactory) {
+const reviewService: HostedFactory = async (services) => {
+  const regressions = createRegressions(services);
+  return createReviewRoutes({
+    ...services,
+    regressions: regressions.run,
+    catalog: regressions.catalog,
+    forward: regressions.forward,
+    page: createReviewPages({ assessments: services.store.assessments, regressions: regressions.store }),
+  });
+};
+
+async function hosted(config: HostedConfig, factory: HostedFactory = reviewService) {
+  if (config.origin === config.hosted.blackboxOrigin)
+    throw Error('Hosted browser and callback origins must be distinct.');
   await mkdir(config.data, { recursive: true, mode: 0o700 });
   const store = new QaStore(join(config.data, 'qa.sqlite'));
   const access = new HostedAccess(store.db, config, (id) => routes?.disconnect(id));
-  const routes: HostedRoutes | undefined = await factory?.({ store, access, config });
-  const missing = async () => new Response('PR review is unavailable.', { status: 503 });
+  const routes = await factory({ store, access, config }).catch((error) => {
+    store.db.close();
+    throw error;
+  });
   const serve = async (request: Request) => {
     const url = new URL(request.url);
     if (url.pathname === '/healthz') return new Response('ok');
@@ -148,15 +166,15 @@ async function hosted(config: HostedConfig, factory?: HostedFactory) {
         request.method === 'POST' &&
         !url.search
       )
-        return routes ? routes.machine(request) : missing();
+        return routes.machine(request);
       if (url.pathname === '/' && request.method === 'GET')
         return Response.redirect(config.hosted.blackboxOrigin + '/qa', 303);
       return new Response(null, { status: 404 });
     }
-    if (url.pathname === '/qa/available' && request.method === 'GET' && routes)
+    if (url.pathname === '/qa/available' && request.method === 'GET')
       return new Response(null, { status: 204, headers: { 'X-Twright': 'available' } });
     if (url.pathname === '/qa') return Response.redirect(config.hosted.blackboxOrigin + '/qa/reviews', 303);
-    return access.handle(request, (r, v) => (routes ? routes.handle(r, v) : missing()));
+    return access.handle(request, (r, v) => routes.handle(r, v));
   };
   const server = createServer({ requestTimeout: 30000, headersTimeout: 10000 }, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
@@ -200,7 +218,7 @@ async function hosted(config: HostedConfig, factory?: HostedFactory) {
   return {
     server,
     async close() {
-      await Promise.all([routes?.close(), new Promise<void>((resolve) => server.close(() => resolve()))]);
+      await Promise.all([routes.close(), new Promise<void>((resolve) => server.close(() => resolve()))]);
       store.db.close();
     },
   };

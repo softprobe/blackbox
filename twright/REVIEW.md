@@ -8,3 +8,15 @@ Open the Twright link on a pull request or visit `/qa/reviews` after connecting 
 * **Test cases** explains the decision to keep, change or defer coverage. Filter the saved suite by status or change. The suite count includes unselected cases and excludes exploratory steps and CI jobs. Follow the separate test pull request when one exists.
 
 A report can be shared with someone who lacks access to source or recordings. Twright checks repository and workspace access on each request. A private or missing record stays unavailable.
+
+## Hosted service
+
+The Twright service uses one private SQLite database for repository connections,
+reviews and saved test versions. Deploy its browser routes under the Blackbox
+origin at `/qa/`. Send signed GitHub events to `/api/github/webhook` on the
+separate callback origin. Worker callbacks and the investigation tools share
+that origin. They require their own credentials. Browser sessions grant no
+access there. The Twright binary contains the reports and Watch assets.
+
+Open [the investigation guide](INVESTIGATIONS.md) for review policy and
+commands. Use [the GitHub guide](GITHUB.md) for a standalone runner.
