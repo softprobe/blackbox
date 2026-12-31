@@ -1,10 +1,17 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { AssessmentStore } from '../dist/qa-assessment.js';
 import { createReviewPages } from '../dist/review-pages.js';
 
-export async function fixture() {
+export async function fixture({ clip, frame, preview = false } = {}) {
+  const hash = clip
+    ? createHash('sha256')
+        .update(await readFile(clip))
+        .digest('hex')
+    : undefined;
   const db = new DatabaseSync(':memory:');
   const assessments = new AssessmentStore(db);
   const scope = {
@@ -107,6 +114,24 @@ export async function fixture() {
       reason: 'Covers form fields.',
       framework: 'twright',
       status: 'failed',
+      steps: [
+        { line: 3, status: 'passed' },
+        { line: 4, status: 'failed' },
+      ],
+      logs: [
+        'Checkout opened. Focus moved to the email field.',
+        'Escape pressed. Expected focus on Cart, received Email.',
+      ],
+      files: {
+        'twright/regressions/checkout-keyboard/scenario.flow.md':
+          '## Steps\n\n1. Open the checkout dialog.\n2. Press Escape.\n\n## Expected Outcome\n- The cart receives focus.',
+        'twright/regressions/checkout-keyboard/driver.mjs':
+          'export async function dismiss({ page }) {\n  await page.keyboard.press("Escape");\n  await expect(page.getByRole("button", {name: "Cart"})).toBeFocused();\n}',
+        'twright/regressions/checkout-keyboard/case.injection.ts':
+          'export function inventory(ctx) {\n  return ctx.json({ available: true });\n}',
+        'twright/regressions/checkout-keyboard/case.json': '{"visible":"Cart"}',
+      },
+      video: hash,
       run: {
         ...run,
         actions: dialog.actions,
@@ -120,14 +145,31 @@ export async function fixture() {
       version: 'ea20021',
       framework: 'native',
       status: 'passed',
-      run: { id: 'button-run' },
+      run: {
+        id: 'button-run',
+        actions: ['Click close.'],
+        expected: 'Checkout disappears.',
+        actual: 'Checkout disappears.',
+      },
+      files: { 'twright/regressions/close-button/case.test.mjs': 'test("Close",()=>{assert.equal(true,true)})' },
       reason: 'Existing pointer coverage.',
       title: 'Click Close to dismiss checkout',
       change: 'existing',
     },
   ];
-  const regressions = { view: () => ({ head, cases }) };
-  const pages = createReviewPages({ assessments, regressions });
+  const regressions = {
+    view: (id) => (id === assessment.id ? { head, cases } : undefined),
+    media: (id, runId) => (id === assessment.id && runId === run.id ? clip : undefined),
+    live: () => ({ frame, message: 'Checking keyboard focus' }),
+  };
+  const pages = createReviewPages({
+    assessments,
+    regressions,
+    spanForRun: async (review, item) =>
+      review.id === assessment.id && item.run?.id === run.id
+        ? { trace: 'a'.repeat(32), span: 'b'.repeat(16) }
+        : undefined,
+  });
   const overview = { assessment, state: 'complete', title: 'Improve keyboard navigation in checkout' };
   const detail = {
     ...overview,
@@ -174,7 +216,7 @@ export async function fixture() {
       const request = new Request(origin + req.url, { headers: req.headers, method: req.method });
       const path = new URL(request.url).pathname;
       const response =
-        !req.headers.cookie?.includes('fixture=yes') || !rights.has('report')
+        (!preview && !req.headers.cookie?.includes('fixture=yes')) || !rights.has('report')
           ? new Response(null, { status: 401 })
           : path === '/qa/api/reviews'
             ? Response.json({ reviews: [overview] })

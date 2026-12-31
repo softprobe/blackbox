@@ -169,7 +169,10 @@ function review(data, suite) {
   }
   const qfor = (o) => questions.find((q) => q.id === o.question);
   const related = (q) => observations.filter((o) => o.question === q.id);
-  const codeLink = (o, at = locations[o.question] || (o.method === 'source' ? o : null)) =>
+  const codeLink = (
+    o,
+    at = (o.revision === scope.head && locations[o.question]) || (o.method === 'source' ? o : null),
+  ) =>
     source &&
     at &&
     external(
@@ -184,11 +187,8 @@ function review(data, suite) {
       unknown: 'Observed on this commit. A regression has not been established.',
     })[comparisons[o.id]];
   const testLink = (c, finding) => {
-    const query = new URLSearchParams({ case: c.id, version: c.version });
-    if (c.run) query.set('run', c.run.id);
-    if (c.run?.step) query.set('step', String(c.run.step));
-    if (finding) query.set('finding', finding);
-    const anchor = link('/qa/watch/' + id + '?' + query, c.run ? 'Inspect test run →' : 'View case →');
+    const anchor = link(testURL(c, finding), c.run ? 'Inspect test run →' : 'View case →');
+    anchor.dataset.case = c.id;
     anchor.className = finding ? 'btn primary' : 'btn';
     return anchor;
   };
@@ -432,7 +432,8 @@ function review(data, suite) {
 const nullNode = () => document.createDocumentFragment();
 async function load() {
   try {
-    if (!id) return index(await api(endpoint));
+    if (location.pathname.startsWith('/qa/watch/')) return await showWatch();
+    if (!id) return await index(await api(endpoint));
     const [data, suite] = await Promise.all([api(endpoint), api('/qa/api/watch/' + id)]);
     const render = () => {
       try {
@@ -442,6 +443,9 @@ async function load() {
       }
     };
     render();
+    if (originFocus) {
+      [...document.querySelectorAll('[data-case]')].find((a) => a.dataset.case === originFocus)?.focus();
+    }
     window.onhashchange = () => {
       render();
       window.scrollTo(0, 0);
@@ -454,6 +458,9 @@ async function load() {
 window.onpageshow = (event) => {
   if (event.persisted) location.reload();
 };
-const requested = new URLSearchParams(location.search).get('finding');
-if (requested) history.replaceState(null, '', location.pathname + '#finding/' + encode(requested));
+const query = new URLSearchParams(location.search);
+const requested = query.get('finding');
+const originFocus = query.get('focus');
+if (requested && location.pathname.startsWith(base + '/'))
+  history.replaceState(null, '', location.pathname + '#finding/' + encode(requested));
 load();

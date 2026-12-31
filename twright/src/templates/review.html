@@ -82,6 +82,46 @@ select{font-size:13px}
  .topbar .trail b,.topbar .divider{display:none}
  .topbar .brand{font-size:19px}
 }
+.watch.wrap{width:min(1510px,94%);padding-top:26px}
+.watch-grid{display:grid;grid-template-columns:minmax(220px,1fr) minmax(250px,1.1fr) minmax(0,2.7fr);align-items:start;gap:16px;margin-top:22px}
+.watch-grid:has(>section[hidden]){grid-template-columns:minmax(220px,1fr) minmax(0,3.8fr)}
+.case-list{padding:19px 14px;max-height:calc(100vh - 260px);overflow:auto}
+.case-list summary{font-weight:650;letter-spacing:-.02em;font-size:17px}
+.case-list .lineup{font-size:12px}
+.case-list>div{margin-top:13px}
+.case-list select{font-size:12px;padding:6px;flex:1 1 92px;min-width:0}
+.case-link{display:grid;gap:7px;padding:13px 11px;border-radius:8px;color:var(--ink);font-size:14px;font-weight:550}
+.case-link:hover{background:var(--mist);text-decoration:none}
+.case-link[aria-current]{background:#eaf2ec;box-shadow:inset 3px 0 var(--green)}
+.watch #plan{list-style:none;padding:0;margin:0}
+.watch .step[aria-current]{box-shadow:inset 3px 0 var(--green)}
+.watch .step.failed[aria-current]{box-shadow:inset 3px 0 #ba4b3d}
+.watch .plan-head{padding:17px 20px}
+.watch .plan-body{min-height:0}
+.watch .step-text,.watch .tab,.watch .lower pre{font-size:13px}
+.watch .step-label,.watch .tab,.watch .lower summary{color:var(--sub)}
+.watch .failed .step-label{color:#a14337}
+.watch .tab.active{color:var(--green)}
+.watch .lower summary{font-size:14px}
+.watch .lower pre{background:#f6f8f7;color:#344a3f;margin:12px 0 0}
+.watch .code-tools #code-file{width:100%;max-width:100%}
+.watch #editor{padding:17px;background:#f5f7f5;max-height:440px}
+.watch #live-panel video,.watch #live-panel img{width:100%;max-height:54vh;border-radius:7px;background:#15201a}
+.execution{display:inline-block;max-width:240px;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+@media(max-width:1100px){
+ .watch-grid{grid-template-columns:minmax(220px,1fr) minmax(0,2.4fr)}
+ .watch-grid:has(>section[hidden]){grid-template-columns:minmax(0,1fr)}
+ .watch-grid .case-list{grid-column:1/-1;max-height:270px}
+}
+@media(max-width:760px){
+ .watch .watch-grid{display:flex;flex-direction:column;gap:12px}
+ .watch-grid>*{width:100%}
+ .watch .case-list{padding:13px}
+ .watch .workspace-body,.watch .lower{padding:15px}
+ .watch .plan-body{max-height:265px}
+ .watch .tabs{gap:13px}
+ .watch .workspace-head{padding:5px 12px}
+}
 </style>
 </head>
 <body>
@@ -90,6 +130,20 @@ select{font-size:13px}
 <div class="trail"><a href="/qa/connect">Repositories</a><form action="/qa/auth/logout" method="post"><button>Sign out</button></form></div>
 </div></header>
 <main class="wrap"><p role="status">Loading review…</p></main>
+<template id="watch-workspace">
+<section class="card workspace">
+<!-- tabs -->
+<div class="workspace-body">
+<div id="live-panel" role="tabpanel" aria-labelledby="live-tab"></div>
+<pre id="editor" role="tabpanel" aria-labelledby="edit" hidden></pre>
+<div id="generated" role="tabpanel" aria-labelledby="generated-tab" hidden>
+<div class="review-head"><div class="code-modes" role="group" aria-label="Source"></div></div>
+<!-- code viewer -->
+</div>
+</div>
+<!-- logs -->
+</section>
+</template>
 <script nonce="__NONCE__">
 'use strict';
 /* review */
