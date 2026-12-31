@@ -12,7 +12,11 @@ const workspace = z.object({
   role: z.enum(['owner', 'admin', 'member', 'viewer']),
   status: z.literal('active'),
 });
-const memberships = z.object({ user_id: z.uuid(), workspaces: z.array(workspace) });
+const memberships = z.object({
+  user_id: z.uuid(),
+  workspaces: z.array(workspace),
+  selected_workspace_id: z.uuid().nullish(),
+});
 const account = z.object({ id, login: z.string() });
 const repository = z.object({
   id,
@@ -358,8 +362,16 @@ export class HostedAccess {
             .max(120)
             .parse((await request.formData()).get('name'));
           const previous = await this.workspaces(session.blackbox.token);
-          if (!previous.workspaces.length)
+          if (previous.user_id !== session.blackbox.id) throw Error('Account changed');
+          if (!previous.workspaces.some((w) => w.role === 'owner')) {
             await json(this.origin + '/api/workspaces', session.blackbox.token, { name });
+            if (previous.selected_workspace_id)
+              await json(
+                this.origin + '/api/workspaces/' + previous.selected_workspace_id + '/select',
+                session.blackbox.token,
+                {},
+              );
+          }
           return redirect('/qa/connect');
         }
       }

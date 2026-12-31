@@ -34,7 +34,7 @@ function session() {
   const permissions = { pull: true, push: true, admin: true };
   const github = { id: 15, login: 'user' };
   const role = { role: 'owner', id: workspace, status: 'active', name: 'My <team>' };
-  const identity = { user_id: randomUUID(), workspaces: [role] };
+  const identity = { user_id: randomUUID(), workspaces: [role], selected_workspace_id: workspace };
   vi.mocked(appInstallation).mockResolvedValue({
     id: 1,
     app_id: 4,
@@ -53,6 +53,8 @@ function session() {
     if (url === origin + '/api/workspaces' && auth === 'Bearer bb') return Response.json(identity);
     if (url === origin + '/api/workspaces/' + workspace + '/review-access' && auth === 'Bearer bb')
       return Response.json({ workspace });
+    if (url === origin + '/api/workspaces/' + workspace + '/select' && auth === 'Bearer bb')
+      return Response.json({ selected_workspace_id: workspace });
     throw Error('Unexpected call');
   });
   vi.stubGlobal('fetch', calls);
@@ -114,6 +116,14 @@ it('restores the original deep link, requires two proven identities and never li
   expect(
     (await s.request('/qa/auth/link', 'POST', { authorization: 'Bearer bb', 'x-twright-link': '15' })).status,
   ).toBe(403);
+});
+it('allows a viewer to create a separate workspace and restores their Explorer selection', async () => {
+  const s = session();
+  await s.link();
+  s.role.role = 'viewer';
+  expect((await s.request('/qa/workspaces', 'POST', {}, new URLSearchParams({ name: 'QA' }))).status).toBe(303);
+  const writes = s.calls.mock.calls.filter(([, init]) => init.method === 'POST').map(([url]) => url);
+  expect(writes.slice(-2)).toEqual([origin + '/api/workspaces', origin + '/api/workspaces/' + workspace + '/select']);
 });
 it('checks the owner, funding, repository administration and explicit consent before enrollment', async () => {
   const s = session();
