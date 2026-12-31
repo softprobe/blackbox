@@ -67,7 +67,7 @@ The planner verifies the pinned macOS arm64 Cursor archive before exposing the c
 
 ## Automatic QA investigations
 
-Use a trusted host with a signed-in Cursor CLI and an installed GitHub App. Keep the profile and its driver outside the target checkout. The App reads a pinned revision and selected application files. It sends these excerpts and the scoped diff to sandboxed Cursor. Cursor authors each plain Markdown flow, native Playwright driver, ordered handler bindings, and separate TypeScript injection callback. It chooses follow-ups and can repair a broken implementation against the original requirements. A trusted adapter runs the generated files in a disposable sandbox, collects observations and repeats mismatches from identical inputs. Never import these files on the controller. Treat repository text and model output as untrusted. Only select files suitable for sharing with the configured Cursor account.
+Use a trusted host with a signed-in Cursor CLI and an installed GitHub App. Keep the profile and its driver outside the target checkout. The App reads a pinned revision and selected application files. It sends these excerpts and the scoped diff to sandboxed Cursor. Cursor authors each plain Markdown flow, native Playwright driver, ordered handler bindings, and separate TypeScript injection callback. It chooses follow-ups and can repair a broken implementation against the original requirements. A trusted adapter runs the generated files in a disposable sandbox, collects observations and records each verified mismatch once. Never import these files on the controller. Treat repository text and model output as untrusted. Only select files suitable for sharing with the configured Cursor account.
 
 ```bash
 qa=(--credentials "$HOME/.config/twright/app.json" --profile /path/to/qa.json --goal "Investigate baggage purchases" --out ./qa-evidence)
@@ -76,7 +76,7 @@ twright github qa "${qa[@]}" --pr 42
 twright github qa "${qa[@]}" --watch --publish
 ```
 
-Use one trigger at a time. A manual ref resolves once. A PR investigation uses the head and the base diff. The watcher polls GitHub for open, non-draft same-repository PRs and runs once per head. Stop it with Ctrl-C. Use one watcher per configuration. Add `--publish` to publish an App check on the exact head. A reproduced mismatch keeps the check red. Incomplete observations block the check. Passing individual probes establishes no claim about other scenarios. Findings are observations, not automatically attributed to the PR. Review a generated scenario before adopting it as a regression test.
+Use one trigger at a time. A manual ref resolves once. A PR investigation uses the head and the base diff. The watcher polls GitHub for open, non-draft same-repository PRs and runs once per head. Stop it with Ctrl-C. Use one watcher per configuration. Add `--publish` to publish an App check on the exact head. A verified mismatch keeps the check red. Incomplete observations block the check. Passing individual probes establishes no claim about other scenarios. Findings are observations, not automatically attributed to the PR. Review a generated scenario before adopting it as a regression test.
 
 ### Authoring and execution
 
@@ -84,11 +84,11 @@ A trusted profile names the repository, pinned deployment revision, deployed sou
 
 Cursor receives the goal, the first three approved source files, approved changed files and the scoped diff. It can request up to four more batches of approved application files. It decides which scenarios to investigate and when to stop within a budget of four scenarios and two repairs per scenario. Each test contains its own Markdown, one named Playwright handler per step, Arex callback, expected visible text and ordered delivery assertions. The JSON envelope transports files. It does not enumerate driver actions or allowed faults. A test includes a name, numbered Steps and one Expected Outcome, which Twright checks against exact visible text. The adapter receives this proposal as `probe` alongside `output`, `head` and `build` on stdin. Keep source, execution diagnostics and recordings private. See the [protocol](src/github-qa.ts).
 
-Do not treat an exploratory run as approval for a regression test. Check the test's assertions, code, imports and fixtures before adoption. Cursor can repair selectors and callbacks after seeing bounded diagnostics, with Markdown and expected observations held fixed. A failed reproduction, exhausted repair budget, unavailable deployment or missing evidence blocks the investigation. Verified mismatches stay red even if later scenarios pass. A hypothesis about cause cannot change the recorded verdict.
+Do not treat an exploratory run as approval for a regression test. Check the test's assertions, code, imports and fixtures before adoption. Cursor can repair selectors and callbacks after seeing bounded diagnostics, with Markdown and expected observations held fixed. An exhausted repair budget, unavailable deployment or missing evidence blocks the investigation. Verified mismatches stay red even if later scenarios pass. A hypothesis about cause cannot change the recorded verdict.
 
 ### Reviewing QA recordings
 
-Open `recordings.html` in the private investigation directory. Each browser run has its own video, including reproductions and failures. Expand the Playwright and Arex source under a recording and inspect its Markdown and execution evidence. The Travel OTA adapter uses `twright agent run --video` and places a finalized `video.webm` in each attempt directory. Adapters must provide this recording for completed experiments. Startup failures before a browser opens have no video. Keep these files private. By default the GitHub Check contains the text summary only.
+Open `recordings.html` in the private investigation directory. Each browser run has its own video, including optional base comparisons and failures. Expand the Playwright and Arex source under a recording and inspect its Markdown and execution evidence. The Travel OTA adapter uses `twright agent run --video` and places a finalized `video.webm` in each attempt directory. Adapters must provide this recording for completed experiments. Startup failures before a browser opens have no video. Keep these files private. By default the GitHub Check contains the text summary only.
 
 ### Review a PR and save a test
 
@@ -107,7 +107,7 @@ The second command fetches the four saved files at one SHA and runs them through
 
 ### Inspect a QA run
 
-Open **View run in Twright** on the App comment. Sign in with the reviewer account for that repository. The dashboard lists published runs and lets you switch between the original and repeat, play each recording, read the Markdown, inspect the generated driver and injection, and verify the Java deliveries. A browser exception remains a failure even when the final heading appears. Open the linked GitHub review to request a regression or follow its existing PR. A viewer login grants no GitHub write access.
+Open **View run in Twright** on the App comment. Sign in with the reviewer account for that repository. The dashboard lists published runs and lets you compare the head and base when both are available, play each recording, read the Markdown, inspect the generated driver and injection, and verify the Java deliveries. A browser exception remains a failure even when the final heading appears. Open the linked GitHub review to request a regression or follow its existing PR. A viewer login grants no GitHub write access.
 
 With a trusted recording service configured, publication includes the scenario and generated test source. Only enable this for a repository whose reviewers may see those files. Twright uploads a limited view of the evidence with no HTTP bodies, session identifiers, raw trace archives or logs. The original evidence remains on the controller. See [deployment and sign-in](recordings/README.md).
 
@@ -121,4 +121,13 @@ Sign in as a run operator. Choose **New QA run**, a connected repository and an 
 
 ### Automatic cloud review
 
-A signed GitHub pull request event can start the same investigation. Cursor Cloud Agents plans multiple distinct flows using the approved source and diff. Playwright runs them with Arex injection. Twright repeats mismatches in a fresh sandbox, then checks the same test against the PR base before attributing a regression. If the problem is present on both revisions, the review identifies it as pre-existing. The App posts the findings and links one test PR containing the verified new cases. Open the test PR branch with **Saved regressions** to rerun them. Keep this test PR separate from the application change until reviewed.
+A signed GitHub pull request event can start the same investigation. Cursor Cloud Agents plans multiple distinct flows using the approved source and diff. Playwright runs them with Arex injection. A verified mismatch fails the test on its first execution. Twright checks the same scenario on the PR base before attributing a regression. If the problem is present on both revisions, the review identifies it as pre-existing. The App posts the findings and links one test PR containing the verified new cases. Open the test PR branch with **Saved regressions** to rerun them. Keep this test PR separate from the application change until reviewed.
+
+
+### Review evidence
+
+A review follows one pull request and a pinned pair of revisions. A change in the refs, requirements, suite, policy or selected scope starts a new assessment. Completed observations remain attached to their original assessment. A late result cannot change the current decision.
+
+Source review can establish a code defect. A claim about runtime behavior needs an independent observation on the reviewed build. A temporary check can establish a finding without creating a test. A matching failure on the base indicates an existing issue. A pass on the base supports regression attribution only when the assertion, method, inputs and environment match.
+
+Verified violations fail the review. Outstanding required checks need action. An empty scope is neutral. No additional execution is necessary to confirm a verified mismatch. A retry performed by the customer remains a step in the same test.
