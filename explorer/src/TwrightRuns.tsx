@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { WorkspaceView } from "./auth/workspaceView";
 import { workerAuthBearer } from "./auth/workspaces";
-import { currentTwrightUrl, twrightUrl } from "./twrightRoute";
+import { currentTwrightUrl, openQa, twrightUrl } from "./twrightRoute";
 
 const root = "/qa/workspace";
 
@@ -18,10 +18,17 @@ export function useTwrightAvailability(signedIn: boolean) {
   return signedIn && available;
 }
 
+export interface ReviewTarget {
+  repository:string; ref:string; head:string; base:string; label:string; kind:"pr"; saved:boolean; draft:boolean;
+}
+
 // Watch brings its own document and styles. Explorer owns authentication and history.
 type Dashboard = Window & {
   mountTwright: (host: {
     request: (path: string, init?: RequestInit) => Promise<Response>;
+    launch: boolean;
+    review?: ReviewTarget;
+    cancelReview: () => void;
     href: typeof twrightUrl;
     location: () => URL;
     navigate: (url: string, replace: boolean) => void;
@@ -31,7 +38,7 @@ type Dashboard = Window & {
 export async function twrightRequest(workspaceId: string, path: string, init: RequestInit, signal: AbortSignal) {
   const write = init.method === "POST";
   const allowed = write
-    ? /^\/api\/qa\/(start|stop)$/
+    ? /^\/api\/(?:qa\/(?:start|stop)|library)$/
     : /^\/(api\/(qa|runs(\/[a-f0-9]{32})?)|watch\/[a-f0-9]{64}\.webm)$/;
   if (!allowed.test(path) || (!write && init.method && init.method !== "GET")) throw Error("Invalid Twright request");
   const token = await workerAuthBearer();
@@ -51,7 +58,7 @@ export async function twrightRequest(workspaceId: string, path: string, init: Re
   });
 }
 
-export function TwrightRuns({ workspace, available }: { workspace: WorkspaceView; available: boolean | null }) {
+export function TwrightRuns({ workspace, available, review }: { workspace: WorkspaceView; available: boolean | null; review?: ReviewTarget }) {
   const [error, setError] = useState<number>();
   const dispose = useRef<() => void>();
   useEffect(() => {
@@ -83,6 +90,11 @@ export function TwrightRuns({ workspace, available }: { workspace: WorkspaceView
     try {
       const restore = dashboard.mountTwright({
         request,
+        review,
+        cancelReview() {
+          if (review && !signal.aborted) openQa("pulls", {repo:review.repository, pr:review.ref});
+        },
+        launch: new URLSearchParams(location.search).has("launch"),
         href: twrightUrl,
         location: () => new URL(currentTwrightUrl() ?? twrightUrl(), location.origin),
         navigate(url, replace) {

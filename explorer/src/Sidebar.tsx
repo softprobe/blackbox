@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { UserProfileView } from "./auth/userProfile";
 import type { WorkspaceView } from "./auth/workspaceView";
 import { SoftprobeMark, SoftprobeWordmark } from "./brand/SoftprobeWordmark";
+import { openQa, twrightPage, twrightPages, type TwrightPage } from "./twrightRoute";
 import { useT } from "./i18n";
 
 export type ProductScreen =
@@ -41,6 +42,22 @@ export function Sidebar({
   twrightAvailable = false,
 }: SidebarProps) {
   const t = useT();
+  const current = activeScreen === "twright" ? twrightPage() : null;
+  function qaTab(page: TwrightPage, path: string) {
+    const label = twrightPages[page];
+    return (
+      <button type="button" className={`nav-item ${current === page ? "active" : ""}`}
+        aria-label={label} data-label={label} aria-current={current === page ? "page" : undefined}
+        onClick={() => {
+          const repo = current && page !== "repositories" && page !== "connections"
+            ? new URLSearchParams(window.location.search).get("repo") ?? "" : "";
+          openQa(page, { repo });
+        }}>
+        <span className="nav-icon"><svg viewBox="0 0 20 20" aria-hidden="true"><path d={path} /></svg></span>
+        <span>{label}</span>
+      </button>
+    );
+  }
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem("softprobe.sidebar.collapsed.v1") === "1"; }
     catch { return false; }
@@ -169,25 +186,18 @@ export function Sidebar({
           <span>{t("nav.traces")}</span>
         </button>
 
-        {twrightAvailable ? (
-          <button
-            type="button"
-            className={`nav-item ${activeScreen === "twright" ? "active" : ""}`}
-            aria-label="Twright" data-label="Twright"
-            aria-current={activeScreen === "twright" ? "page" : undefined}
-            onClick={() => onNavigate("twright")}
-          >
-            <span className="nav-icon">
-              <svg viewBox="0 0 20 20" aria-hidden="true">
-                <rect x="3" y="3" width="14" height="14" rx="3" />
-                <path d="m7 10 2 2 4-4" />
-              </svg>
-            </span>
-            <span>Twright</span>
-          </button>
-        ) : null}
+        {twrightAvailable && <>
+          <div className="nav-label manage-label">Twright</div>
+          {qaTab("pulls", "M5 7v6M3 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M3 15a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 15a2 2 0 1 0 4 0 2 2 0 1 0-4 0M15 13V8q0-3-3-3h-2m2.5-2.5L10 5l2.5 2.5")}
+          {qaTab("flows", "M2 6V4h6l2 2h8v10H2zM2 8h16")}
+          {qaTab("runs", "M4 4h12v12H4zM8 7l5 3-5 3V7z")}
+        </>}
 
         <div className="nav-label manage-label">{t("nav.group.manage")}</div>
+        {twrightAvailable && <>
+          {qaTab("repositories", "M5 2h11v15H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM3 15q0-2 2-2h11M7 5v5")}
+          {qaTab("connections", "M8 12l4-4m-1 6-2 2a3.5 3.5 0 0 1-5-5l2-2m8 2 2-2a3.5 3.5 0 0 0-5-5L9 6")}
+        </>}
 
         <button
           type="button"

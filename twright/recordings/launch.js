@@ -9,7 +9,10 @@ let controlState,
   activities = [];
 const liveId = () => selected().get('live');
 const activeJob = (job) => job && ['running', 'queued', 'stopping'].includes(job.status);
-const repoTargets = () => controlState?.catalog.find((c) => c.repository === $('repository').value)?.targets ?? [];
+const catalogTargets = () => controlState?.catalog.find((c) => c.repository === $('repository').value)?.targets ?? [];
+const reviewTarget = () => blackbox?.location().searchParams.has('launch') && blackbox.review;
+const repoTargets = () => reviewTarget() ? [reviewTarget()] : catalogTargets();
+const publishing = () => reviewTarget() && $('publish').checked;
 const revision = () => repoTargets().find((t) => t.kind === $('kind').value && t.ref === $('revision').value);
 const strategyNotes = {
   extend:
@@ -33,7 +36,21 @@ function availability() {
     : online
       ? 'No matching targets.'
       : 'The cloud controller is unavailable.';
-  $('submit-run').disabled = !online || !target || activeJob(controlState?.job);
+  const review = reviewTarget();
+  const busy = activeJob(controlState?.job);
+  const privateAllowed = !review || (!review.draft && catalogTargets().some((t) =>
+    t.kind === review.kind && t.ref === review.ref && t.head === review.head));
+  if (review) {
+    $('commit-label').textContent = (review.draft ? 'Draft · ' : '') +
+      'Head ' + review.head.slice(0, 12) + ' · Base ' + review.base.slice(0, 12);
+    $('publish-note').textContent = busy ? 'Another run is active. Wait for it to finish.' :
+      !privateAllowed && !publishing() ? 'This revision requires explicit publication to run.' :
+      review.saved ? 'Run the saved tests and report their results.' :
+      'Published reviews can also propose regression tests in a separate pull request.';
+  }
+  $('privacy').textContent = publishing() ? 'Visible to repository readers' : 'Private run · No repository changes';
+  $('submit-run').textContent = publishing() ? 'Run and publish' : 'Start QA run';
+  $('submit-run').disabled = !online || !target || busy || (!privateAllowed && !publishing());
 }
 function updateTargets(prefer) {
   const kind = $('kind').value;
@@ -41,18 +58,33 @@ function updateTargets(prefer) {
   const targets = repoTargets().filter((t) => t.kind === kind);
   $('revision').replaceChildren(...targets.map((t) => new Option(t.label, t.ref)));
   if (prefer && targets.some((t) => t.ref === prefer)) $('revision').value = prefer;
+  updateStrategy();
   availability();
+}
+function updateStrategy() {
+  const saved = revision()?.savedOnly || reviewTarget()?.saved;
+  $('strategy').disabled = !!saved;
+  if (saved) $('strategy').value = 'saved';
+  strategyChanged();
 }
 function showForm() {
   const state = controlState;
   if (!state) return;
-  if (activeJob(state.job)) return follow(state.job.id);
+  const review = reviewTarget();
+  if (!review && activeJob(state.job)) return follow(state.job.id);
   $('start-error').textContent = '';
-  $('repository').replaceChildren(...state.catalog.map((r) => new Option(r.repository, r.repository)));
-  if (state.catalog.some((r) => r.repository === current?.repository)) $('repository').value = current.repository;
+  $('publish-field').hidden = !review;
+  $('publish').checked = false;
+  for (const field of ['repository', 'kind', 'revision']) $(field).disabled = !!review;
+  const repos = review ? [review] : state.catalog;
+  $('repository').replaceChildren(...repos.map((r) => new Option(r.repository, r.repository)));
+  if (!review && repos.some((r) => r.repository === current?.repository)) $('repository').value = current.repository;
   $('kind').value = repoTargets().some((t) => t.kind === 'pr') ? 'pr' : 'branch';
-  updateTargets(current?.pr ? String(current.pr) : 'main');
-  strategyChanged();
+  if (review) {
+    $('strategy').value = review.saved ? 'saved' : 'extend';
+    $('goal').value = 'Review the PR diff and CI results. Verify affected behavior and add or update regression tests where needed.';
+  }
+  updateTargets(review ? review.ref : current?.pr ? String(current.pr) : 'main');
   $('launch').showModal();
 }
 async function command(path, data) {
@@ -263,7 +295,14 @@ $('resume').onclick = () => follow(controlState.job.id);
 $('dismiss').onclick = () => $('launch').close();
 $('repository').onchange = () => updateTargets();
 $('kind').onchange = () => updateTargets();
-$('revision').onchange = availability;
+$('launch').onclose = () => {
+  if (reviewTarget()) blackbox.cancelReview();
+};
+$('publish').onchange = availability;
+$('revision').onchange = () => {
+  updateStrategy();
+  availability();
+};
 $('strategy').onchange = strategyChanged;
 $('launch-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -277,6 +316,7 @@ $('launch-form').onsubmit = async (e) => {
       kind: target.kind,
       ref: target.ref,
       head: target.head,
+      ...(publishing() ? { publish: true, base: target.base, draft: target.draft } : {}),
       strategy,
       goal: strategy === 'saved' ? 'Run saved regression tests' : $('goal').value.trim(),
     });

@@ -18,8 +18,12 @@
 <p id="strategy-note" class="muted"></p>
 <div id="goal-field"><label for="goal">What should Cursor test?</label>
 <textarea id="goal" rows="4" maxlength="2000" placeholder="Describe the user journey, expected behavior and anything you want Cursor to investigate." required></textarea></div>
+<div id="publish-field" hidden>
+<label for="publish"><input type="checkbox" id="publish"> Publish the QA report on this GitHub pull request</label>
+<p class="muted" id="publish-note"></p>
+</div>
 <p role="alert" id="start-error"></p>
-<footer class="split"><span class="muted">Private run · No repository changes</span><button class="btn primary" id="submit-run">Start QA run</button></footer>
+<footer class="split"><span class="muted" id="privacy">Private run · No repository changes</span><button class="btn primary" id="submit-run">Start QA run</button></footer>
 </form></dialog>
 <section id="live" hidden>
 <div class="split">

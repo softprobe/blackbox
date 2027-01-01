@@ -15,6 +15,7 @@ import { pendingChecks } from './qa-checks.js';
 import { dashboardData } from './qa-dashboard.js';
 import { attempts } from './qa-dispatch.js';
 import { digest, hostVideos, type LocalPublisher } from './qa-hosting.js';
+import { createLibrary } from './qa-library.js';
 import { QaController, targets } from './qa-runner.js';
 import { QaStore } from './qa-store.js';
 import { runRedirect, workspaceConfig, workspaceDashboard } from './qa-workspace.js';
@@ -65,6 +66,8 @@ async function publish(
   credentials: string,
   publisher: LocalPublisher,
   signal: AbortSignal,
+  blackboxOrigin?: string,
+  draft = false,
 ) {
   const videos = await hostVideos(directory, repository, publisher);
   const data = await dashboardData(directory, repository, raw, videos);
@@ -85,7 +88,8 @@ async function publish(
   };
   await save();
   if (automatic) {
-    const { comment, testPR } = await automaticReview(credentials, repository, raw, url, signal);
+    const dashboard = blackboxOrigin ? blackboxOrigin + '/explorer?twright=runs&run=' + data.id : url;
+    const { comment, testPR } = await automaticReview(credentials, repository, raw, dashboard, signal, draft);
     data.comment = comment;
     for (const test of data.cases) if (test.origin === 'Cursor') test.regression = testPR;
     await save();
@@ -103,7 +107,7 @@ async function incoming(req: IncomingMessage, origin: string) {
   )
     return;
   const maximum =
-    path.startsWith('/api/attempts/') || path.startsWith('/api/investigations/')
+    path === '/qa/workspace/api/library' || path.startsWith('/api/attempts/') || path.startsWith('/api/investigations/')
       ? 1024 * 1024
       : path === '/api/github/webhook'
         ? 1500000
@@ -235,6 +239,7 @@ export async function service(config: Config, factory?: HostedFactory) {
   await mkdir(root, { recursive: true, mode: 0o700 });
   const blackbox = 'blackbox' in config ? config.blackbox : undefined;
   const store = new QaStore(join(config.data, 'qa.sqlite'), blackbox && { ...blackbox, repository });
+  const library = blackbox && createLibrary(store, { ...config, blackbox }, repository);
   const cloud = new CursorCloud(store.db, config.cursorApiKey);
   const checks = pendingChecks(store.db, config.credentials, repository);
   const adapter = attempts(config.credentials, config.dispatchRepository, config.origin);
@@ -247,8 +252,15 @@ export async function service(config: Config, factory?: HostedFactory) {
     goal: config.goal,
     webhookSecret: config.webhookSecret,
     webhookBranchPrefix: config.webhookBranchPrefix,
+    automatic: library?.automatic,
+    connected: library?.profileConnected,
     catalog: async () => targets(repository, (await client()).query),
     current: async (number) => (await client()).query('/pulls/' + number),
+    savedFiles: async (_number, base, head) =>
+      z
+        .object({ merge_base_commit: z.object({ sha: z.literal(base) }), files: z.array(z.unknown()) })
+        .parse(await (await client()).query('/compare/' + base + '...' + head)).files,
+    savedBot: async () => (await client()).app.slug + '[bot]',
     async recover() {
       await cloud.recover();
       await checks.recover();
@@ -275,10 +287,21 @@ export async function service(config: Config, factory?: HostedFactory) {
         };
         live.cloud = {
           workspace,
+          priorFailure: () => store.publishedFailure(repository, job.head),
           trackCheck: (check) => checks.track(job, check),
           ...adapter,
           publish: (directory, raw, automatic) =>
-            publish(directory, repository, raw, automatic, config.credentials, publisher, live.signal),
+            publish(
+              directory,
+              repository,
+              raw,
+              automatic,
+              config.credentials,
+              publisher,
+              live.signal,
+              blackbox?.origin,
+              live.publishDraft,
+            ),
         };
         const args = [
           '--credentials',
@@ -290,8 +313,8 @@ export async function service(config: Config, factory?: HostedFactory) {
           (job.kind === 'pr' ? '--pr=' : '--ref=') + job.ref,
           '--goal=' + job.goal,
         ];
-        if (job.automatic) args.push('--publish');
-        await runQA(args, live);
+        if (job.automatic || job.publish) args.push('--publish');
+        await runQA(args, live, blackbox?.origin);
       } finally {
         await workspace.close();
       }
@@ -308,9 +331,16 @@ export async function service(config: Config, factory?: HostedFactory) {
   const serve = async (request: Request) => {
     const { origin, pathname, search } = new URL(request.url);
     if (blackbox && origin === blackbox.origin) {
-      return workspaceDashboard(request, blackbox, (child, role) =>
-        site.fetch(child, { ...env, WORKSPACE_ROLE: role }),
-      );
+      return workspaceDashboard(request, blackbox, async (child, role) => {
+        if (library && pathname === '/qa/workspace/api/library') return library.serve(child, role);
+        if (
+          library &&
+          !library.profileConnected() &&
+          ['/qa/workspace/api/qa', '/qa/workspace/api/qa/start'].includes(pathname)
+        )
+          return new Response(null, { status: 403 });
+        return site.fetch(child, { ...env, WORKSPACE_ROLE: role });
+      });
     }
     if (blackbox && (search || request.method !== 'POST'))
       return request.method === 'GET' && !search

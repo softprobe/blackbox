@@ -1,7 +1,12 @@
 import { z } from 'zod';
+import { workspaceRepositories } from './library-git.js';
 import { httpsOrigin, memberships } from './qa-access.js';
 
-export const workspaceConfig = z.strictObject({ origin: httpsOrigin, workspaceId: z.uuid() });
+export const workspaceConfig = z.strictObject({
+  origin: httpsOrigin,
+  workspaceId: z.uuid(),
+  repositories: workspaceRepositories.optional(),
+});
 type Workspace = z.infer<typeof workspaceConfig>;
 type Access = 'shell' | 'member' | 'admin' | 'owner';
 const reject = (status: number) => new Response(null, { status });
@@ -59,7 +64,10 @@ export async function workspaceDashboard(
 
   const video = /^\/watch\/[a-f0-9]{64}\.webm$/.test(path);
   const operator = path === '/api/qa' || path === '/api/qa/start' || path === '/api/qa/stop';
-  if (operator) {
+  if (path === '/api/library') {
+    if (request.method !== 'POST') return reject(405);
+    if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') ?? '')) return reject(415);
+  } else if (operator) {
     if (request.method !== (path === '/api/qa' ? 'GET' : 'POST')) return reject(405);
   } else if (
     !(video && (read || request.method === 'HEAD')) &&

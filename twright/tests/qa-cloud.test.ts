@@ -20,6 +20,7 @@ const pull = {
   state: 'open',
   title: 'Checkout',
   user: { type: 'User' },
+  base: { ref: 'main', sha: 'd'.repeat(40), repo: { full_name: repository } },
   head: { sha: head, ref: 'feat/twright-cart', repo: { full_name: repository } },
 };
 const cfg = {
@@ -383,4 +384,34 @@ it('never cancels an existing workspace if Cursor rejects the new id', async () 
   expect(request).toHaveBeenCalledOnce();
   expect(db.prepare('SELECT id FROM agents').all()).toEqual([]);
   db.close();
+});
+
+it('does not start paid reviews after a repository or automation policy is paused', async () => {
+  const { db } = new QaStore(':memory:');
+  const current = vi.fn(cfg.current);
+  const execute = vi.fn(cfg.execute);
+  let connected = false;
+  let automatic = true;
+  const controller = new QaController(db, {
+    ...cfg,
+    current,
+    execute,
+    connected: () => connected,
+    automatic: () => automatic,
+  });
+  try {
+    expect(await (await controller.webhook(send())).json()).toEqual({ ignored: true });
+    expect(current).not.toHaveBeenCalled();
+    connected = true;
+    automatic = false;
+    expect(await (await controller.webhook(send())).json()).toEqual({ ignored: true });
+    automatic = true;
+    expect((await controller.webhook(send())).status).toBe(202);
+    automatic = false;
+    await controller.tick();
+    expect(execute).not.toHaveBeenCalled();
+    expect(db.prepare('SELECT status FROM jobs').get()).toEqual({ status: 'stopped' });
+  } finally {
+    db.close();
+  }
 });

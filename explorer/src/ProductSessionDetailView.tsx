@@ -23,6 +23,7 @@ import {
   mapSessionTechnical,
 } from "./productSessionMap";
 import { RichPayloadView } from "./RichPayloadView";
+import { SessionVariation } from "./SessionVariation";
 import { buildSessionTestPrompt, type SessionTestPlatform } from "./sessionTestPrompt";
 import { filterSessionSpansForObservation, isArexReplaySpan } from "./spUnifiedTrace";
 import {
@@ -61,6 +62,7 @@ type Props = {
   selectedFindingId?: string;
   onSelectFinding: (findingId: string) => void;
   onFindingUpdated: (finding: FindingItem) => void;
+  canInvestigate?: boolean;
   selectedStepId?: string;
   viewMode?: SessionViewMode;
   config?: ExplorerConfig | null;
@@ -380,6 +382,7 @@ export function ProductSessionDetailView({
   selectedFindingId,
   onSelectFinding,
   onFindingUpdated,
+  canInvestigate,
   selectedStepId: graphStepId,
   viewMode: viewModeProp = "trajectory",
   config = null,
@@ -817,6 +820,8 @@ export function ProductSessionDetailView({
     (n) => n.id === selected?.id || selectionSpanId(n.id) === selectedStepId,
   );
 
+  const sourceSpan = viewMode === "e2e" ? selectedE2eSpan : selectedDetail;
+  const sourceDetail = sourceSpan && details.get(sourceSpan.span_id);
   const agent = listSummary?.agent_name || finding?.agent || "—";
   const metaLine = `${agent} · ${clock.date}${clock.time ? ` · ${clock.time}` : ""} · ${t("psd.llmCalls", { n: trajectory.roundCount })}`;
 
@@ -886,6 +891,11 @@ export function ProductSessionDetailView({
             </p>
           </div>
           <div className="finding-actions">
+            {canInvestigate && !demoMode && sourceSpan && sourceDetail &&
+              sourceSpan.trace_id === sourceDetail.trace_id && !isArexReplaySpan(sourceSpan, sourceDetail) && (
+                <SessionVariation key={sourceDetail.trace_id + sourceDetail.span_id}
+                  workspaceId={workspaceId} span={sourceDetail} />
+              )}
             {!demoMode ? (
               <button
                 type="button"

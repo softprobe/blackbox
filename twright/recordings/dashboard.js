@@ -169,6 +169,14 @@ async function loadRun() {
   historyList();
   if (liveId()) return liveShell();
   $('live').hidden = true;
+  if (blackbox?.launch && !id) {
+    blackbox.launch = false;
+    empty('New QA run', 'Select a repository and a target in the QA run form.');
+    await pollLive();
+    if (mine === generation && controlState) showForm();
+    else if (mine === generation) empty('QA run unavailable', 'Check your workspace permissions and the cloud connection.');
+    return;
+  }
   pollLive();
   $('panel').replaceChildren();
   empty('Loading run…');
@@ -223,7 +231,7 @@ async function start() {
   }
   $('main').hidden = false;
   $('menu').hidden = false;
-  if (!route() && !liveId() && list.length) navigate(runHref(list[0].id), true);
+  if (!blackbox && !route() && !liveId() && list.length) navigate(runHref(list[0].id), true);
   filters();
   await loadRun();
   return true;
@@ -584,6 +592,11 @@ if (location.pathname.startsWith('/qa/workspace/')) {
       const all = $('empty').querySelector('a');
       all.href = runHref();
       all.target = '_top';
+      const back = all.cloneNode();
+      back.classList.add('return-runs');
+      back.textContent = '← All runs';
+      $('menu').after(back);
+      all.hidden = true;
       start().catch(() => {
         $('main').hidden = false;
         empty('Could not load Twright', 'Reload Blackbox to try again.');

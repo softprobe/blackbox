@@ -26,6 +26,16 @@ describe("Twright in Explorer", () => {
     const other = applyRouteToSearchParams(new URL(path, location.origin).searchParams, { kind: "tab", tab: "traces" });
     expect(other.toString()).toBe("tab=traces");
   });
+  it("keeps a nested Git selection through login without leaking it into telemetry", () => {
+    const path="/explorer?twright=flows&repo=team%2Frepo&ref=tests%2Fdraft&path=orders%2Fone.flow.md";
+    history.replaceState(null,"",path+"&access_token=secret");
+    const route=routeFromSearchParams(new URLSearchParams(location.search));
+    expect(route).toEqual({kind:"tab",tab:"twright"});
+    rememberTwrightRun();
+    expect(takeTwrightRun()).toBe(path);
+    const next=applyRouteToSearchParams(new URL(path,location.origin).searchParams,{kind:"tab",tab:"traces"});
+    expect(next.toString()).toBe("tab=traces");
+  });
   it("never reflects arbitrary redirects or auth fragments", () => {
     expect(twrightUrl("//example.com", "#access_token=x&attempt=2")).toBe("/explorer?twright=runs#attempt=2");
     expect(twrightUrl(null, "#live=abcd-1234")).toBe("/explorer?twright=runs#live=abcd-1234");
