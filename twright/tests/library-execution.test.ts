@@ -92,11 +92,21 @@ it('pins an exact file, a subtree or the repository and never dispatches a previ
   expect(download).not.toHaveBeenCalled();
 });
 
-async function running() {
+async function running(provisional = false) {
   const { call, job, launches } = setup();
   const [a, b] = await Promise.all([call('run'), call('run')]);
   expect(a).toEqual(b);
   const { id } = a as { id: string };
+  if (provisional) {
+    const initial = { ...job };
+    for (const status of ['requested', 'queued', 'waiting', 'pending', 'in_progress']) {
+      Object.assign(job, { status, display_title: 'Twright cloud attempt', head_repository: null, head_sha: null });
+      const result = await call('result', { id });
+      expect(result).toMatchObject({ run: { id, status: status === 'in_progress' ? 'running' : 'queued' } });
+      expect(download).not.toHaveBeenCalled();
+    }
+    Object.assign(job, initial);
+  }
   expect(await call('run')).toEqual(a);
   expect(launches).toHaveLength(1);
   expect(JSON.stringify(launches)).not.toContain('private scenario');
@@ -184,4 +194,35 @@ it.each([
     run: { status: 'error', files: [{ status: 'unverified' }, { status: 'unverified' }] },
   });
   expect(JSON.stringify(result)).not.toContain('unredacted');
+});
+
+it.each(['success', 'failure'])('waits out provisional GitHub metadata before accepting %s', async (conclusion) => {
+  const { call, id, report, job } = await running(true);
+  if (conclusion === 'success') {
+    job.conclusion = 'success';
+    for (const file of report.files) {
+      file.status = 'passed';
+      file.checks[0]!.status = 'passed';
+    }
+  }
+  expect(await call('result', { id })).toMatchObject({
+    run: { status: conclusion === 'success' ? 'passed' : 'failed', files: report.files },
+  });
+  expect(download).toHaveBeenCalledTimes(1);
+});
+
+it.each(['title', 'head_repository'])('rejects a completed job if %s is still provisional', async (field) => {
+  const { call, id, job } = await running(true);
+  if (field === 'title') job.display_title = 'Twright cloud attempt';
+  else Object.assign(job, { head_repository: null });
+  expect(await call('result', { id })).toMatchObject({ run: { status: 'error' } });
+  expect(download).not.toHaveBeenCalled();
+});
+
+it.each([{ id: 422 }, { run_attempt: 2 }])('never follows a different queued job or attempt %o', async (change) => {
+  const { call, job } = setup();
+  const { id } = (await call('run')) as { id: string };
+  Object.assign(job, { ...change, status: 'queued', display_title: '', head_repository: null });
+  expect(await call('result', { id })).toMatchObject({ run: { status: 'error' } });
+  expect(download).not.toHaveBeenCalled();
 });

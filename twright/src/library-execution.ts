@@ -160,27 +160,35 @@ async function refresh(ctx: ExecutionContext, run: Run): Promise<Run> {
     throw new ExecutionError('The original execution repository is unavailable.');
   const client = await connect(ctx.credentials, run.runner.repo, { actions: 'read' });
   const raw = await client.query('/actions/runs/' + run.job);
+  // GitHub may still be filling in the title, repository and commit on a new dispatch.
+  // Track only this exact run and attempt. Never use provisional metadata to accept evidence.
+  const identity = z.object({ id: z.literal(run.job), run_attempt: z.literal(1) });
+  const progress = identity
+    .extend({
+      status: z.enum(['requested', 'queued', 'waiting', 'pending', 'in_progress']),
+      conclusion: z.null().optional(),
+    })
+    .safeParse(raw);
+  if (progress.success) {
+    if (progress.data.status === 'in_progress' && run.status === 'queued')
+      return save(ctx, { ...run, status: 'running' });
+    return run;
+  }
   const repo = z.object({ full_name: z.literal(run.runner.repo) });
-  const job = z
-    .object({
-      id: z.literal(run.job),
+  const job = identity
+    .extend({
       path: z.literal('.github/workflows/' + workflow),
       head_sha: z.literal(run.runner.sha),
       head_branch: z.literal(run.runner.ref),
       event: z.literal('workflow_dispatch'),
       repository: repo,
       head_repository: repo,
-      run_attempt: z.literal(1),
       display_title: z.literal('Twright attempt ' + run.id),
-      status: z.string(),
+      status: z.literal('completed'),
       conclusion: z.string().nullable(),
     })
     .safeParse(raw);
   if (!job.success) return save(ctx, fail(run, 'The workflow identity or revision did not match this run.'));
-  if (job.data.status !== 'completed') {
-    if (job.data.status === 'in_progress' && run.status === 'queued') return save(ctx, { ...run, status: 'running' });
-    return run;
-  }
   if (!['success', 'failure'].includes(job.data.conclusion ?? ''))
     return save(ctx, fail(run, 'The workflow ended without completing this selection.'));
   try {

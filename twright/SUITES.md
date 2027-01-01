@@ -218,3 +218,7 @@ and only at the confirmed head of the default branch. In Connections, a failed
 GitHub check means the installation or its permissions need attention. The
 automatic review setting applies to the configured PR profile and its allowed
 branch prefix. Pausing it leaves capture, the library and manual runs available.
+
+GitHub can populate a dispatched job's title and repository after queueing it.
+Twright waits for completion on the original run ID and first attempt. It
+checks the full workflow identity and revision before downloading any report.
