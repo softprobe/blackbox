@@ -13,6 +13,7 @@ import {
 import type { WorkspaceView } from "./auth/workspaceView";
 import { SoftprobeWordmark } from "./brand/SoftprobeWordmark";
 import { AccountDeletionPanel } from "./AccountDeletionPanel";
+import { rememberTwrightRun } from "./twrightRoute";
 import { useT } from "./i18n";
 
 type Stage =
@@ -78,6 +79,7 @@ export function SignupView({ twright, onReady, initialStage = "access", inviteTo
     setError("");
     setBusy(true);
     try {
+      rememberTwrightRun();
       await signInWithGoogle(inviteRedirect, utmParams);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -102,6 +104,7 @@ export function SignupView({ twright, onReady, initialStage = "access", inviteTo
     }
     setBusy(true);
     try {
+      rememberTwrightRun();
       const outcome = await continueWithEmailPassword(email.trim(), password, utmParams);
       stashPendingAuthEvent(outcome, "email");
       window.location.assign(inviteRedirect || authCallbackUrl());

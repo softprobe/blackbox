@@ -10,40 +10,40 @@ import { profile, runQA } from './github-qa.js';
 import { automaticReview } from './github-review.js';
 import { createRegressions } from './hosted-regressions.js';
 import { createReviewRoutes } from './hosted-review.js';
-import { HostedAccess, type HostedConfig, hostedConfig, type Viewer } from './qa-access.js';
+import { HostedAccess, type HostedConfig, hostedConfig, httpsOrigin, type Viewer } from './qa-access.js';
 import { pendingChecks } from './qa-checks.js';
 import { dashboardData } from './qa-dashboard.js';
 import { attempts } from './qa-dispatch.js';
 import { digest, hostVideos, type LocalPublisher } from './qa-hosting.js';
 import { QaController, targets } from './qa-runner.js';
 import { QaStore } from './qa-store.js';
+import { runRedirect, workspaceConfig, workspaceDashboard } from './qa-workspace.js';
 import { createReviewPages } from './review-pages.js';
 
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
 const path = z.string().startsWith('/');
-const profileConfig = z
-  .strictObject({
-    data: path,
-    profile: path,
-    credentials: path,
-    dispatchRepository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
-    origin: z
-      .string()
-      .refine(
-        (value) => URL.canParse(value) && new URL(value).protocol === 'https:' && new URL(value).origin === value,
-      ),
+const profileConfig = z.strictObject({
+  data: path,
+  profile: path,
+  credentials: path,
+  dispatchRepository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+  origin: httpsOrigin,
+  cursorApiKey: z.string().trim().min(16),
+  webhookSecret: z.string().min(32),
+  webhookBranchPrefix: z
+    .string()
+    .regex(/^[a-zA-Z0-9_/-]+$/)
+    .optional(),
+  goal: z.string().trim().min(1).max(2000),
+});
+const standalone = profileConfig
+  .extend({
     viewerHashes: z.array(hash).min(1),
     operatorHashes: z.array(hash).min(1),
-    cursorApiKey: z.string().trim().min(16),
-    webhookSecret: z.string().min(32),
-    webhookBranchPrefix: z
-      .string()
-      .regex(/^[a-zA-Z0-9_/-]+$/)
-      .optional(),
-    goal: z.string().trim().min(1).max(2000),
   })
   .refine((c) => c.operatorHashes.every((h) => c.viewerHashes.includes(h)));
-export const configSchema = z.union([hostedConfig, profileConfig]);
+const integrated = profileConfig.extend({ blackbox: workspaceConfig }).refine((c) => c.origin !== c.blackbox.origin);
+export const configSchema = z.union([hostedConfig, standalone, integrated]);
 type Config = z.infer<typeof configSchema>;
 export type HostedRoutes = {
   handle(request: Request, viewer: Viewer): Promise<Response>;
@@ -233,13 +233,14 @@ export async function service(config: Config, factory?: HostedFactory) {
   if (revision !== 'head') throw Error('Cloud adapter must verify the exact SHA.');
   const root = join(config.data, 'investigations');
   await mkdir(root, { recursive: true, mode: 0o700 });
-  const store = new QaStore(join(config.data, 'qa.sqlite'));
+  const blackbox = 'blackbox' in config ? config.blackbox : undefined;
+  const store = new QaStore(join(config.data, 'qa.sqlite'), blackbox && { ...blackbox, repository });
   const cloud = new CursorCloud(store.db, config.cursorApiKey);
   const checks = pendingChecks(store.db, config.credentials, repository);
   const adapter = attempts(config.credentials, config.dispatchRepository, config.origin);
   const client = () => connect(config.credentials, repository, { contents: 'read', pull_requests: 'read' });
-  const bundle = new URL('./qa-site.mjs', import.meta.url);
-  const site = (await import(bundle.href)).default;
+  const bundle = './qa-site.mjs';
+  const site = (await import(bundle)).default;
   const token = randomBytes(32).toString('hex');
   const controller = new QaController(store.db, {
     repository,
@@ -301,19 +302,43 @@ export async function service(config: Config, factory?: HostedFactory) {
     RECORDINGS: store,
     CONTROL: controller,
     PUBLISHER_HASH: digest('Bearer ' + token),
-    VIEWER_HASHES: JSON.stringify(config.viewerHashes),
-    OPERATOR_HASHES: JSON.stringify(config.operatorHashes),
+    VIEWER_HASHES: JSON.stringify('viewerHashes' in config ? config.viewerHashes : []),
+    OPERATOR_HASHES: JSON.stringify('operatorHashes' in config ? config.operatorHashes : []),
   };
   const serve = async (request: Request) => {
-    const path = new URL(request.url).pathname;
-    if (path === '/healthz') return new Response('ok');
-    if (path === '/api/github/webhook') return controller.webhook(request);
-    if (path.startsWith('/api/attempts/')) return adapter.forward(request);
+    const { origin, pathname, search } = new URL(request.url);
+    if (blackbox && origin === blackbox.origin) {
+      return workspaceDashboard(request, blackbox, (child, role) =>
+        site.fetch(child, { ...env, WORKSPACE_ROLE: role }),
+      );
+    }
+    if (blackbox && (search || request.method !== 'POST'))
+      return request.method === 'GET' && !search
+        ? runRedirect(pathname, blackbox)
+        : new Response(null, { status: 404 });
+    if (pathname === '/api/github/webhook') return controller.webhook(request);
+    if (pathname.startsWith('/api/attempts/')) return adapter.forward(request);
+    if (blackbox) return new Response(null, { status: 404 });
     return site.fetch(request, env);
   };
   const server = createServer({ requestTimeout: 30000, headersTimeout: 10000 }, async (req, res) => {
     try {
-      const request = await incoming(req, config.origin);
+      if (req.method === 'GET' && req.url === '/healthz') {
+        res.end('ok');
+        return;
+      }
+      const origin = blackbox ? 'https://' + req.headers.host : config.origin;
+      if (blackbox) {
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        if (origin !== config.origin && origin !== blackbox.origin) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+      }
+      const request = await incoming(req, origin);
       const response = request ? await serve(request) : new Response(null, { status: 413 });
       const body = Buffer.from(await response.arrayBuffer());
       res.writeHead(response.status, Object.fromEntries(response.headers));

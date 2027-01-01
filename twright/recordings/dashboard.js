@@ -73,8 +73,22 @@ let list = [],
 const test = () => current.cases[caseNo],
   run = () => test().runs[attempt];
 const tabs = ['Replay', 'Markdown', 'Generated Code', 'Trace'];
-const route = () => location.pathname.split('/')[2];
-const selected = () => new URLSearchParams(location.hash.slice(1));
+let blackbox;
+const request = (path, init) => blackbox ? blackbox.request(path, init) : fetch(path, init);
+const route = () => blackbox ? blackbox.location().searchParams.get('run') : location.pathname.split('/')[2];
+const selected = () => new URLSearchParams((blackbox ? blackbox.location() : location).hash.slice(1));
+function runHref(id, hash = '') {
+  return blackbox ? blackbox.href(id, hash) : '/runs' + (id ? '/' + id : '') + hash;
+}
+function navigate(url, replace = false) {
+  if (blackbox) blackbox.navigate(url, replace);
+  else history[replace ? 'replaceState' : 'pushState'](null, '', url);
+}
+let recording;
+function releaseRecording() {
+  if (recording) URL.revokeObjectURL(recording);
+  recording = undefined;
+}
 const params = (data, key, total) => Math.min(total - 1, Math.max(0, (Number(data.get(key)) || 1) - 1)) | 0;
 const checkbox = (b, on) => b.setAttribute('aria-pressed', String(on));
 function historyList() {
@@ -93,7 +107,7 @@ function historyList() {
   }
   for (const info of matches) {
     const a = el('a', '', 'run');
-    a.href = '/runs/' + info.id;
+    a.href = runHref(info.id);
     a.setAttribute('aria-current', String(info.id === route()));
     const head = label(info.pr ? 'branch' : 'manual', info.pr ? 'PR #' + info.pr : 'Manual run');
     const state = label(info.failed ? 'failed' : 'passed', '', info.failed ? 'result' : 'result ok');
@@ -112,7 +126,7 @@ function historyList() {
       if (e.ctrlKey || e.metaKey || e.shiftKey) return;
       e.preventDefault();
       $('history').classList.remove('open');
-      history.pushState(null, '', a.href);
+      navigate(a.href);
       loadRun();
     };
     $('runs').append(a);
@@ -137,6 +151,7 @@ function empty(message, hint = '') {
   $('hint').textContent = hint;
 }
 function signIn() {
+  if (blackbox) return;
   $('new-run').hidden = true;
   $('resume').hidden = true;
   current = null;
@@ -148,6 +163,7 @@ function signIn() {
   $('auth').hidden = false;
 }
 async function loadRun() {
+  releaseRecording();
   const id = route(),
     mine = ++generation;
   historyList();
@@ -161,7 +177,7 @@ async function loadRun() {
     return;
   }
   try {
-    const response = await fetch('/api/runs/' + id);
+    const response = await request('/api/runs/' + id);
     if (mine !== generation) return;
     if (response.status === 401) return signIn();
     if (response.status === 404)
@@ -193,7 +209,7 @@ async function loadRun() {
   }
 }
 async function start() {
-  const response = await fetch('/api/runs');
+  const response = await request('/api/runs');
   if (response.status === 401) {
     signIn();
     return false;
@@ -201,11 +217,13 @@ async function start() {
   if (!response.ok) throw Error();
   clearInterval(authTimer);
   list = await response.json();
-  $('auth').hidden = true;
+  if (!blackbox) {
+    $('auth').hidden = true;
+    $('logout').hidden = false;
+  }
   $('main').hidden = false;
-  $('logout').hidden = false;
   $('menu').hidden = false;
-  if (!route() && !liveId() && list.length) history.replaceState(null, '', '/runs/' + list[0].id);
+  if (!route() && !liveId() && list.length) navigate(runHref(list[0].id), true);
   filters();
   await loadRun();
   return true;
@@ -216,9 +234,10 @@ function syncLink() {
   if (attempt) data.set('attempt', attempt + 1);
   if (tab) data.set('tab', tabs[tab].toLowerCase());
   if (tab === 2 && file === 'injection') data.set('file', file);
-  history.replaceState(null, '', location.pathname + (data.size ? '#' + data : ''));
+  navigate(runHref(route(), data.size ? '#' + data : ''), true);
 }
 function render() {
+  releaseRecording();
   const c = test(),
     r = run(),
     pr = current.pr;
@@ -362,7 +381,16 @@ function overview(panel) {
       screen.replaceChildren(error);
     }
   };
-  video.src = '/watch/' + r.video + '.webm';
+  const media = '/watch/' + r.video + '.webm';
+  if (!blackbox) video.src = media;
+  else request(media).then(async (response) => {
+    if (!response.ok) throw Error();
+    const data = await response.blob();
+    if (video.isConnected) {
+      recording = URL.createObjectURL(data);
+      video.src = recording;
+    }
+  }).catch(() => video.dispatchEvent(new Event('error')));
   screen.append(video);
   const caption = el('div', '', 'split player-label');
   const viewTrace = button(
@@ -543,49 +571,70 @@ function trace(panel) {
 $('query').oninput = historyList;
 $('menu').append(icon('menu'));
 $('menu').onclick = () => $('history').classList.toggle('open');
-$('logout').append(icon('logout'));
-$('logout').onclick = async () => {
-  await fetch('/session/logout', { method: 'POST' });
-  location.reload();
-};
 $('query').before(icon('search'));
-$('login').onsubmit = async (e) => {
-  e.preventDefault();
-  const form = new FormData(e.target);
-  const text = form.get('user') + ':' + form.get('password');
-  const auth = btoa(String.fromCharCode(...new TextEncoder().encode(text)));
-  const reply = await fetch('/session', { method: 'POST', headers: { Authorization: 'Basic ' + auth } });
-  if (!reply.ok) {
-    $('login-error').textContent =
-      reply.status === 401 ? 'Incorrect username or password.' : 'Sign-in is unavailable. Reload to try again.';
-    return;
+if (location.pathname.startsWith('/qa/workspace/')) {
+  document.body.classList.add('embedded');
+  window.addEventListener('pagehide', releaseRecording);
+  if (parent === window) {
+    const id = location.pathname.split('/')[4];
+    location.replace('/explorer?twright=runs' + (/^[a-f0-9]{32}$/.test(id) ? '&run=' + id : ''));
+  } else {
+    window.mountTwright = (host) => {
+      blackbox = host;
+      const all = $('empty').querySelector('a');
+      all.href = runHref();
+      all.target = '_top';
+      start().catch(() => {
+        $('main').hidden = false;
+        empty('Could not load Twright', 'Reload Blackbox to try again.');
+      });
+      return loadRun;
+    };
   }
-  e.target.reset();
-  location.reload();
-};
-$('pair').onclick = async () => {
-  clearInterval(authTimer);
-  const result = await fetch('/session/request', { method: 'POST' });
-  if (!result.ok) {
-    $('login-error').textContent = 'Could not start sign-in.';
-    return;
-  }
-  const { code } = await result.json();
-  $('pairing').hidden = false;
-  $('command').textContent = 'twright github dashboard --viewer viewer.json --approve ' + code;
-  const expiry = Date.now() + 180000;
-  authTimer = setInterval(async () => {
-    if (Date.now() > expiry) {
-      clearInterval(authTimer);
-      $('pairing').hidden = true;
-      $('login-error').textContent = 'Request expired. Start a new sign-in.';
+} else {
+  $('logout').append(icon('logout'));
+  $('logout').onclick = async () => {
+    await fetch('/session/logout', { method: 'POST' });
+    location.reload();
+  };
+  $('login').onsubmit = async (e) => {
+    e.preventDefault();
+    const form = new FormData(e.target);
+    const text = form.get('user') + ':' + form.get('password');
+    const auth = btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+    const reply = await fetch('/session', { method: 'POST', headers: { Authorization: 'Basic ' + auth } });
+    if (!reply.ok) {
+      $('login-error').textContent =
+        reply.status === 401 ? 'Incorrect username or password.' : 'Sign-in is unavailable. Reload to try again.';
       return;
     }
-    if (await start()) $('pairing').hidden = true;
-  }, 2500);
-};
-window.onpopstate = loadRun;
-start().catch(() => {
-  signIn();
-  $('login-error').textContent = 'Could not reach the dashboard. Try reloading.';
-});
+    e.target.reset();
+    location.reload();
+  };
+  $('pair').onclick = async () => {
+    clearInterval(authTimer);
+    const result = await fetch('/session/request', { method: 'POST' });
+    if (!result.ok) {
+      $('login-error').textContent = 'Could not start sign-in.';
+      return;
+    }
+    const { code } = await result.json();
+    $('pairing').hidden = false;
+    $('command').textContent = 'twright github dashboard --viewer viewer.json --approve ' + code;
+    const expiry = Date.now() + 180000;
+    authTimer = setInterval(async () => {
+      if (Date.now() > expiry) {
+        clearInterval(authTimer);
+        $('pairing').hidden = true;
+        $('login-error').textContent = 'Request expired. Start a new sign-in.';
+        return;
+      }
+      if (await start()) $('pairing').hidden = true;
+    }, 2500);
+  };
+  window.onpopstate = loadRun;
+  start().catch(() => {
+    signIn();
+    $('login-error').textContent = 'Could not reach the dashboard. Try reloading.';
+  });
+}

@@ -48,6 +48,10 @@ async function sessionKey(request) {
   return /^[a-f0-9]{64}$/.test(raw || '') ? 'session:' + (await hashText(raw)) : null;
 }
 async function viewer(request, env, auth, hash, operator = false) {
+  if (env.WORKSPACE_ROLE) {
+    const role = env.WORKSPACE_ROLE;
+    return role === 'owner' || role === 'admin' || (!operator && role === 'member');
+  }
   const allowed = JSON.parse(env.VIEWER_HASHES).filter(
     (value) => !operator || JSON.parse(env.OPERATOR_HASHES ?? '[]').includes(value),
   );
@@ -150,7 +154,7 @@ export default {
       if (request.method !== (read ? 'GET' : 'POST')) return reply(405);
       if (!read && request.headers.get('Origin') !== url.origin) return reply(403);
       if (!(await viewer(request, env, auth, hash, true))) return reply(403);
-      if (!read && !request.headers.get('Content-Type')?.startsWith('application/json')) return reply(415);
+      if (!read && !/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') ?? '')) return reply(415);
       if (!read && Number(request.headers.get('Content-Length')) > 14000) return reply(413);
       return env.CONTROL.fetch(request);
     }
@@ -159,8 +163,20 @@ export default {
     if (request.method === 'GET' && assets) {
       if (url.pathname === '/dashboard.js')
         return reply(200, { 'Content-Type': 'text/javascript; charset=utf-8' }, assets.script);
-      if (url.pathname === '/' || /^\/runs(?:\/[a-f0-9]{32})?$/.test(url.pathname))
-        return reply(200, { 'Content-Type': 'text/html; charset=utf-8' }, assets.html);
+      if (url.pathname === '/' || /^\/runs(?:\/[a-f0-9]{32})?$/.test(url.pathname)) {
+        const html = { 'Content-Type': 'text/html; charset=utf-8' };
+        if (!env.WORKSPACE_ROLE) return reply(200, html, assets.html);
+        const shell = assets.html
+          .replace('src="/dashboard.js"', 'src="/qa/workspace/dashboard.js"')
+          .replace(/<section id="auth"[^>]*>[\s\S]*?<\/section>/, '')
+          .replace(/<button [^>]*id="logout"[^>]*><\/button>/, '');
+        return reply(200, {
+          ...html,
+          'Content-Security-Policy': headers['Content-Security-Policy']
+            .replace("media-src 'self'", "media-src 'self' blob:")
+            .replace("frame-ancestors 'none'", "frame-ancestors 'self'"),
+        }, shell);
+      }
     }
     const path = /^\/watch\/([a-f0-9]{64})(\.webm)?$/.exec(url.pathname);
     if (!path) return reply(404);
@@ -183,6 +199,7 @@ export default {
     if (!['GET', 'HEAD'].includes(request.method)) return reply(405);
     if (!(await viewer(request, env, auth, hash)))
       return reply(401, { 'WWW-Authenticate': 'Basic realm="Twright recordings"' });
+    if (env.WORKSPACE_ROLE && !env.RECORDINGS.hasRecording(env.REPOSITORY, key)) return reply(404);
     const data = await env.RECORDINGS.get(key, 'arrayBuffer');
     if (!data) return reply(404);
     if (path[2]) return media(data, request.headers.get('Range'), request.method === 'HEAD');

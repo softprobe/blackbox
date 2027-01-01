@@ -9,6 +9,7 @@ export type ProductScreen =
   | "sessions"
   | "sql"
   | "traces"
+  | "twright"
   | "agents"
   | "policies"
   | "integrations"
@@ -25,6 +26,7 @@ type SidebarProps = {
   workspaces?: WorkspaceView[];
   onSelectWorkspace?: (workspaceId: string) => Promise<void>;
   canManageMembers?: boolean;
+  twrightAvailable?: boolean;
 };
 
 export function Sidebar({
@@ -36,6 +38,7 @@ export function Sidebar({
   workspaces = [],
   onSelectWorkspace,
   canManageMembers = true,
+  twrightAvailable = false,
 }: SidebarProps) {
   const t = useT();
   const [collapsed, setCollapsed] = useState(() => {
@@ -45,13 +48,13 @@ export function Sidebar({
   const [workspacePopoverOpen, setWorkspacePopoverOpen] = useState(false);
   const [hasTwright, setHasTwright] = useState(false);
   useEffect(() => {
-    if (!workspacePopoverOpen || !workspace || !userProfile || hasTwright) return;
+    if (twrightAvailable || !workspacePopoverOpen || !workspace || !userProfile || hasTwright) return;
     const controller = new AbortController();
     fetch("/qa/available", { signal: controller.signal, redirect: "error" })
       .then(response => { if (response.status === 204 && response.headers.get("X-Twright") === "available") setHasTwright(true); })
       .catch(() => {});
     return () => controller.abort();
-  }, [workspacePopoverOpen, workspace, userProfile, hasTwright]);
+  }, [workspacePopoverOpen, workspace, userProfile, hasTwright, twrightAvailable]);
   const [workspaceSwitching, setWorkspaceSwitching] = useState(false);
   const [workspaceSwitchError, setWorkspaceSwitchError] = useState<string | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -165,6 +168,24 @@ export function Sidebar({
           </span>
           <span>{t("nav.traces")}</span>
         </button>
+
+        {twrightAvailable ? (
+          <button
+            type="button"
+            className={`nav-item ${activeScreen === "twright" ? "active" : ""}`}
+            aria-label="Twright" data-label="Twright"
+            aria-current={activeScreen === "twright" ? "page" : undefined}
+            onClick={() => onNavigate("twright")}
+          >
+            <span className="nav-icon">
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <rect x="3" y="3" width="14" height="14" rx="3" />
+                <path d="m7 10 2 2 4-4" />
+              </svg>
+            </span>
+            <span>Twright</span>
+          </button>
+        ) : null}
 
         <div className="nav-label manage-label">{t("nav.group.manage")}</div>
 

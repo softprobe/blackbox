@@ -4,6 +4,7 @@ import { trackAuthCompletion } from "./analytics";
 import { applyPendingUtmMetadata, exchangeAuthCode, signOut } from "./auth/supabaseBrowser";
 import { acceptWorkspaceInvite, listWorkspaces, loadSelectedWorkspaceId, persistSelectedWorkspaceId } from "./auth/workspaces";
 import type { WorkspaceView } from "./auth/workspaceView";
+import { takeTwrightRun } from "./twrightRoute";
 import { useT } from "./i18n";
 
 type AuthCallbackViewProps = {
@@ -34,6 +35,11 @@ export function AuthCallbackView({ onReady }: AuthCallbackViewProps) {
         if (cancelled) return;
         if (!invite && new URLSearchParams(window.location.search).get("twright") === "link") {
           window.location.replace("/explorer?twright=link");
+          return;
+        }
+        const run = takeTwrightRun();
+        if (!invite && run) {
+          window.location.replace(run);
           return;
         }
         if (invite) {
