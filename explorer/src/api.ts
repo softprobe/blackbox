@@ -518,6 +518,7 @@ export function filtersFromSearchParams(
 
 /** Route params layered on filter query strings for shareable detail links. */
 export type ProductTab =
+  | "twright"
   | "findings"
   | "sessions"
   | "sql"
@@ -596,6 +597,7 @@ export function routeFromSearchParams(params: URLSearchParams): ExplorerRoute {
     };
   }
   if (params.get("settings") !== null) return { kind: "settings" };
+  if (params.get("twright") === "runs") return { kind: "tab", tab: "twright" };
   const tab = params.get("tab");
   if (
     tab === "findings" ||
@@ -623,6 +625,8 @@ export function applyRouteToSearchParams(
   params: URLSearchParams,
   route: ExplorerRoute,
 ): URLSearchParams {
+  params.delete("twright");
+  params.delete("run");
   params.delete("session");
   params.delete("trace");
   params.delete("traceView");
@@ -657,6 +661,8 @@ export function applyRouteToSearchParams(
     if (route.view && route.view !== "trajectory") params.set("view", route.view);
   } else if (route.kind === "settings") {
     params.set("settings", "1");
+  } else if (route.kind === "tab" && route.tab === "twright") {
+    params.set("twright", "runs");
   } else if (route.kind === "tab" && route.tab !== "sessions") {
     params.set("tab", route.tab);
     if (route.tab === "traces" && route.tq) params.set("tq", route.tq);
@@ -676,6 +682,12 @@ export function writeExplorerUrl(
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
   if (path === "/auth/callback" || path === "/auth/cli") return;
 
+  if (route.kind === "tab" && route.tab === "twright") {
+    if (new URLSearchParams(window.location.search).get("twright") !== "runs") {
+      window.history[mode === "push" ? "pushState" : "replaceState"](null, "", "/explorer?twright=runs");
+    }
+    return;
+  }
   const preserveDemo = isDemoMode();
   const params = applyRouteToSearchParams(
     filtersToSearchParams(filters),

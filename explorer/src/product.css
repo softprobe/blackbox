@@ -5755,3 +5755,16 @@ th[aria-sort="descending"] .traces-sort-icon::before {
 .session-label-history { padding: 10px 0; border-bottom: 1px solid var(--border-soft); overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; }
 .view-mode-switch { flex-wrap: nowrap; overflow-x: auto; }
 .view-mode-switch > button { flex: none; }
+
+.product-shell .twright-runs {
+  border: 0;
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+  background: var(--surface);
+}
+.product-shell .twright-status {
+  text-align: center;
+  margin: auto;
+  padding: 24px;
+}

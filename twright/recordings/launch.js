@@ -7,7 +7,7 @@ let controlState,
   displayedFrame = '',
   activityId = '',
   activities = [];
-const liveId = () => new URLSearchParams(location.hash.slice(1)).get('live');
+const liveId = () => selected().get('live');
 const activeJob = (job) => job && ['running', 'queued', 'stopping'].includes(job.status);
 const repoTargets = () => controlState?.catalog.find((c) => c.repository === $('repository').value)?.targets ?? [];
 const revision = () => repoTargets().find((t) => t.kind === $('kind').value && t.ref === $('revision').value);
@@ -56,7 +56,7 @@ function showForm() {
   $('launch').showModal();
 }
 async function command(path, data) {
-  const r = await fetch('/api/qa/' + path, {
+  const r = await request('/api/qa/' + path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -67,7 +67,7 @@ async function command(path, data) {
 }
 function follow(id) {
   $('history').classList.remove('open');
-  history.pushState(null, '', '/runs#live=' + id);
+  navigate(runHref(null, '#live=' + id));
   loadRun();
 }
 function liveShell() {
@@ -138,7 +138,7 @@ function renderLive({ job, progress: p, online }) {
     return;
   }
   if (job.status === 'complete' && job.result) {
-    history.replaceState(null, '', job.result);
+    navigate(runHref(job.result.split('/')[2]), true);
     $('live').hidden = true;
     start().catch(() => empty('Run published', 'Reload to view the recording.'));
     return;
@@ -227,14 +227,14 @@ async function pollLive() {
   clearTimeout(pollTimer);
   if ($('main').hidden) return;
   try {
-    const response = await fetch('/api/qa');
+    const response = await request('/api/qa');
     if (version !== pollVersion) return;
     if ([401, 403, 404].includes(response.status)) {
       $('new-run').hidden = true;
       $('resume').hidden = true;
       if (liveId()) {
         $('live').hidden = true;
-        empty('Run operator access required', 'Sign in with an authorized reviewer account.');
+        empty('Run operator access required', blackbox ? 'Ask a workspace administrator for access.' : 'Sign in with an authorized reviewer account.');
       }
       return;
     }

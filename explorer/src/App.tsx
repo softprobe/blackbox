@@ -42,6 +42,8 @@ import { BlackboxMcpView } from "./BlackboxMcpView";
 import { MembersView } from "./MembersView";
 import { ConnectAgentSetupView } from "./ConnectAgentSetupView";
 import { SignupView } from "./SignupView";
+import { TwrightRuns, useTwrightAvailability } from "./TwrightRuns";
+import { currentTwrightUrl } from "./twrightRoute";
 import { TwrightLink } from "./TwrightLink";
 import { AuthCallbackView } from "./AuthCallbackView";
 import { InviteRouteView } from "./InviteRouteView";
@@ -225,6 +227,7 @@ function productTabLabel(tab: ProductTab, t: (k: import("./i18n").TKey) => strin
     case "sessions": return t("nav.sessions");
     case "sql": return t("nav.sql");
     case "traces": return t("nav.traces");
+    case "twright": return "Twright";
     case "agents": return t("nav.agents");
     case "policies": return t("nav.policies");
     case "integrations": return t("nav.integrations");
@@ -395,6 +398,7 @@ export function App() {
   const [workspace, setWorkspace] = useState<WorkspaceView | null>(null);
   const [availableWorkspaces, setAvailableWorkspaces] = useState<WorkspaceView[]>([]);
   const [userProfile, setUserProfile] = useState<UserProfileView | null>(null);
+  const twrightAvailable = useTwrightAvailability(Boolean(workspace && userProfile && shell === "product"));
   const [signupInitial, setSignupInitial] = useState<"access" | "create" | "noWorkspace">("access");
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [agentsLoadError, setAgentsLoadError] = useState<string | null>(null);
@@ -1604,7 +1608,7 @@ export function App() {
   async function handleWorkspaceSelection(workspaceId: string) {
     if (!workspace || workspaceId === workspace.id) return;
     await persistSelectedWorkspaceId(workspaceId);
-    window.location.replace(currentExplorerPath());
+    window.location.replace(currentTwrightUrl() ?? currentExplorerPath());
   }
 
   return (
@@ -1686,6 +1690,7 @@ export function App() {
         workspaces={availableWorkspaces}
         onSelectWorkspace={handleWorkspaceSelection}
         activeScreen={activeTab}
+        twrightAvailable={twrightAvailable === true}
         onNavigate={(tab) => goToTab(tab, "push")}
         findingsCount={needsReviewCount}
         canManageMembers={workspace?.role === "owner" || workspace?.role === "admin"}
@@ -1699,6 +1704,10 @@ export function App() {
           onResumeSetup={() => setShell("onboarding")}
           onSignOut={isDemoMode() ? undefined : signOutFromExplorer}
         />
+
+        {screen.kind === "tab" && screen.tab === "twright" && workspace ? (
+          <TwrightRuns key={workspace.id} workspace={workspace} available={twrightAvailable} />
+        ) : null}
 
         {/* Tab 1: Findings */}
         {screen.kind === "tab" && screen.tab === "findings" ? (
