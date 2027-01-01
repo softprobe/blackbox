@@ -120,3 +120,8 @@
   .qa-row,.qa-between { gap:7px; }
   .qa-page .btn { padding:8px 10px; }
 }
+.qa-pr { padding:16px 18px; display:grid; gap:10px; grid-template-columns:minmax(0,1fr); }
+.qa-pr .qa-title { flex:1 1 240px; overflow-wrap:anywhere; }
+.qa-pr .qa-row,.qa-pr summary { font-size:13px; }
+.qa-pr .qa-proof { column-gap:16px; }
+.qa-pr details .qa-proof { margin-top:10px; }

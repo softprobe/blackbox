@@ -26,11 +26,14 @@ export function testLibrary(defaultRepo, head) {
       },
     ],
   ]);
+  branches.set('twright/regression-8-suite',branches.get('main'));
   const published = new Map();
   const repositories = [defaultRepo, 'other/api'].map((repo, index) => ({
     repo,
     defaultBranch: 'main',
-    branches: ['main'],
+    branches: index ? ['main'] : ['main','twright/regression-8-suite'],
+    readOnlyBranches: ['twright/regression-8-suite'],
+    reviewPrefix: 'qa/',
     write: !index,
     run: !index,
     connected: true,
@@ -48,23 +51,21 @@ export function testLibrary(defaultRepo, head) {
     switch (action) {
       case 'repositories':
         return Response.json({ repositories, admin: true });
-      case 'reviews':
-        return Response.json({
-          reviews: [
-            {
-              number: 9,
-              head,
-              base: 'b'.repeat(40),
-              title: repo + ' update',
-              state: 'open',
-              updatedAt: new Date().toISOString(),
-              author: 'viewer',
-              url: 'https://github.com/' + repo + '/pull/9',
-              checks: [{ name: 'Web CI', status: 'queued', url: 'https://github.com/' + repo + '/runs/1' }],
-              comments: [],
-            },
-          ],
-        });
+      case 'reviews': {
+        const reviews = [9,10].map(number => ({
+          number,
+          head,
+          base: 'b'.repeat(40),
+          baseRef: number===9 ? 'qa/changes' : 'main',
+          ref: repo===defaultRepo ? (number===9 ? 'twright/regression-8-suite' : 'qa/changes') : undefined,
+          title: repo + ' update',
+          draft: number===9,
+          state: 'open',
+          updatedAt: new Date().toISOString(),
+          url: 'https://github.com/' + repo + '/pull/' + number,
+        }));
+        return Response.json({ reviews: reviews.filter(r=>!input.number || input.number===r.number) });
+      }
       case 'tree':
         return Response.json(
           repo === defaultRepo
@@ -112,7 +113,7 @@ export function testLibrary(defaultRepo, head) {
   };
 }
 
-export async function verifyLibrary(page, repo) {
+export async function verifyLibrary(page, repo, head, commands) {
   const button = (name) => page.getByRole('button', { name, exact: true });
   const choose = (name) => page.locator('.qa-page a').filter({ hasText: name }).first().click();
   const located = page.locator('.qa-page');
@@ -156,8 +157,66 @@ export async function verifyLibrary(page, repo) {
   await expect(button('＋ New flow')).toHaveCount(0);
   await expect(located.locator('.qa-list').getByText('Not run')).toBeVisible();
   await button('Pull requests').click();
-  await choose('other/api update');
-  await expect(located).toContainText('Web CI');
+  const row = located.locator('.qa-pr');
+  await page.getByLabel('Test repository').selectOption('');
+  await expect(row).toHaveCount(4);
+  const other = row.filter({hasText:'other/api #9'});
+  await expect(other.locator('a')).toHaveCount(1);
+  await expect(other.locator('a')).toHaveAttribute('href','https://github.com/other/api/pull/9');
+  const link = new URL('/explorer?twright=pulls&repo='+encodeURIComponent(repo)+'&pr=9',page.url());
+  await page.goto(link.href);
+  await expect(row).toHaveCount(1);
+  await expect(row.locator('.qa-title a')).toHaveAttribute('href','https://github.com/'+repo+'/pull/9');
+  await expect(located).not.toContainText('PR discussion');
+  await expect(located).not.toContainText('GitHub checks');
+  const proof = row.locator(':scope > .qa-proof');
+  const recording = '/explorer?twright=runs&run='+'c'.repeat(32);
+  await expect(proof.getByText('Watch run')).toHaveAttribute('href',recording);
+  await expect(proof.getByText('Trace')).toHaveAttribute('href',recording+'#tab=trace');
+  await expect(proof.getByText('Markdown')).toHaveAttribute('href',recording+'#tab=markdown');
+  await expect(row.locator('details summary')).toHaveText('Earlier revisions · 1');
+  await expect(row.locator('details').getByText('Watch run')).toHaveAttribute('href',recording.replace(/c{32}$/,'e'.repeat(32)));
+  await page.setViewportSize({ width:390,height:844 });
+  await checkWidth();
+  await page.setViewportSize({ width:1280,height:720 });
+  const dashboard = page.frameLocator('iframe.twright-runs');
+  const view = (id) => dashboard.locator('#'+id);
+  await proof.getByText('Markdown').click();
+  await expect(view('markdown-source')).toContainText('Receipt');
+  await page.goBack();
+  await choose('Test flows');
+  await expect(page.getByLabel('Test revision')).toHaveValue('twright/regression-8-suite');
+  await expect(button('＋ New flow')).toHaveCount(0);
+  await page.goto(page.url().replace(head,'f'.repeat(40)));
+  await expect(located).toContainText('This test branch has moved');
+  await page.goto(link.href);
+  await choose('Review on GitHub');
+  await expect(view('launch')).toBeVisible();
+  await expect(view('revision')).toHaveValue('9');
+  await expect(view('revision')).toBeDisabled();
+  await expect(view('strategy')).toHaveValue('saved');
+  await expect(view('strategy')).toBeDisabled();
+  await expect(view('publish')).not.toBeChecked();
+  await expect(view('submit-run')).toBeDisabled();
+  await view('publish').check();
+  await view('submit-run').click();
+  await expect(view('start-error')).toContainText('Test controller');
+  assert.deepEqual(commands,[{kind:'pr',repository:repo,ref:'9',head,base:'b'.repeat(40),draft:true,
+    publish:true,strategy:'saved',goal:'Run saved regression tests'}]);
+  await view('dismiss').click();
+  await expect(row).toHaveCount(1);
+  await page.goto(link.href.replace('pr=9','pr=10'));
+  await choose('Review on GitHub');
+  await expect(view('publish')).not.toBeChecked();
+  await expect(view('strategy')).toHaveValue('extend');
+  await view('submit-run').click();
+  await expect(view('start-error')).toContainText('Test controller');
+  assert.equal(commands.length,2);
+  assert.equal(commands[1].ref,'10');
+  assert.equal(commands[1].publish,undefined);
+  assert.equal(commands[1].base,undefined);
+  await view('dismiss').click();
+  await expect(row).toHaveCount(1);
   await button('Repositories').click();
   await choose(repo);
   await expect(located).toContainText('Test configuration');

@@ -1,69 +1,57 @@
-import { expect, test, vi } from 'vitest';
+import { beforeEach, expect, test, vi } from 'vitest';
 import { workspaceReviews } from '../src/workspace-reviews.js';
 
 const query = vi.hoisted(() => vi.fn());
-vi.mock('../src/github-app.js', () => ({ connect: async () => ({ query }) }));
-const head = 'a'.repeat(40),
-  base = 'b'.repeat(40);
+const connect = vi.hoisted(() => vi.fn(async () => ({ query })));
+vi.mock('../src/github-app.js', () => ({ connect }));
+const head = 'a'.repeat(40);
+const repo = 'owner/source';
 const row = {
   number: 1,
   title: 'Orders',
-  head: { sha: head },
-  base: { sha: base },
-  user: { login: 'a' },
+  head: { sha: head, ref: 'qa/example', repo: { full_name: repo } },
+  base: { sha: 'b'.repeat(40), ref: 'main' },
   state: 'open',
+  draft: true,
   updated_at: 'now',
   body: 'Rule',
-  private_field: 'sensitive',
+  html_url: 'https://example.org/',
 };
-test('lists only PR metadata using URLs from the linked repository', async () => {
-  query.mockResolvedValueOnce([row]);
-  const res = await workspaceReviews('app', 'owner/source');
-  const data = await res.json();
+beforeEach(() => vi.clearAllMocks());
+
+test.each([undefined, 1])('lists only PR metadata with one read, PR filter %s', async (pr) => {
+  query.mockResolvedValueOnce(pr ? row : [row]);
+  const data = await (await workspaceReviews('app', repo, pr)).json();
+  expect(connect).toHaveBeenCalledWith('app', repo, { pull_requests: 'read' });
+  expect(query).toHaveBeenCalledTimes(1);
+  expect(query).toHaveBeenCalledWith(pr ? '/pulls/1' : '/pulls?state=open&sort=updated&per_page=100');
   expect(data.reviews).toEqual([
     {
       number: 1,
       title: 'Orders',
       head,
-      base,
-      author: 'a',
+      ref: 'qa/example',
+      base: row.base.sha,
+      baseRef: 'main',
+      draft: true,
       state: 'open',
       updatedAt: 'now',
       url: 'https://github.com/owner/source/pull/1',
     },
   ]);
 });
-test('reports evidence for the current SHA and does not forward raw links', async () => {
-  query
-    .mockResolvedValueOnce(row)
-    .mockResolvedValueOnce({
-      total_count: 2,
-      check_runs: [base, head].map((head_sha, id) => ({
-        id: id + 1,
-        head_sha,
-        status: 'completed',
-        conclusion: 'success',
-        name: 'ci',
-        details_url: 'https://example.org',
-      })),
-    })
-    .mockResolvedValueOnce([{ id: 3, user: null, body: 'discussion' }]);
-  const data = await (await workspaceReviews('app', 'owner/source', 1)).json();
-  expect(query).toHaveBeenCalledWith('/commits/' + head + '/check-runs?per_page=100');
-  expect(data.reviews[0].checks).toEqual([
-    { name: 'ci', status: 'completed', conclusion: 'success', url: 'https://github.com/owner/source/runs/2' },
-  ]);
-  expect(data.reviews[0].comments[0].url).toBe('https://github.com/owner/source/pull/1#issuecomment-3');
-  expect(data.checksError).toContain('part');
-  expect(JSON.stringify(data)).not.toContain('sensitive');
+test.each([
+  null,
+  { full_name: 'fork/source' },
+])('withholds a non-local branch from launch and test links', async (source) => {
+  query.mockResolvedValueOnce({ ...row, head: { ...row.head, repo: source } });
+  const data = await (await workspaceReviews('app', repo, 1)).json();
+  expect(data.reviews[0].ref).toBeUndefined();
+  expect(data.reviews[0].head).toBe(head);
 });
-test('missing CI and discussion stay unknown', async () => {
-  query
-    .mockResolvedValueOnce(row)
-    .mockRejectedValueOnce(new Error('service'))
-    .mockRejectedValueOnce(new Error('unavailable'));
-  const data = await (await workspaceReviews('app', 'owner/source', 1)).json();
-  expect(data.checksError).toBeTruthy();
-  expect(data.commentsError).toBeTruthy();
-  expect((await workspaceReviews('app', 'owner/source', -1)).status).toBe(400);
+test('rejects invalid inputs and mismatched pull requests', async () => {
+  expect((await workspaceReviews('app', repo, -1)).status).toBe(400);
+  expect(connect).not.toHaveBeenCalled();
+  query.mockResolvedValueOnce(row);
+  expect((await workspaceReviews('app', repo, 2)).status).toBe(502);
 });

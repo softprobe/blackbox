@@ -2,7 +2,7 @@ import type { WorkspaceView } from "./auth/workspaceView";
 import { twrightPage } from "./twrightRoute";
 import { TwrightRuns } from "./TwrightRuns";
 import { TwrightFlows } from "./TwrightFlows";
-import { PullRequests } from "./TwrightReviews";
+import { PullRequests, ReviewLauncher } from "./TwrightReviews";
 import { Result, Runs } from "./TwrightResults";
 import { Github, Link, Pending, Status, useSubmit } from "./TwrightControls";
 import { library, type Inventory, type Repository, useResource } from "./twrightLibrary";
@@ -11,13 +11,14 @@ interface Props {workspace:WorkspaceView;available:boolean|null}
 export function TwrightWorkspace({workspace,available}:Props) {
   const p=new URLSearchParams(location.search);
   const page=twrightPage();
-  if(page==="runs" && (p.has("run") || p.has("launch") || new URLSearchParams(location.hash.slice(1)).has("live")))
+  if(page==="runs" && (p.has("run") || (p.has("launch") && !p.has("pr")) || new URLSearchParams(location.hash.slice(1)).has("live")))
     return <TwrightRuns workspace={workspace} available={available}/>;
   if(available!==true) return <div className="twright-status">{available===null?"Loading Twright…":"Twright is unavailable in this workspace."}</div>;
-  return <WorkspaceContent workspace={workspace.id}/>;
+  return <WorkspaceContent view={workspace}/>;
 }
 
-function WorkspaceContent({workspace}:{workspace:string}) {
+function WorkspaceContent({view}:{view:WorkspaceView}) {
+  const workspace=view.id;
   const inv=useResource(workspace,signal=>library<Inventory>(workspace,"repositories",{},signal));
   const page=twrightPage();
   const p=new URLSearchParams(location.search);
@@ -31,6 +32,11 @@ function WorkspaceContent({workspace}:{workspace:string}) {
   const unavailable=<div className="qa-card"><h2>Repository unavailable</h2>
     <p>Check the workspace, repository connection and permissions.</p>
     <Link page="repositories">Manage repositories</Link></div>;
+  if (page==="runs" && p.has("launch") && p.has("pr") && inv.data) {
+    return source && key && pr && admin
+      ? <ReviewLauncher view={view} source={source} pr={pr} sha={p.get("sha")}/>
+      : <main className="qa-page">{unavailable}</main>;
+  }
   function content() {
     if(!inv.data) return <Pending resource={inv} label="workspace repositories"/>;
     if(page==="connections") return <Connections list={all} workspace={workspace} admin={admin} update={inv.retry}/>;
@@ -51,7 +57,7 @@ function WorkspaceContent({workspace}:{workspace:string}) {
     if(page==="runs" && !result) return <Runs workspace={workspace} repo={key} repositories={repos} admin={admin}/>;
     if(!source || ((pr||result) && !key)) return unavailable;
     if(page==="runs" && result) return <Result key={result} workspace={workspace} source={source} id={result} path={p.get("path")||""}/>;
-    if(page==="pulls") return <PullRequests workspace={workspace} repo={key} repositories={repos} pr={pr||undefined}/>;
+    if(page==="pulls") return <PullRequests admin={admin} workspace={workspace} repo={key} repositories={repos} pr={pr||undefined}/>;
     return <TwrightFlows key={source.repo} workspace={workspace} source={source} repositories={repos} update={inv.retry}/>;
   }
   return <main className="qa-page" key={page}><div className="qa-body">{content()}</div></main>;

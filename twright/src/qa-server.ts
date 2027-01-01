@@ -66,6 +66,8 @@ async function publish(
   credentials: string,
   publisher: LocalPublisher,
   signal: AbortSignal,
+  blackboxOrigin?: string,
+  draft = false,
 ) {
   const videos = await hostVideos(directory, repository, publisher);
   const data = await dashboardData(directory, repository, raw, videos);
@@ -86,7 +88,8 @@ async function publish(
   };
   await save();
   if (automatic) {
-    const { comment, testPR } = await automaticReview(credentials, repository, raw, url, signal);
+    const dashboard = blackboxOrigin ? blackboxOrigin + '/explorer?twright=runs&run=' + data.id : url;
+    const { comment, testPR } = await automaticReview(credentials, repository, raw, dashboard, signal, draft);
     data.comment = comment;
     for (const test of data.cases) if (test.origin === 'Cursor') test.regression = testPR;
     await save();
@@ -253,6 +256,11 @@ export async function service(config: Config, factory?: HostedFactory) {
     connected: library?.profileConnected,
     catalog: async () => targets(repository, (await client()).query),
     current: async (number) => (await client()).query('/pulls/' + number),
+    savedFiles: async (_number, base, head) =>
+      z
+        .object({ merge_base_commit: z.object({ sha: z.literal(base) }), files: z.array(z.unknown()) })
+        .parse(await (await client()).query('/compare/' + base + '...' + head)).files,
+    savedBot: async () => (await client()).app.slug + '[bot]',
     async recover() {
       await cloud.recover();
       await checks.recover();
@@ -282,7 +290,17 @@ export async function service(config: Config, factory?: HostedFactory) {
           trackCheck: (check) => checks.track(job, check),
           ...adapter,
           publish: (directory, raw, automatic) =>
-            publish(directory, repository, raw, automatic, config.credentials, publisher, live.signal),
+            publish(
+              directory,
+              repository,
+              raw,
+              automatic,
+              config.credentials,
+              publisher,
+              live.signal,
+              blackbox?.origin,
+              live.publishDraft,
+            ),
         };
         const args = [
           '--credentials',
@@ -294,8 +312,8 @@ export async function service(config: Config, factory?: HostedFactory) {
           (job.kind === 'pr' ? '--pr=' : '--ref=') + job.ref,
           '--goal=' + job.goal,
         ];
-        if (job.automatic) args.push('--publish');
-        await runQA(args, live);
+        if (job.automatic || job.publish) args.push('--publish');
+        await runQA(args, live, blackbox?.origin);
       } finally {
         await workspace.close();
       }

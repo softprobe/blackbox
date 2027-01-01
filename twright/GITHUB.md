@@ -117,12 +117,22 @@ To publish a previously completed manual run, use `twright github dashboard --ru
 
 Sign in as a run operator. Choose **New QA run**, a connected repository and an open same-repository PR or branch. Enter the behavior to investigate. **Generate or extend** asks Cursor to inspect the approved source and diff, discover reviewed tests, select relevant saved regressions and propose new coverage. **Explore** starts from the application and goal. **Saved regressions** replays the selected revision's runnable regression files without generating new source. Saved runs enumerate every runnable package. The authoring budget limits only new scenarios. Review the live plan, active Playwright step, browser frames and Arex code while the sandbox runs. Completed evidence opens in Replay. Stop cancels the cloud investigation and its active attempt.
 
-[Start the integrated Blackbox service](recordings/README.md) with an authorized profile. Manual launches use read-only GitHub access. The controller checks the selected branch or PR against the requested commit and discovers Markdown under `twright/flows/` and saved packages under `twright/regressions/`. **Saved regressions** runs the checked-in files at that SHA without contacting Cursor.
+[Start the integrated Blackbox service](recordings/README.md) with an authorized profile. Manual launches use read-only GitHub access by default. The controller checks the selected branch or PR against the requested commit and discovers Markdown under `twright/flows/` and saved packages under `twright/regressions/`. **Saved regressions** runs the checked-in files at that SHA without contacting Cursor.
 
 ### Automatic cloud review
 
 A signed GitHub pull request event can start the same investigation. Cursor Cloud Agents selects existing coverage and may propose additional tests using the approved source and diff. Playwright runs them with Arex injection. A verified mismatch fails the test on its first execution. Twright checks the same scenario on the PR base before attributing a regression. If the problem is present on both revisions, the review identifies it as pre-existing. The App posts findings and links the test PR when verified additions are authorized. Open the test PR branch with **Saved regressions** to rerun them. Keep this test PR separate from the application change until reviewed.
 
+
+### Eligibility and publishing
+
+Automatic review requires a signed event for an open, ready, same-repository PR. Application branches must match the configured prefix. A saved test PR on `twright/regression-<application PR>-<suffix>` must target the current approved application branch and commit. Its diff can only add complete regression packages or modify files in existing packages. A person or the installed GitHub App can open this test PR. Twright runs saved tests only on it, without asking Cursor to author more tests or opening another PR.
+
+An operator can explicitly choose **Review and report on GitHub** on an eligible PR, including a draft. This leaves the draft state unchanged. The controller checks the PR's head, base and draft status again before running. Ordinary manual launches remain private and branch runs cannot publish reviews.
+
+The operator request includes `publish: true`. Each PR has one GitHub App summary. A fresh investigation updates that comment with the exact revision, verified results, reproduction steps and direct links to the signed-in Blackbox cases. Verified additions and updates go to a separate test PR. A revised case keeps its existing package path. Cursor proposes revisions for a documented contract change. A failing assertion alone cannot justify changing that expectation.
+
+If Cursor reaches its usage limit before any test starts, the check and comment explain the block and how to proceed. An empty selection produces a neutral check. If planning or infrastructure fails before any result is verified, the App posts a blocked notice without disclosing private diagnostics. Neither outcome claims test coverage.
 
 ### Review evidence
 

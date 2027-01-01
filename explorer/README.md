@@ -1,8 +1,15 @@
 # Twright in Blackbox Explorer
 
 The **Twright** section in the Blackbox sidebar shares the current sign-in,
-workspace and browser history. **Pull requests** follows each revision, its
-GitHub checks and linked investigations. **Runs** collects saved test results
+workspace and browser history. **Pull requests** links to the discussion on GitHub.
+Watch, Markdown and Trace open the original QA run for the exact repository,
+pull request and commit. Older revisions are listed separately. A test branch
+opens in Test flows only when the workspace has approved that branch.
+
+Operators can choose **Review on GitHub** for an eligible pull request.
+Check the commit and strategy, then explicitly opt in to publish the report
+and any proposed tests. A regular QA run stays private. Draft pull requests
+require explicit publication. **Runs** collects saved test results
 and Watch recordings. Open a recording for the original player, execution
 steps, logs, Markdown and generated code. A shared run URL still opens that
 specific recording. Switching workspaces requires access to the new workspace.

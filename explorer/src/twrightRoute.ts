@@ -6,7 +6,7 @@ export const twrightPages = {
   repositories: "Repositories", connections: "Connections",
 };
 export type TwrightPage = keyof typeof twrightPages;
-export type Selection = Partial<Record<"repo" | "ref" | "path" | "result" | "pr" | "changes" | "launch", string>>;
+export type Selection = Partial<Record<"repo" | "ref" | "sha" | "path" | "result" | "pr" | "changes" | "launch", string>>;
 export function twrightPage(params = new URLSearchParams(location.search)): TwrightPage | null {
   const tab = params.get("twright");
   return tab && Object.hasOwn(twrightPages, tab) ? tab as TwrightPage : null;
@@ -42,7 +42,7 @@ function destination(url: URL): string | null {
   if (!page) return null;
   if (page === "runs" && (p.has("run") || url.hash)) return twrightUrl(p.get("run"), url.hash);
   const values: Selection = {};
-  for (const key of ["repo", "ref", "path", "result", "pr", "changes", "launch"] as const) {
+  for (const key of ["repo", "ref", "sha", "path", "result", "pr", "changes", "launch"] as const) {
     const value = p.get(key);
     if (value && value.length <= 1024 && !/[\u0000-\u001f]/.test(value)) values[key] = value;
   }

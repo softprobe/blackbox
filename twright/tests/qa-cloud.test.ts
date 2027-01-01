@@ -20,6 +20,7 @@ const pull = {
   state: 'open',
   title: 'Checkout',
   user: { type: 'User' },
+  base: { ref: 'main', sha: 'd'.repeat(40), repo: { full_name: repository } },
   head: { sha: head, ref: 'feat/twright-cart', repo: { full_name: repository } },
 };
 const cfg = {

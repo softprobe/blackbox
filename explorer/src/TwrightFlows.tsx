@@ -38,6 +38,11 @@ export function TwrightFlows(props: Props) {
   const run=(kind:Scope)=>setScope(kind);
   // Dialog actions are always for the currently displayed file or folder.
   useEffect(()=>{setEdit(undefined);setScope(undefined);},[repo,ref,path,changing]);
+  if (tree.data && params.has("sha") && params.get("sha")!==tree.data.sha) return <div className="qa-card qa-stack">
+    <h2>This test branch has moved</h2>
+    <p>The branch now points to a different commit than the pull request you selected.</p>
+    <Link page="flows" selection={{repo,ref}}>Browse the current branch</Link>
+  </div>;
   return <>
     <div className="qa-between">
       <h1>Test flows</h1>

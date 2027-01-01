@@ -35,8 +35,9 @@ try {
   store.put(video, new Uint8Array(bytes).buffer, { expirationTtl: 3600 });
   const head = 'd'.repeat(40);
   const first = 'a'.repeat(32), second = 'b'.repeat(32);
-  for (const [id, title] of [[first, 'Show receipt'], [second, 'Review total']]) {
-    const metadata = { id, repository, head, title, started: Date.now(), count: 1, failed: 0 };
+  for (const [id, title, pr, revision=head] of [[first, 'Show receipt'], [second, 'Review total'],
+    ['c'.repeat(32),'Current PR',9],['e'.repeat(32),'Prior revision',9,'f'.repeat(40)]]) {
+    const metadata = { id, repository, head:revision, pr, title, started: Date.now(), count: 1, failed: 0 };
     const run = { started: Date.now(), elapsed: 800, driver: 'playwright', matched: true, video,
       steps: [{ status: 'passed', line: 4 }], outcome: 'passed', responses: [], calls: [], trace: 'a'.repeat(64) };
     const test = { title, steps: ['Read receipt'], handlers: ['read'], markdown: '## Expected Outcome\n- Receipt',
@@ -52,7 +53,7 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const auth = 'Bearer ' + token;
-  const attempts = [];
+  const attempts = [], commands = [], catalog = [];
   const library = testLibrary(repository, head);
   globalThis.fetch = async (url, init) => {
     assert.equal(String(url), origin + '/api/workspaces');
@@ -80,7 +81,13 @@ try {
         if (role !== 'shell') attempts.push(role);
         if (path === '/qa/workspace/api/library') return library(req, role);
         return site.fetch(req, { WORKSPACE_ROLE: role, REPOSITORY: repository, RECORDINGS: store,
-          CONTROL: { fetch: async () => Response.json({ online: true, catalog: [], progress: {} }) } });
+          CONTROL: { fetch: async (r) => {
+            if (r.method==='POST') {
+              commands.push(await r.json());
+              return Response.json({error:'Test controller'},{status:409});
+            }
+            return Response.json({ online: true, catalog, progress: {} });
+          } } });
       });
       return route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body: Buffer.from(await res.arrayBuffer()) });
     }
@@ -128,8 +135,10 @@ try {
   await page.getByRole('link', {name:'New QA run'}).click();
   await expect(view('launch')).toBeVisible();
   await expect(view('submit-run')).toBeDisabled();
+  await expect(view('publish')).toBeHidden();
   await view('dismiss').click();
-  await verifyLibrary(page, repository);
+  catalog.push({repository, targets:[{kind:'pr',ref:'10',head,label:'Ready for review'}]});
+  await verifyLibrary(page, repository, head, commands);
   await page.getByRole('button', { name: 'Runs', exact: true }).click();
   await page.getByText('Manual · Show receipt').click();
   await expect(view('title')).toBeVisible();
