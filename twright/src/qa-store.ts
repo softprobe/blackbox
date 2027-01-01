@@ -1,10 +1,12 @@
 import { DatabaseSync } from 'node:sqlite';
 import { AssessmentStore } from './qa-assessment.js';
 
+type DashboardScope = { origin: string; workspaceId: string; repository: string };
+
 export class QaStore {
   readonly db: DatabaseSync;
   readonly assessments: AssessmentStore;
-  constructor(path: string) {
+  constructor(path: string, scope?: DashboardScope) {
     this.db = new DatabaseSync(path);
     this.db.exec(`
       PRAGMA journal_mode=WAL;
@@ -15,7 +17,57 @@ export class QaStore {
       );
       CREATE INDEX IF NOT EXISTS expiry ON records(expires);
     `);
-    this.assessments = new AssessmentStore(this.db);
+    try {
+      this.checkScope(scope);
+      this.assessments = new AssessmentStore(this.db);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  private checkScope(scope?: DashboardScope) {
+    this.db.exec(`CREATE TABLE IF NOT EXISTS dashboard_scope (
+      id INTEGER PRIMARY KEY CHECK (id = 1), origin TEXT NOT NULL, workspace TEXT NOT NULL, repository TEXT NOT NULL
+    )`);
+    if (scope) {
+      const otherReports = this.db
+        .prepare(
+          "SELECT 1 FROM records WHERE name LIKE 'run:%' AND json_extract(value, '$.repository') IS NOT ? LIMIT 1",
+        )
+        .get(scope.repository);
+      const jobs = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='jobs'").get();
+      const otherJobs =
+        jobs &&
+        this.db
+          .prepare("SELECT 1 FROM jobs WHERE json_extract(details, '$.repository') IS NOT ? LIMIT 1")
+          .get(scope.repository);
+      if (otherReports || otherJobs) throw Error('Cannot assign another repository’s data to this workspace.');
+      this.db
+        .prepare('INSERT OR IGNORE INTO dashboard_scope VALUES(1, ?, ?, ?)')
+        .run(scope.origin, scope.workspaceId, scope.repository);
+    }
+    const row = this.db.prepare('SELECT * FROM dashboard_scope WHERE id=1').get();
+    if (
+      row &&
+      (!scope ||
+        scope.origin !== row.origin ||
+        scope.workspaceId !== row.workspace ||
+        scope.repository !== row.repository)
+    )
+      throw Error('The private dashboard belongs to another Blackbox workspace or repository.');
+  }
+
+  hasRecording(repository: string, video: string) {
+    return !!this.db
+      .prepare(`SELECT 1 FROM records AS report,
+        json_each(report.value, '$.cases') AS scenario,
+        json_each(scenario.value, '$.runs') AS execution
+      WHERE report.name LIKE 'run:%' AND report.expires > ?
+        AND json_extract(report.value, '$.repository') = ?
+        AND json_extract(execution.value, '$.video') = ?
+      LIMIT 1`)
+      .get(Date.now(), repository, video);
   }
 
   put(name: string, value: string | ArrayBuffer, options: { expirationTtl: number; metadata?: unknown }) {

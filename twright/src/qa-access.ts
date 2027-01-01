@@ -12,7 +12,7 @@ const workspace = z.object({
   role: z.enum(['owner', 'admin', 'member', 'viewer']),
   status: z.literal('active'),
 });
-const memberships = z.object({
+export const memberships = z.object({
   user_id: z.uuid(),
   workspaces: z.array(workspace),
   selected_workspace_id: z.uuid().nullish(),

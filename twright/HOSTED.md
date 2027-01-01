@@ -1,3 +1,38 @@
+# Open Twright runs inside Blackbox
+
+For a single trusted [QA profile](recordings/README.md), use the Explorer
+session to view test runs. In the private controller configuration, replace
+both `viewerHashes` and `operatorHashes` with this field.
+
+```json
+{
+  "blackbox": {
+    "origin": "https://blackbox.example.org",
+    "workspaceId": "5da1cd4f-3cbe-4dde-92ee-fc31a2fe436b"
+  }
+}
+```
+
+Use the workspace ID approved by the owner of the repository and its
+recordings. Back up the private volume before switching. The first start
+binds the entire volume to this Blackbox origin, workspace and repository.
+Later starts reject a different binding or a switch to password access.
+Keep separate volumes for separate workspaces and repositories.
+
+Route `/qa/workspace` on the Explorer origin to the controller and preserve
+the request host. Keep the existing Twright origin for signed callbacks.
+Opening that hostname or a saved `/runs/<id>` link takes the browser to
+Explorer. The dashboard uses Blackbox sign-in and sign-out. There is no
+additional password, pairing code or Twright session cookie.
+
+Explorer sends the current user bearer and `X-Workspace-Id` on each private
+request. The controller checks the selected workspace and membership at
+Blackbox `/api/workspaces`. Active members, admins and owners can inspect
+reports, source and linked media. Only admins and owners may start, monitor
+or stop a live run. Viewers cannot read this private dashboard. Check
+`GET /qa/workspace/available` for the public availability signal. A 204
+with `X-Twright: available` confirms routing only.
+
 # Connect a GitHub repository to Blackbox
 
 Serve the PR review UI at `/qa` on the **same HTTPS origin** as Blackbox
