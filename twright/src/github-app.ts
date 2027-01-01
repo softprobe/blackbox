@@ -73,7 +73,19 @@ async function installationToken(file: string, repository: string, permissions: 
     throw Error('Use a private App credentials file owned by this account (mode 0600).');
   const app = credentials.parse(JSON.parse(await readFile(file, 'utf8')));
   const root = '/repos/' + repo.parse(repository);
-  const installation = z.object({ id, app_id: id }).parse(await api(jwt(app), root + '/installation'));
+  const installation = z
+    .object({
+      id,
+      app_id: id,
+      suspended_at: z.null().optional(),
+      permissions: z
+        .object({
+          contents: z.string().optional(),
+          pull_requests: z.string().optional(),
+        })
+        .optional(),
+    })
+    .parse(await api(jwt(app), root + '/installation'));
   if (installation.app_id !== app.appId) throw Error('Installation mismatch');
   const granted = z.object({ token: z.string() }).parse(
     await api(jwt(app), '/app/installations/' + installation.id + '/access_tokens', 'POST', {
@@ -81,7 +93,7 @@ async function installationToken(file: string, repository: string, permissions: 
       permissions,
     }),
   );
-  return { app, root, granted };
+  return { app, root, granted, installation };
 }
 
 // Follow only the GitHub archive redirect, without forwarding the installation token.
@@ -119,9 +131,10 @@ export async function dispatchToken(file: string, repository: string) {
 }
 
 export async function connect(file: string, repository: string, permissions: Record<string, string>) {
-  const { app, root, granted } = await installationToken(file, repository, permissions);
+  const { app, root, granted, installation } = await installationToken(file, repository, permissions);
   return {
     app,
+    installation,
     graphql: (query: string, variables: Record<string, string>) =>
       api(granted.token, '/graphql', 'POST', { query, variables }),
     query: (path: string, method?: string, body?: unknown) => api(granted.token, root + path, method, body),
@@ -204,7 +217,7 @@ const workflowRun = execution.extend({
   pull_requests: z.array(z.object({ number: id, base: z.object({ sha }), head: z.object({ sha }) })),
 });
 
-async function download(client: Client, job: z.infer<typeof execution>) {
+export async function download(client: Client, job: z.infer<typeof execution>) {
   const name = 'twright-' + job.id + '-' + job.run_attempt;
   const list = z
     .object({ artifacts: z.array(z.object({ id, name: z.string(), expired: z.boolean(), size_in_bytes: z.number() })) })

@@ -1,6 +1,17 @@
 const runId = /^[0-9a-f]{32}$/;
 const bookmark = "blackbox.twright.destination";
 
+export const twrightPages = {
+  pulls: "Pull requests", flows: "Test flows", runs: "Runs",
+  repositories: "Repositories", connections: "Connections",
+};
+export type TwrightPage = keyof typeof twrightPages;
+export type Selection = Partial<Record<"repo" | "ref" | "path" | "result" | "pr" | "changes" | "launch", string>>;
+export function twrightPage(params = new URLSearchParams(location.search)): TwrightPage | null {
+  const tab = params.get("twright");
+  return tab && Object.hasOwn(twrightPages, tab) ? tab as TwrightPage : null;
+}
+
 export function twrightUrl(id?: string | null, hash = ""): string {
   const params = new URLSearchParams(hash.replace(/^#/, ""));
   const selection = new URLSearchParams();
@@ -12,12 +23,37 @@ export function twrightUrl(id?: string | null, hash = ""): string {
     + (selection.size ? "#" + selection : "");
 }
 
-export function currentTwrightUrl(): string | null {
-  const p = new URLSearchParams(window.location.search);
-  return p.get("twright") === "runs" ? twrightUrl(p.get("run"), window.location.hash) : null;
+export function qaUrl(page: TwrightPage, values: Selection = {}) {
+  const params = new URLSearchParams({ twright: page });
+  for (const [key, value] of Object.entries(values)) if (value) params.set(key, value);
+  return "/explorer?" + params;
 }
 
-// OAuth uses the fragment for its own credentials. Keep the run selection in this tab.
+export function openQa(page: TwrightPage, values: Selection = {}, replace = false) {
+  const next = qaUrl(page, values);
+  if (location.pathname + location.search + location.hash === next) return;
+  history[replace ? "replaceState" : "pushState"](null, "", next);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
+function destination(url: URL): string | null {
+  const p = url.searchParams;
+  const page = twrightPage(p);
+  if (!page) return null;
+  if (page === "runs" && (p.has("run") || url.hash)) return twrightUrl(p.get("run"), url.hash);
+  const values: Selection = {};
+  for (const key of ["repo", "ref", "path", "result", "pr", "changes", "launch"] as const) {
+    const value = p.get(key);
+    if (value && value.length <= 1024 && !/[\u0000-\u001f]/.test(value)) values[key] = value;
+  }
+  return qaUrl(page, values);
+}
+
+export function currentTwrightUrl(): string | null {
+  return destination(new URL(window.location.href));
+}
+
+// OAuth uses the fragment for its own credentials. Keep the selection in this tab.
 export function rememberTwrightRun(): void {
   const path = currentTwrightUrl();
   try {
@@ -32,7 +68,11 @@ export function takeTwrightRun(): string | null {
     path = sessionStorage.getItem(bookmark);
     sessionStorage.removeItem(bookmark);
   } catch { return null; }
-  if (!path?.startsWith("/explorer?twright=runs")) return null;
-  const url = new URL(path, window.location.origin);
-  return twrightUrl(url.searchParams.get("run"), url.hash);
+  if (!path?.startsWith("/explorer?twright=")) return null;
+  return destination(new URL(path, window.location.origin));
+}
+
+export function openLive(id:string) {
+  history.pushState(null, "", twrightUrl(null, "#live="+id));
+  window.dispatchEvent(new PopStateEvent("popstate"));
 }

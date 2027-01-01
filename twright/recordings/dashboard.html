@@ -131,7 +131,10 @@ h3.inline-row{gap:8px}
 .embedded .topbar{height:50px;gap:10px}
 .embedded .spacer{order:1}
 .embedded #new-run,.embedded #resume{order:2;flex-shrink:0}
-.embedded #main{min-height:calc(100vh - 50px)}
+.embedded #main{display:block;min-height:calc(100vh - 50px)}
+.embedded #history,.embedded #menu{display:none}
+.embedded .topbar .return-runs{white-space:nowrap}
+.embedded{background:#fbf9f4}
 .embedded #repo{min-width:0;overflow:hidden;white-space:nowrap}
 @media(max-width:460px){.embedded #repo{display:none}.embedded .tabs{gap:12px;flex-wrap:wrap}.embedded .subnav{flex-wrap:wrap}.embedded .topbar{padding-inline:10px}}
 /* launch styles */

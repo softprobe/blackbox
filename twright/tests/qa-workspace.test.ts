@@ -36,7 +36,7 @@ const token = (aud = 'authenticated') =>
 const session = { Authorization: token(), 'X-Workspace-Id': workspaceId };
 afterEach(() => vi.unstubAllGlobals());
 
-async function serve() {
+async function serve(extensions: object = {}) {
   const data = await mkdtemp(join(tmpdir(), 'twright-workspace-'));
   const profile = join(data, 'test.json');
   await writeFile(
@@ -53,14 +53,22 @@ async function serve() {
   store.db.close();
   const gateway = vi.fn(async (_url: string, _init: RequestInit) => Response.json(catalog));
   vi.stubGlobal('fetch', gateway);
-  const listener = await service(configSchema.parse({ ...config, data, profile }));
+  const listener = await service(
+    configSchema.parse({ ...config, data, profile, blackbox: { ...blackbox, ...extensions } }),
+  );
   const port = await new Promise<number>((resolve) =>
     listener.server.listen(0, '127.0.0.1', () => {
       const addr = listener.server.address();
       if (addr && typeof addr === 'object') resolve(addr.port);
     }),
   );
-  const send = (path: string, headers: Record<string, string> = {}, method = 'GET', host = 'blackbox.example') =>
+  const send = (
+    path: string,
+    headers: Record<string, string> = {},
+    method = 'GET',
+    host = 'blackbox.example',
+    payload: object = {},
+  ) =>
     new Promise<{ status: number; body: string; headers: import('node:http').IncomingHttpHeaders }>(
       (resolve, reject) => {
         const req = request({ hostname: '127.0.0.1', port, path, method, headers: { host, ...headers } }, (res) => {
@@ -71,7 +79,7 @@ async function serve() {
           );
         });
         req.on('error', reject);
-        req.end(method === 'POST' ? '{}' : undefined);
+        req.end(method === 'POST' ? JSON.stringify(payload) : undefined);
       },
     );
   return {
@@ -216,5 +224,43 @@ it('keeps existing storage private when the workspace, origin, repository or sig
     reopened.db.close();
   } finally {
     await rm(data, { recursive: true, force: true });
+  }
+});
+
+it('keeps the recording scope and authorizes the repository library separately on every request', async () => {
+  const repos = [repository, 'owner/more'].map((repo) => ({
+    repo,
+    root: 'twright/flows',
+    driver: 'Playwright',
+    target: 'Preview',
+  }));
+  const { gateway, send, close } = await serve({ repositories: repos });
+  const path = base + '/api/library';
+  const headers = { ...session, Origin: origin, 'Content-Type': 'application/json' };
+  const query = { action: 'repositories' };
+  try {
+    expect((await send(path, headers, 'GET')).status).toBe(405);
+    expect((await send(path, session, 'POST')).status).toBe(403);
+    expect((await send(path, { ...session, Origin: origin }, 'POST')).status).toBe(415);
+    expect((await send(path, { ...headers, 'X-Workspace-Id': randomUUID() }, 'POST')).status).toBe(403);
+    expect((await send(path, headers, 'POST', callback, query)).status).toBe(404);
+    expect(gateway).not.toHaveBeenCalled();
+    const response = await send(path, headers, 'POST', undefined, query);
+    expect(response.status).toBe(200);
+    expect(response.headers['cache-control']).toContain('no-store');
+    // With no GitHub credentials, both configured connections must be unavailable.
+    expect(JSON.parse(response.body)).toMatchObject({
+      admin: false,
+      repositories: repos.map(({ repo }) => ({ repo, write: false, run: false, error: expect.any(String) })),
+    });
+    expect(response.body).not.toContain(config.credentials);
+    expect(JSON.parse((await send(base + '/api/runs', session)).body)).toEqual([{ id, repository }]);
+    for (const action of ['run', 'save', 'propose', 'policy']) {
+      expect((await send(path, headers, 'POST', undefined, { action, repo: repository })).status).toBe(403);
+    }
+    gateway.mockResolvedValueOnce(Response.json({ ...catalog, workspaces: [] }));
+    expect((await send(path, headers, 'POST', undefined, query)).status).toBe(403);
+  } finally {
+    await close();
   }
 });

@@ -84,6 +84,8 @@ type Options = {
   goal: string;
   webhookSecret: string;
   webhookBranchPrefix?: string;
+  automatic?: () => boolean;
+  connected?: () => boolean;
   catalog: () => Promise<Target[]>;
   current: (number: number) => Promise<unknown>;
   recover: () => Promise<void>;
@@ -210,6 +212,7 @@ export class QaController {
       !['opened', 'reopened', 'synchronize', 'ready_for_review', 'closed', 'converted_to_draft'].includes(action) ||
       repository.full_name !== this.options.repository ||
       p.head.repo?.full_name !== this.options.repository ||
+      this.options.connected?.() === false ||
       !this.options.webhookBranchPrefix ||
       !p.head.ref.startsWith(this.options.webhookBranchPrefix) ||
       p.user.type !== 'User' ||
@@ -232,7 +235,8 @@ export class QaController {
       this.expires = 0;
       for (const row of this.db.prepare('SELECT id,head FROM jobs WHERE pr=? AND ' + active).all(ref))
         if (!runnable || row.head !== current.head.sha) this.stop(String(row.id));
-      if (!runnable || ['closed', 'converted_to_draft'].includes(action)) return reply({ ignored: true });
+      if (!runnable || this.options.automatic?.() === false || ['closed', 'converted_to_draft'].includes(action))
+        return reply({ ignored: true });
       const head = current.head.sha;
       this.db.exec('BEGIN IMMEDIATE');
       try {
@@ -275,6 +279,8 @@ export class QaController {
         this.db
           .prepare('UPDATE jobs SET status=?,message=?,result=? WHERE id=?')
           .run(status, message, result ?? null, job.id);
+      if (this.options.connected?.() === false || (job.automatic && this.options.automatic?.() === false))
+        return void update('stopped', 'The repository or automatic review has been paused.');
       const remaining = job.started + 30 * 60000 - Date.now();
       if (remaining <= 0) return void update('blocked', 'Queue deadline expired.');
       update('running', null);

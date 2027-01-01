@@ -163,3 +163,58 @@ console.log(watch.url)
 Each generator receives `{ spec, driver, contract }`. The contract describes native syntax, fixtures, binding shape, evidence and lifecycle. Return an [agent draft](AGENT.md) with that driver, native source, one ordered binding per Markdown item and optional injection source. This path validates without executing the code. For isolated exploration and repair, `createVerifiedSuiteAuthor` accepts the same options as `createVerifiedPlanner` and adds `driver` and `contract` to the author turn. A custom suite author can instead return the path to a validated candidate plan in the workspace. Publish only plans matching the selected driver and case.
 
 Use `runSuite({ root, driver, scope, withWeb, withMaestro })` to run reviewed plans in CI. The same host adapters work in `watchSuite`. Review local runtime imports from the driver and the injection module in Generated Code. Both sets of imports are pinned. Type-only imports do not run. A paired web plan requires `withWeb`. It receives the browser context, plan, source, injection text, flow, run directory, state and abort signal. Validate the exact injection text against the project's API. Start a fresh injection session and return the usual lifecycle with `verify` and `stop`. A paired web module cannot also supply `start`. A paired Maestro plan requires [withMaestro](AGENT.md#verify-and-replay-maestro-plans). Neither host is installed automatically. Check delivery receipts and business state independently of UI observations. A standalone plan without injection uses the driver's normal lifecycle.
+
+## Git folders in Blackbox
+
+In Explorer, open **Twright → Test flows** and select a repository. The
+branch selector separates the default branch from pending edits. Every nested
+folder includes its descendants. Search narrows visible files without changing
+the run selection. Before confirming a run, check the repository, Git revision,
+target build, driver and selected files. **Run case**, **Run suite** and full
+regression use one repository and one revision per request.
+
+Owners can delegate a specific flow directory to a signed-in Blackbox workspace
+by adding entries to `blackbox.repositories` in the private QA service config.
+Install the GitHub App on each permitted repository first. For example:
+
+```json
+[
+  {
+    "repo": "example/web",
+    "root": "twright/flows",
+    "driver": "Playwright",
+    "target": "Web staging",
+    "readOnlyBranches": ["test-proposals/login"],
+    "write": true
+  },
+  {
+    "repo": "example/services",
+    "root": "tests/twright/flows",
+    "driver": "Playwright",
+    "target": "API staging"
+  }
+]
+```
+
+Optional `readOnlyBranches` appear alongside the default branch in the selector.
+Use these to review an existing test proposal without granting the branch
+access to a runner. An owner or admin can pause a repository in Blackbox and
+reconnect it after checking the installation. Pausing blocks new launches and
+GitHub requests for that repository. Existing recordings remain accessible.
+
+The list grants workspace members read access to the configured flow source and
+PR review data through the installation. Only delegate repositories whose data
+can be shared with the workspace. A member cannot nominate another repository,
+commit, path outside the root or runner. Workspace admins and owners can propose
+changes when both the GitHub installation and the configuration allow writes.
+A save creates a Git commit on a dedicated test branch. Review the diff, then
+open a separate test PR. New assertions and driver changes require review.
+The default branch stays unchanged until the PR merges.
+
+Without a trusted runner the library is browse-only for execution. Set
+`runner` on the repository entry to the trusted workflow source with
+`repo`, `ref` and full commit `sha`. Only owners and admins can launch tests,
+and only at the confirmed head of the default branch. In Connections, a failed
+GitHub check means the installation or its permissions need attention. The
+automatic review setting applies to the configured PR profile and its allowed
+branch prefix. Pausing it leaves capture, the library and manual runs available.

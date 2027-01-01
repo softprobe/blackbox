@@ -22,6 +22,7 @@ export function useTwrightAvailability(signedIn: boolean) {
 type Dashboard = Window & {
   mountTwright: (host: {
     request: (path: string, init?: RequestInit) => Promise<Response>;
+    launch: boolean;
     href: typeof twrightUrl;
     location: () => URL;
     navigate: (url: string, replace: boolean) => void;
@@ -31,7 +32,7 @@ type Dashboard = Window & {
 export async function twrightRequest(workspaceId: string, path: string, init: RequestInit, signal: AbortSignal) {
   const write = init.method === "POST";
   const allowed = write
-    ? /^\/api\/qa\/(start|stop)$/
+    ? /^\/api\/(?:qa\/(?:start|stop)|library)$/
     : /^\/(api\/(qa|runs(\/[a-f0-9]{32})?)|watch\/[a-f0-9]{64}\.webm)$/;
   if (!allowed.test(path) || (!write && init.method && init.method !== "GET")) throw Error("Invalid Twright request");
   const token = await workerAuthBearer();
@@ -83,6 +84,7 @@ export function TwrightRuns({ workspace, available }: { workspace: WorkspaceView
     try {
       const restore = dashboard.mountTwright({
         request,
+        launch: new URLSearchParams(location.search).has("launch"),
         href: twrightUrl,
         location: () => new URL(currentTwrightUrl() ?? twrightUrl(), location.origin),
         navigate(url, replace) {

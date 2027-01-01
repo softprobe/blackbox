@@ -15,6 +15,7 @@ import { pendingChecks } from './qa-checks.js';
 import { dashboardData } from './qa-dashboard.js';
 import { attempts } from './qa-dispatch.js';
 import { digest, hostVideos, type LocalPublisher } from './qa-hosting.js';
+import { createLibrary } from './qa-library.js';
 import { QaController, targets } from './qa-runner.js';
 import { QaStore } from './qa-store.js';
 import { runRedirect, workspaceConfig, workspaceDashboard } from './qa-workspace.js';
@@ -103,7 +104,7 @@ async function incoming(req: IncomingMessage, origin: string) {
   )
     return;
   const maximum =
-    path.startsWith('/api/attempts/') || path.startsWith('/api/investigations/')
+    path === '/qa/workspace/api/library' || path.startsWith('/api/attempts/') || path.startsWith('/api/investigations/')
       ? 1024 * 1024
       : path === '/api/github/webhook'
         ? 1500000
@@ -235,6 +236,7 @@ export async function service(config: Config, factory?: HostedFactory) {
   await mkdir(root, { recursive: true, mode: 0o700 });
   const blackbox = 'blackbox' in config ? config.blackbox : undefined;
   const store = new QaStore(join(config.data, 'qa.sqlite'), blackbox && { ...blackbox, repository });
+  const library = blackbox && createLibrary(store, { ...config, blackbox }, repository);
   const cloud = new CursorCloud(store.db, config.cursorApiKey);
   const checks = pendingChecks(store.db, config.credentials, repository);
   const adapter = attempts(config.credentials, config.dispatchRepository, config.origin);
@@ -247,6 +249,8 @@ export async function service(config: Config, factory?: HostedFactory) {
     goal: config.goal,
     webhookSecret: config.webhookSecret,
     webhookBranchPrefix: config.webhookBranchPrefix,
+    automatic: library?.automatic,
+    connected: library?.profileConnected,
     catalog: async () => targets(repository, (await client()).query),
     current: async (number) => (await client()).query('/pulls/' + number),
     async recover() {
@@ -308,9 +312,16 @@ export async function service(config: Config, factory?: HostedFactory) {
   const serve = async (request: Request) => {
     const { origin, pathname, search } = new URL(request.url);
     if (blackbox && origin === blackbox.origin) {
-      return workspaceDashboard(request, blackbox, (child, role) =>
-        site.fetch(child, { ...env, WORKSPACE_ROLE: role }),
-      );
+      return workspaceDashboard(request, blackbox, async (child, role) => {
+        if (library && pathname === '/qa/workspace/api/library') return library.serve(child, role);
+        if (
+          library &&
+          !library.profileConnected() &&
+          ['/qa/workspace/api/qa', '/qa/workspace/api/qa/start'].includes(pathname)
+        )
+          return new Response(null, { status: 403 });
+        return site.fetch(child, { ...env, WORKSPACE_ROLE: role });
+      });
     }
     if (blackbox && (search || request.method !== 'POST'))
       return request.method === 'GET' && !search

@@ -7,6 +7,7 @@ import "./design-system.css";
 import "./styles.css";
 import "./product.css";
 import "./review.css";
+import "./twright.css";
 
 initAnalytics();
 

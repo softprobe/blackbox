@@ -1,18 +1,29 @@
 # Twright in Blackbox Explorer
 
-Open **Twright** in the Blackbox sidebar to browse the current workspace’s
-test runs. A shared link opens the same run after normal Blackbox sign-in.
-The workspace switcher and **Sign out** apply to Twright as well as Explorer.
-A link gives no additional access. If the run belongs to another workspace,
-select that workspace and open the link again.
+The **Twright** section in the Blackbox sidebar shares the current sign-in,
+workspace and browser history. **Pull requests** follows each revision, its
+GitHub checks and linked investigations. **Runs** collects saved test results
+and Watch recordings. Open a recording for the original player, execution
+steps, logs, Markdown and generated code. A shared run URL still opens that
+specific recording. Switching workspaces requires access to the new workspace.
 
-The sidebar entry appears when the workspace dashboard is installed on
-the Explorer origin. The page at `/explorer?twright=runs` hosts the existing
-Watch dashboard under the Blackbox navigation. Explorer fetches run data
-and recordings with its current user session and workspace selection.
-The dashboard uses temporary media URLs and has no separate login.
-Workspace owners and admins can start and stop runs. Members can review
-the reports and replays. Other users cannot read them.
+**Test flows** reads the selected repository at a Git revision. A folder
+selects its entire subtree. Searching the list never changes the selection.
+Open one Markdown file, run a folder or preview the full repository. Check
+the exact files, commit, application build and driver before starting.
+Only an authorized operator can start a run on a configured, trusted revision.
+Changes to the branch invalidate an old preview. Runs retain their file selection
+and commit after a new revision is pushed.
+
+With repository write access, create, edit, move or fork a flow. Include
+folders in the destination path to create a nested suite. Save to the test
+branch, inspect **Proposed changes** and open a test PR for review. Switch
+back to the default branch to see the current suite. Drafts cannot execute.
+
+Under **Manage**, **Repositories** shows access, review policy, the suite
+root and execution target per repository. **Connections** shows which
+repositories Blackbox can access through the GitHub App. A GitHub installation
+alone does not grant Blackbox access to a repository.
 
 For server configuration, see [the Twright controller](../twright/recordings/README.md).
 

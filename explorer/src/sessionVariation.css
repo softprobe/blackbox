@@ -1,0 +1,20 @@
+.session-variation {
+  width: min(490px, calc(100vw - 32px));
+  padding: 24px;
+  max-height: 92dvh;
+  background: var(--surface, white);
+  color: var(--text, #242721);
+  border: 1px solid var(--line, #dfdfda);
+  border-radius: 12px;
+  box-shadow: 0 20px 50px #15231533;
+  white-space: normal;
+  text-align: left;
+  font-size: 14px;
+}
+.session-variation::backdrop { background: #17241455; }
+.session-variation h2 { margin: 0; font-size: 20px; }
+.session-variation label { display: grid; gap: 6px; font-weight: 550; margin: 16px 0 6px; }
+.session-variation :is(input, textarea, select) { font: inherit; font-weight: 400; width: 100%; min-width: 0; padding: 8px; border: 1px solid #cbcfc6; border-radius: 6px; }
+.session-variation footer { display: flex; justify-content: flex-end; gap: 8px; }
+.session-variation p { overflow-wrap: anywhere; line-height: 1.5; }
+.session-variation [role=alert] { color: #972525; }

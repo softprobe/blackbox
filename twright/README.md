@@ -1,5 +1,7 @@
 # Twright
 
+[Review pull requests and run Git-backed suites in Blackbox](WORKSPACE.md)
+
 Twright makes browser testing easier to write and cheaper to run. Describe a user journey in Markdown. AI helps you create and update the test, while routine runs replay it without relying on AI to drive every step.
 
 With a coding agent, [author and run driver-native plans](AGENT.md) using the agent’s own reasoning. The `twright agent` commands make no model calls. The standard `twright run` and `watch` commands below continue to use the built-in AI compiler and locks by default.

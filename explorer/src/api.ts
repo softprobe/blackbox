@@ -1,3 +1,4 @@
+import { twrightPage } from "./twrightRoute";
 import { childSessionsByTrace, classifyErrors, foldChildSessions } from "./derive";
 import type { FixBrief, JudgeFinding, PolicyRecord, PolicySource, StructuredPolicyRule as PolicyRule } from "./eval";
 import type { AgentRecord } from "./productData";
@@ -597,7 +598,7 @@ export function routeFromSearchParams(params: URLSearchParams): ExplorerRoute {
     };
   }
   if (params.get("settings") !== null) return { kind: "settings" };
-  if (params.get("twright") === "runs") return { kind: "tab", tab: "twright" };
+  if (twrightPage(params)) return { kind: "tab", tab: "twright" };
   const tab = params.get("tab");
   if (
     tab === "findings" ||
@@ -625,6 +626,9 @@ export function applyRouteToSearchParams(
   params: URLSearchParams,
   route: ExplorerRoute,
 ): URLSearchParams {
+  if (params.has("twright")) {
+    for (const key of ["repo", "ref", "path", "result", "pr", "changes", "launch"]) params.delete(key);
+  }
   params.delete("twright");
   params.delete("run");
   params.delete("session");
@@ -683,7 +687,7 @@ export function writeExplorerUrl(
   if (path === "/auth/callback" || path === "/auth/cli") return;
 
   if (route.kind === "tab" && route.tab === "twright") {
-    if (new URLSearchParams(window.location.search).get("twright") !== "runs") {
+    if (!twrightPage()) {
       window.history[mode === "push" ? "pushState" : "replaceState"](null, "", "/explorer?twright=runs");
     }
     return;

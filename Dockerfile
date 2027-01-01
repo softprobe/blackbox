@@ -16,6 +16,7 @@ FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y \
     ca-certificates \
     curl \
+    unzip \
     libstdc++6 \
     libssl3 \
     && rm -rf /var/lib/apt/lists/*

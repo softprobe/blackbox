@@ -42,8 +42,9 @@ import { BlackboxMcpView } from "./BlackboxMcpView";
 import { MembersView } from "./MembersView";
 import { ConnectAgentSetupView } from "./ConnectAgentSetupView";
 import { SignupView } from "./SignupView";
-import { TwrightRuns, useTwrightAvailability } from "./TwrightRuns";
-import { currentTwrightUrl } from "./twrightRoute";
+import { TwrightWorkspace } from "./TwrightWorkspace";
+import { useTwrightAvailability } from "./TwrightRuns";
+import { currentTwrightUrl, twrightPage, twrightPages } from "./twrightRoute";
 import { TwrightLink } from "./TwrightLink";
 import { AuthCallbackView } from "./AuthCallbackView";
 import { InviteRouteView } from "./InviteRouteView";
@@ -227,7 +228,10 @@ function productTabLabel(tab: ProductTab, t: (k: import("./i18n").TKey) => strin
     case "sessions": return t("nav.sessions");
     case "sql": return t("nav.sql");
     case "traces": return t("nav.traces");
-    case "twright": return "Twright";
+    case "twright": {
+      const page = twrightPage() ?? "runs";
+      return (page === "repositories" || page === "connections" ? "Manage" : "Twright") + " / " + twrightPages[page];
+    }
     case "agents": return t("nav.agents");
     case "policies": return t("nav.policies");
     case "integrations": return t("nav.integrations");
@@ -1706,7 +1710,7 @@ export function App() {
         />
 
         {screen.kind === "tab" && screen.tab === "twright" && workspace ? (
-          <TwrightRuns key={workspace.id} workspace={workspace} available={twrightAvailable} />
+          <TwrightWorkspace key={workspace.id} workspace={workspace} available={twrightAvailable} />
         ) : null}
 
         {/* Tab 1: Findings */}
@@ -2027,6 +2031,7 @@ export function App() {
               </div>
             ) : (
               <ProductSessionDetailView
+                canInvestigate={twrightAvailable === true && (workspace?.role === "admin" || workspace?.role === "owner")}
                 key={session.session_id}
                 session={session}
                 listSummary={listSummaryForDetail}
