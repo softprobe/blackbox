@@ -1,6 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { AssessmentStore } from './qa-assessment.js';
 
+export type PublishedFailure = { id: string; pr: number; comment: number; scenario: number; attempt: number };
+
 type DashboardScope = { origin: string; workspaceId: string; repository: string };
 
 export class QaStore {
@@ -56,6 +58,39 @@ export class QaStore {
         scope.repository !== row.repository)
     )
       throw Error('The private dashboard belongs to another Blackbox workspace or repository.');
+  }
+
+  // A test proposal may already have run the affected behavior against its application base.
+  publishedFailure(repository: string, head: string): PublishedFailure | undefined {
+    const row = this.db
+      .prepare(`SELECT json_extract(report.value, '$.id') AS id,
+        json_extract(report.value,'$.pr') AS pr, json_extract(report.value,'$.comment') AS comment,
+        scenario.key+1 AS scenario, execution.key+1 AS attempt
+      FROM records AS report, json_each(report.value,'$.cases') AS scenario,
+           json_each(scenario.value,'$.runs') AS execution
+      WHERE report.name LIKE 'run:%' AND report.expires > ?
+        AND json_extract(report.value, '$.repository') = ?
+        AND json_extract(report.value, '$.comment') > 0
+        AND json_extract(scenario.value, '$.origin') LIKE 'twright/regressions/%'
+        AND json_extract(scenario.value, '$.failed') = 1
+        AND json_extract(execution.value, '$.base') = ?
+        AND json_extract(execution.value, '$.matched') = 0
+      ORDER BY report.expires DESC LIMIT 1`)
+      .get(Date.now(), repository, head);
+    if (
+      !row ||
+      typeof row.id !== 'string' ||
+      !/^[a-f0-9]{32}$/.test(row.id) ||
+      ![row.pr, row.comment, row.scenario, row.attempt].every((n) => Number.isSafeInteger(n) && Number(n) > 0)
+    )
+      return;
+    return {
+      id: row.id,
+      pr: Number(row.pr),
+      comment: Number(row.comment),
+      scenario: Number(row.scenario),
+      attempt: Number(row.attempt),
+    };
   }
 
   hasRecording(repository: string, video: string) {

@@ -35,6 +35,7 @@ export type Live = {
   update: (data: Progress) => void;
   cloud?: {
     workspace: ReturnType<CursorCloud['workspace']>;
+    priorFailure?: () => import('./qa-store.js').PublishedFailure | undefined;
     trackCheck: (check: PendingCheck | null) => void;
     dispatch: () => Promise<{ attempt: string; origin: string; token: string }>;
     bind: (attempt: string, port?: number) => void;

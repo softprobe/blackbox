@@ -149,3 +149,9 @@ The review controller reads GitHub Actions with read-only Actions and contents a
 Credit a native check only for the exact assertion that an approved workflow step executes. The controller compares the workflow file on the trusted base and PR head, verifies the checkout instruction, and matches the job, execution environment, command and inputs. A matching pending step stays with Actions. A skipped step, changed workflow, failed setup, ambiguous result or missing provenance leaves the question open. A job title, a log message or an uploaded report supplied by the PR cannot make the review pass. A multi-test command alone cannot prove the individual assertions within it.
 
 See [regression selection and replay](REGRESSIONS.md) for the hosted review policy.
+
+A blocked investigation does not produce a new verdict. If a previously
+published test proposal already failed on this exact application commit,
+the blocked notice links the earlier result separately. This requires a
+saved-test comparison on the same repository and an unexpired recording
+whose GitHub App comment still points to it. Private runs stay private.

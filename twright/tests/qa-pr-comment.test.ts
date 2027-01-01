@@ -6,6 +6,7 @@ import { CursorApiError } from '../src/cursor-cloud.js';
 import { connect } from '../src/github-app.js';
 import { explore, runQA, validateProbe } from '../src/github-qa.js';
 import { automaticReview, publishBlockedReview } from '../src/github-review.js';
+import { QaStore } from '../src/qa-store.js';
 import type { Live } from '../src/qa-suite.js';
 
 vi.mock('../src/github-app.js', () => ({ connect: vi.fn() }));
@@ -272,4 +273,90 @@ it('omits credential-like text and raw exceptions while linking only approved so
   await automaticReview('app', repository, unsafe, dashboard, signal, true);
   expect(state.body).toContain('/blob/' + head + '/app/filter.ts#L4');
   expect(state.body).not.toContain('private-');
+});
+
+it('quotes the expected outcome after blank lines and reports the discrepancy rather than page headings', async () => {
+  const state = github();
+  const contract = validateProbe({ ...source, markdown: source.markdown.replace('Outcome\n-', 'Outcome\n\n-') });
+  const observation = {
+    ...first,
+    facts: { ...first.facts, exception: null, modal: 'Welcome Orders Help Settings', business: 'TICKETED' },
+  };
+  await automaticReview(
+    'credentials',
+    repository,
+    { ...report, entries: [{ probe: contract, first: observation }] },
+    dashboard,
+    signal,
+    true,
+  );
+  expect(state.body).toContain('**Expected** · Show a ticket.');
+  expect(state.body).toContain('The browser did not show “Ticket”');
+  expect(state.body).toContain('Service status “TICKETED”');
+  expect(state.body).not.toMatch(/--- name|Welcome Orders Help Settings/);
+  expect(state.body).toContain('application PR #7');
+});
+
+it('links an earlier published failure at the exact application revision when the new review is blocked', async () => {
+  const store = new QaStore(':memory:');
+  try {
+    const id = 'b'.repeat(32);
+    const record = {
+      id,
+      repository,
+      pr: 12,
+      comment: 123,
+      head: 'c'.repeat(40),
+      cases: [{ failed: true, origin: path, runs: [{ matched: false }, { base: head, matched: false }] }],
+    };
+    const put = (row: unknown, expirationTtl = 60) => store.put('run:' + id, JSON.stringify(row), { expirationTtl });
+    for (const row of [
+      { ...record, comment: undefined },
+      { ...record, repository: 'other/repo' },
+      { ...record, cases: [{ ...record.cases[0], runs: [{ base: head, matched: true }] }] },
+    ]) {
+      put(row);
+      expect(store.publishedFailure(repository, head)).toBeUndefined();
+    }
+    put(record, -1);
+    expect(store.publishedFailure(repository, head)).toBeUndefined();
+    put(record);
+    expect(store.publishedFailure(repository, base)).toBeUndefined();
+    const previous = store.publishedFailure(repository, head);
+    expect(previous).toEqual({ pr: 12, comment: 123, id, scenario: 1, attempt: 2 });
+    const state = github();
+    const review = () =>
+      publishBlockedReview(
+        'credentials',
+        { repository, pr, head, base, check: check + 10 },
+        origin,
+        signal,
+        true,
+        'quota',
+        previous,
+      );
+    await review();
+    expect(state.body).not.toContain('Earlier saved test');
+    const client = await connect('credentials', repository, {});
+    vi.mocked(client.query)
+      .mockImplementationOnce(async () => ({
+        app: { id: 20 },
+        head_sha: head,
+        external_id: 'twright/qa/8/' + head + '/head',
+      }))
+      .mockImplementationOnce(async () => ({
+        id: 123,
+        issue_url: 'https://api.github.com/repos/' + repository + '/issues/12',
+        user: { login: 'twright[bot]' },
+        body: '[View run in Twright](' + origin + '/explorer?twright=runs&run=' + id + ')',
+      }));
+    await review();
+    expect(state.body).toContain('usage limit');
+    expect(state.body).toContain('Earlier saved test');
+    expect(state.body).toContain('#case=1&attempt=2');
+    expect(state.body).toContain('/pull/12#issuecomment-123');
+    expect(state.posted).toBe(1);
+  } finally {
+    store.db.close();
+  }
 });

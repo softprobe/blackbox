@@ -287,6 +287,7 @@ export async function service(config: Config, factory?: HostedFactory) {
         };
         live.cloud = {
           workspace,
+          priorFailure: () => store.publishedFailure(repository, job.head),
           trackCheck: (check) => checks.track(job, check),
           ...adapter,
           publish: (directory, raw, automatic) =>

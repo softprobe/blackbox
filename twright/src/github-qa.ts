@@ -864,6 +864,7 @@ export async function runQA(args: string[], live?: Live, blackboxOrigin?: string
           live.signal,
           draft,
           quota ? 'quota' : 'blocked',
+          live.cloud.priorFailure?.(),
         ).catch(() => process.stderr.write('Could not verify publication of the blocked review.\n'));
       }
       if (!finishing || !live?.cloud)
