@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, expect } from '@playwright/test';
 import { build } from 'vite';
+import { testLibrary, verifyLibrary } from './twright-library.mjs';
 import { QaStore } from '../../twright/dist/qa-store.js';
 import { workspaceDashboard } from '../../twright/dist/qa-workspace.js';
 import site from '../../twright/dist/qa-site.mjs';
@@ -52,6 +53,7 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   const auth = 'Bearer ' + token;
   const attempts = [];
+  const library = testLibrary(repository, head);
   globalThis.fetch = async (url, init) => {
     assert.equal(String(url), origin + '/api/workspaces');
     assert.equal(init.headers.Authorization, auth);
@@ -76,6 +78,7 @@ try {
       const res = await workspaceDashboard(request, { origin, workspaceId: workspace.id }, (req, role) => {
         assert.equal(req.headers.get('authorization'), null);
         if (role !== 'shell') attempts.push(role);
+        if (path === '/qa/workspace/api/library') return library(req, role);
         return site.fetch(req, { WORKSPACE_ROLE: role, REPOSITORY: repository, RECORDINGS: store,
           CONTROL: { fetch: async () => Response.json({ online: true, catalog: [], progress: {} }) } });
       });
@@ -102,21 +105,33 @@ try {
   await page.press('#signupPassword', 'Enter');
   await expect(view('markdown-source')).toContainText('Receipt');
   await expect(page).toHaveURL(url);
-  await expect(page.getByRole('button', { name: 'Twright' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('button', { name: 'Runs', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(dashboard.locator('#auth, #logout')).toHaveCount(0);
   await expect(view('new-run')).toBeVisible();
   await dashboard.getByRole('tab', { name: 'Replay' }).click();
   await expect.poll(() => dashboard.locator('video').evaluate(v => v.readyState)).toBeGreaterThan(0);
-  await view('runs').getByText('Review total').click();
+  await expect(view('history')).toBeHidden();
+  await page.getByRole('button', { name: 'Runs', exact: true }).click();
+  await page.getByText('Manual · Review total').click();
   await expect(view('title')).toHaveText('Review total');
   await expect(page).toHaveURL(origin + '/explorer?twright=runs&run=' + second);
+  await page.goBack();
+  await expect(page.getByText('Manual · Review total')).toBeVisible();
   await page.goBack();
   await expect(view('title')).toHaveText('Show receipt');
   await page.reload();
   await expect(view('title')).toHaveText('Show receipt');
   await page.getByRole('button', { name: 'Traces', exact: true }).click();
   await expect(page.locator('iframe.twright-runs')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Twright' }).click();
+  await page.getByRole('button', { name: 'Runs', exact: true }).click();
+  await expect(page.getByText('Manual · Show receipt')).toBeVisible();
+  await page.getByRole('link', {name:'New QA run'}).click();
+  await expect(view('launch')).toBeVisible();
+  await expect(view('submit-run')).toBeDisabled();
+  await view('dismiss').click();
+  await verifyLibrary(page, repository);
+  await page.getByRole('button', { name: 'Runs', exact: true }).click();
+  await page.getByText('Manual · Show receipt').click();
   await expect(view('title')).toBeVisible();
   workspace.role = 'member';
   await page.reload();
@@ -142,7 +157,7 @@ try {
   await expect(page.locator('#signupEmail')).toBeVisible();
   await expect(page.locator('iframe.twright-runs')).toHaveCount(0);
   assert.deepEqual(errors, []);
-  console.log('Blackbox login, deep link, session reuse, playback, history, permissions, workspace changes and logout passed.');
+  console.log('Blackbox login, deep link, session reuse, playback, history, Git folders, scoped runs, test drafts, multiple repositories, permissions, workspace changes and logout passed.');
 } finally {
   globalThis.fetch = original;
   store.db.close();
